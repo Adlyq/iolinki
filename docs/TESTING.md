@@ -513,5 +513,5 @@ git push --delete origin v5.0.0-verify && git tag -d v5.0.0-verify
 
 ## 📊 Code Standards
 
-See [CODING_STANDARDS.md](CODING_STANDARDS.md) for naming, C standard,
-formatting and static-analysis rules.
+See [MAINTENANCE](MAINTENANCE.md#4-conventions) for naming, C standard,
+formatting, nullability and static-analysis rules.

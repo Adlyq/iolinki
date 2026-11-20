@@ -45,7 +45,118 @@ numbers as a target.
 `no-commit-to-branch` blocks `main`/`develop`. `own_dev` is not blocked, but
 topic branches + PR keep the history reviewable.
 
-## 4. Releases
+### Getting started
+
+```bash
+git clone git@github.com:Adlyq/iolinki.git
+cd iolinki
+./tools/gates.sh quick          # CMake, a C compiler, Python 3 and cppcheck
+```
+
+`w1ne/iolinki` is the upstream reference used for comparison only; this
+repository is maintained independently (section 6).
+
+`./test_all.sh` runs the full local suite; `./tools/gates.sh all` adds the
+compile matrix, the differential gate and the coverage/WCET/size floors. The
+per-group commands are above and [TESTING.md](TESTING.md) defines the groups.
+
+### Commit types
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/)
+as `<type>(<scope>): <description>`, because the release notes derive from them:
+
+| Type | Meaning |
+| :--- | :--- |
+| `feat` | new feature ("New Features") |
+| `fix` | bug fix ("Bug Fixes") |
+| `docs` | documentation only |
+| `style` | formatting, white space, no code change |
+| `refactor` | neither a fix nor a feature |
+| `test` | tests added or corrected |
+| `chore` | maintenance, build scripts |
+
+Examples: `feat(dll): implement M-sequence Type 2_V support`,
+`fix(isdu): ...`, `docs(readme): ...`.
+
+### Reporting issues
+
+File an issue at `https://github.com/Adlyq/iolinki/issues` with the description,
+the reproduction steps, the expected versus actual behaviour and the relevant
+logs.
+
+## 4. Conventions
+
+Style rules that a reviewer will enforce. `AGENTS.md` carries the short list
+(prefixes, `snake_case`, `_t` suffix, Doxygen on the public API, the pinned
+clang-format, Conventional Commits); the details below are the ones that need
+more than a line.
+
+### Language and analysis
+
+C99 (ISO/IEC 9899:1999), with a few test targets on C11 for `_Static_assert`.
+MISRA C:2012 is a code-level guideline, not a gate: `tools/gates.sh static` runs
+cppcheck with `--enable=warning,style,performance,portability
+--error-exitcode=1`, and the MISRA addon is a manual review aid
+(`cppcheck --addon=misra` on the files you touched) whose pre-existing findings
+make it useless as a pass/fail check.
+
+Every behaviour change needs a unit test (CMocka), `src/` has an enforced
+coverage floor (`tools/coverage.sh --check`), and a major feature also needs a
+full-stack integration test.
+
+### Doxygen
+
+Every public function and structured type in `include/` carries a comment block:
+
+```c
+/**
+ * @brief Brief description of the function.
+ * @param param_name Description of the parameter.
+ * @return Description of the return value.
+ */
+```
+
+### Ownership, lifetime and nullability
+
+C has no borrow checker, so the header is the contract:
+
+- **Borrow is the default.** A pointer parameter is borrowed for the call unless
+  documented otherwise; the stack does not retain it.
+- **Retained pointers say so.** Anything kept beyond the call
+  (`iolink_device_config_t`, `device_info`, `storage`, the PHY vtable and its
+  `self`) states "must outlive the context" in its Doxygen.
+- **Borrowed views state their expiry** — a returned pointer the caller does not
+  own names its invalidation point (for example "valid until the next
+  `rx_frame()` call").
+- **Direction tags are mandatory** for pointer parameters: `@param[in]`,
+  `@param[out]` or `@param[in,out]`.
+- **Nullability: non-null by default.** Each header opens an
+  `IOLINK_ASSUME_NONNULL_BEGIN`/`END` region, so an unmarked pointer is required.
+  `IOLINK_NULLABLE` marks the cases where NULL is meaningful: an optional hook,
+  "no application table", an output the caller may skip, or "not found". A
+  defensive `if (p == NULL) return err;` is a fallback for a caller bug, not a
+  contract, so the parameter stays non-null. `IOLINK_NONNULL` is only written for
+  nested pointer types, which the pragma does not infer. A pointer the callee
+  *reads* stays non-null even when the paired length can be 0. The exceptions are
+  NULLs that *are* states the interface defines — an unbound diagnosis registry
+  answers DeviceStatus 0, and `iolink_ds_serialize(out = NULL)` measures only —
+  and the application context (`iolink_app_t *`), which every hook must tolerate
+  as NULL. The region must be unconditional and the header must include
+  `"iolinki/types.h"`; `tools/check_nullability.sh` fails the `quick` group
+  otherwise. Tests reach a defensive guard through `TEST_NULL(type)`
+  (`tests/test_null.h`), which documents "this call breaks the contract on
+  purpose".
+- **No universal pointers.** Name the type or declare an opaque one
+  (`iolink_tiol112_board_t`); `void *` is reserved for interfaces that cannot
+  name a type and every such use carries `IOLINK_OPAQUE` plus the reason.
+- **Context rules are part of the contract.** Say whether a callback runs in the
+  main context or the data ISR, and whether re-entering the API is allowed.
+- **Getter contexts are `const`** unless the call updates state the caller owns.
+
+Implementation-level buffer ownership stays in [CODE_FLOW](CODE_FLOW.md) and is
+linked, never duplicated.
+
+## 5. Releases
 
 Releases are tagged from `own_dev` once CI is green:
 
@@ -69,7 +180,7 @@ checksums; a local `Release` build is only an optimisation sanity check, not
 what produces the artifacts. If a tag fails in CI, delete it locally and on the
 remote, fix on `own_dev`, and re-tag.
 
-## 5. Relationship with upstream
+## 6. Relationship with upstream
 
 `upstream/develop` is a reference implementation, not a branch to converge on.
 Never merge or rebase onto it: this branch carries a different transport (ISR
@@ -99,10 +210,17 @@ Still possible and encouraged for self-contained spec corrections:
 - do not bundle the fork-private transport, storage backend, or example ports;
 - keep the local implementation independent of whether the PR is accepted.
 
-## 6. Documents and their status
+## 7. Documents and their status
 
 | Document | Status |
 | :--- | :--- |
 | `AGENTS.md` | current; agent rules for this repo |
-| `docs/MAINTENANCE.md` | current; this file |
+| `docs/MAINTENANCE.md` | current; this file (workflow, conventions, releases, upstream) |
+| `docs/API_INTEGRATION.md` | current; API reference and integration guide |
+| `docs/PORTING.md` | current; platform bring-up, memory budget, RTOS |
+| `docs/STORAGE.md` | current; application-owned persistence and Data Storage |
+| `docs/TESTING.md` | current; test groups and gates |
 | `docs/SPEC_CONFORMANCE.md` | current; feature -> implementation -> test matrix |
+| `docs/CODE_FLOW.md` | current; main-loop/ISR call flow and ownership |
+| `docs/feature-trimming.md` | current; compile-time switches and capacity overrides |
+| `docs/security/THREAT_MODEL.md`, `docs/security/CRA.md` | current; security analysis and CRA scope |
