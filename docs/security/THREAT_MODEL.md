@@ -29,7 +29,7 @@ belongs in [§5 Gaps](#5-gaps-and-integrator-duties), not here.
   DLL state machine    src/dll.c            (mode/state legality)
     │ on-request data / process data
   ISDU parser          src/isdu.c           (service PDU parsing)
-    ├─ Direct Parameters   src/params.c
+    ├─ Direct Parameters   src/isdu_cmd.c
     ├─ Data Storage        src/data_storage.c
     ├─ Events              src/events.c
     └─ Device Info         src/device_info.c
@@ -54,8 +54,8 @@ Trust boundaries:
 | Asset | Where it lives |
 |---|---|
 | Process data integrity (sensor/actuator values) | DLL + application callbacks |
-| Device parameterization | `src/params.c`, `src/data_storage.c` |
-| Identification and diagnosis data | `src/device_info.c`, `src/events.c` |
+| Device parameterization | `src/od.c`, `src/isdu_ds.c`, `src/data_storage.c` |
+| Identification and diagnosis data | `src/device_info.c`, `src/events.c`, `src/diag.c` |
 | Availability of the device function | whole stack, fixed-resource design |
 
 ## 3. STRIDE analysis
@@ -90,8 +90,9 @@ or hostile traffic is *rejected safely* rather than corrupting the device.
   - Frame assembly enforces exact expected length and PD/OD bounds; NULL and
     size violations are rejected before any parsing:
     `dll_process_complete_frame()`, `dll_type_allowed()`.
-  - ISDU payloads land in fixed-size buffers (`IOLINK_ISDU_BUFFER_SIZE`,
-    `include/iolinki/isdu.h:71-74`); reads are clamped to buffer size
+  - ISDU payloads land in fixed-size buffers (`IOLINK_ISDU_BUFFER_SIZE` in
+    `include/iolinki/config.h` and the `iolink_isdu_scratch_t` members in
+    `include/iolinki/workspace.h`); reads are clamped to buffer size
     (`iolink_isdu_od_read()`, `isdu_frame_response()`, `isdu_copy_payload()`);
     segmented write transfers are de-duplicated by FlowCTRL position
     (`iolink_isdu_od_write()`): duplicate or out-of-order segments are
@@ -99,13 +100,13 @@ or hostile traffic is *rejected safely* rather than corrupting the device.
     validation (`iolink_isdu_process()`). Header/index parsing remains in
     `isdu_decode_service()` / `isdu_parse_index()`.
   - Stored parameterization is integrity-checked: the Data Storage image
-    carries a Fletcher-16 checksum (`iolink_ds_calc_checksum`,
-    `src/data_storage.c:74`), recomputed on serialization
-    (`src/data_storage.c:121`) and used for consistency comparison and
-    recovery on mismatch (CR 3.4 — 10.512 §7.4.4).
-  - Data Storage writes respect the Device Access Locks parameter (index
-    0x000C, `include/iolinki/protocol.h:45`): a set DS lock refuses the
-    operation (`src/data_storage.c:301`).
+    carries a Fletcher-32 checksum (`iolink_ds_calc_checksum()`, accumulated
+    over the recorded bytes by `ds_serialize_entries()`), recomputed on
+    serialization (`iolink_ds_refresh()`) and used for consistency comparison
+    and recovery on mismatch (CR 3.4 — 10.512 §7.4.4).
+  - Data Storage writes respect the Device Access Locks parameter
+    (`IOLINK_IDX_DEVICE_ACCESS_LOCKS`, bit `IOLINK_LOCK_DS`): a set DS lock
+    refuses the operation (`iolink_ds_handle_param_command()`).
 
 ### R — Repudiation
 
@@ -118,9 +119,10 @@ or hostile traffic is *rejected safely* rather than corrupting the device.
   in transit is achieved by restricting physical access. Integrator duty, to be
   stated in the device's user documentation per the guideline.
 - Stack guarantee (CR 3.7 — 10.512 §7.4.7): error paths answer with
-  protocol-defined error codes only (e.g. `IOLINK_ISDU_ERROR_*`, `src/isdu.c`);
-  no internal state, addresses, or diagnostics beyond the spec-defined responses
-  leave the device through the stack.
+  protocol-defined error codes only (the `IOLINK_ISDU_ERROR_*` table in
+  `include/iolinki/protocol.h`, emitted from `src/isdu.c`); no internal state,
+  addresses, or diagnostics beyond the spec-defined responses leave the device
+  through the stack.
 
 ### D — Denial of service (flooding, selective drops, disconnection)
 
@@ -134,9 +136,9 @@ or hostile traffic is *rejected safely* rather than corrupting the device.
     cannot exhaust heap because there is none.
   - Loss of communication is an explicit, observable DLL state: consecutive
     errors drive the FALLBACK state and SIO fallback
-    (`include/iolinki/dll.h:32,114-115`), so an actuator application can apply
-    its safe-state policy (CR 3.6 — 10.512 §7.4.6). Exercised by
-    `tests/test_sio_fallback.c` and `tests/test_error_recovery.c`.
+    (`iolink_dll_state_t`, `IOLINK_DLL_STATE_FALLBACK`), so an actuator
+    application can apply its safe-state policy (CR 3.6 — 10.512 §7.4.6).
+    Exercised by `tests/test_sio_fallback.c` and `tests/test_error_recovery.c`.
   - Event-queue overflow has defined behavior instead of failure, matching the
     overwrite-oldest expectation of 10.512 §7.3.7 (`src/events.c`,
     `tests/test_events.c`).
@@ -153,18 +155,18 @@ users, not a network device.
 
 | Requirement (10.512 ref) | Stack claim | Anchor |
 |---|---|---|
-| CR 2.8 auditable events (§7.3.5) | Security-relevant conditions are reported as protocol events with standard EventCodes (V1.1.5 Annex D constants) | `include/iolinki/events.h:34+`, `iolink_diag_type_for` `src/diag.c` |
+| CR 2.8 auditable events (§7.3.5) | Security-relevant conditions are reported as protocol events with standard EventCodes (V1.1.5 Annex D constants) | `IOLINK_EVENTCODE_*` in `include/iolinki/events.h`, `iolink_diag_type_for()` in `src/diag.c` |
 | CR 2.9 audit storage (§7.3.6) | Events queue until transmitted/acknowledged; bounded storage | `src/events.c`, `tests/test_events.c` |
 | CR 2.10 audit failure response (§7.3.7) | Queue overflow behavior is defined (oldest overwritten), never a crash | `src/events.c` |
 | CR 3.1 communication integrity (§7.4.2) | CRC6/checksum verified on every OPERATE frame; unintentional corruption detected | `src/dll.c`, `src/dll_isr.c`, `src/crc.c`, `tests/test_crc_vectors.c`, `tests/test_dll.c` |
-| CR 3.4 software/information integrity (§7.4.4) | Data Storage image checksummed (Fletcher-16), consistency-compared, recovered on mismatch | `src/data_storage.c:74,121,157`, `tests/test_ds.c` |
+| CR 3.4 software/information integrity (§7.4.4) | Data Storage image checksummed (Fletcher-32), consistency-compared, recovered on mismatch | `iolink_ds_calc_checksum()`, `iolink_ds_refresh()`, `iolink_ds_apply_image()` in `src/data_storage.c`, `tests/test_ds.c` |
 | CR 3.5 input validation (§7.4.5) | Length, bounds, and sequence legality of every received frame and ISDU enforced before use | `dll_process_complete_frame()`, `dll_frame_validate()`, `dll_type_allowed()`, `isdu_parse_index()`, `isdu_copy_payload()`, `tests/test_isdu*.c` |
-| CR 3.6 deterministic output (§7.4.6) | Communication loss is an observable DLL state for actuator safe-state policies | `include/iolinki/dll.h:32,114-115`, `tests/test_sio_fallback.c` |
-| CR 3.7 error handling (§7.4.7) | Errors answered with protocol-defined codes only; no internal-state leakage | `src/isdu.c` error paths |
+| CR 3.6 deterministic output (§7.4.6) | Communication loss is an observable DLL state for actuator safe-state policies | `IOLINK_DLL_STATE_FALLBACK` in `include/iolinki/dll.h`, `tests/test_sio_fallback.c` |
+| CR 3.7 error handling (§7.4.7) | Errors answered with protocol-defined codes only; no internal-state leakage | `IOLINK_ISDU_ERROR_*` in `include/iolinki/protocol.h`, error paths in `src/isdu.c` |
 | CR 4.1/4.3 confidentiality, cryptography (§7.5) | Stack processes no confidential data and uses no cryptography; nothing to claim, nothing misused | — (see Gaps for device-level duties) |
 | CR 5.1 network segmentation (§7.6.2) | Point-to-point by construction | protocol property |
-| CR 7.3/7.4 backup and recovery (§7.8.4-5) | Data Storage parameter server (index 0x0003) implements upload/restore of device parameterization with Access-Lock integration | `src/data_storage.c`, `include/iolinki/protocol.h:45`, `tests/test_ds.c` |
-| CR 7.6/7.7 config settings, least functionality (§7.8.6-7) | All optional stack features are compile-time configurable (`include/iolinki/config.h`); unused services can be excluded from the build | `include/iolinki/config.h` |
+| CR 7.3/7.4 backup and recovery (§7.8.4-5) | Data Storage parameter server (index 0x0003) implements upload/restore of device parameterization with Access-Lock integration | `src/data_storage.c`, `IOLINK_LOCK_DS` in `include/iolinki/protocol.h`, `tests/test_ds.c` |
+| CR 7.6/7.7 config settings, least functionality (§7.8.6-7) | All optional stack features are compile-time configurable; unused services can be excluded from the build | `include/iolinki/config.h` |
 
 ## 5. Gaps and integrator duties
 
@@ -173,7 +175,7 @@ Stated plainly, because a threat model that hides gaps is marketing:
 1. **No BLOB Transfer & Firmware Update profile.** 10.512 expects Devices to be
    updatable and to verify update authenticity (EDR 3.2/3.10/3.14, §7.10.2-5).
    The stack implements the firmware-*revision* identification string
-   (`include/iolinki/device_info.h:35`) but not the update transport or its
+   (`IOLINK_IDX_FIRMWARE_REVISION`) but not the update transport or its
    verification. Firmware update capability, signature verification, and boot
    integrity are the device maker's responsibility. If you need the BLOB profile
    in the stack, that is commercial feature work.
