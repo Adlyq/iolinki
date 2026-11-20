@@ -41,7 +41,8 @@ For a runnable counter/button/LED software example, see
 [examples/reference_device](examples/reference_device/README.md). For a
 board-specific ISR two-pump PHY reference (STM32G0 + L6362A), see
 [examples/stm32g0_l6362a_raw](examples/stm32g0_l6362a_raw/README.md), and the
-[portable TIOL112 driver](docs/hardware/TIOL112.md) for a real transceiver.
+[STM32G0B1RE + TIOL112 reference device](examples/stm32g0_tiol112/README.md) for a real
+transceiver.
 Physical board ports and commercial-master validation are separate from the host
 simulation; see [PORTING](docs/PORTING.md) for the bare-IDE integration path.
 

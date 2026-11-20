@@ -7,8 +7,8 @@ A port is an `iolink_phy_api_t` plus the application that owns the stack context
 ## Overview
 
 For the current context-based PHY API and a working transceiver control
-implementation, start with [TIOL112 integration](hardware/TIOL112.md) and
-[the reference device](../examples/reference_device/README.md). The older snippets
+implementation, start with the [STM32G0B1RE + TIOL112 reference device](../examples/stm32g0_tiol112/README.md)
+and [the reference device](../examples/reference_device/README.md). The older snippets
 below predate the current callback signatures and are conceptual illustrations;
 do not copy them unchanged. In particular, a millisecond-derived microsecond
 clock and a one-millisecond polling delay do not establish physical IO-Link timing.
