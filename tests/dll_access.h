@@ -667,6 +667,12 @@ static inline bool test_pd_valid(const iolink_dll_main_t* dll)
     return dll_pd_valid_at(&dll->shared, dll_pd_pub_load(&dll->shared));
 }
 
+/** @brief 环满丢弃计数的可写槽（白盒：模拟 ISR 自增）。 */
+static inline uint32_t* test_isr_mailbox_drops_slot(iolink_dll_main_t* dll)
+{
+    return &dll->shared.i_isr_mailbox_drops;
+}
+
 /* =====================================================================
  * 应答暂存元数据（m_stage_*、m_isr_tx_pending_slot、m_isr_tx_payload）
  *

@@ -48,7 +48,7 @@ static bool publish_frame(iolink_dll_ctx_t* ctx, uint8_t tag, uint8_t len)
     iolink_frame_rec_t* rec =
         (iolink_frame_rec_t*) iolink_ring_claim(test_in_frame_ring(test_dll_main(ctx)));
     if (rec == NULL) {
-        ctx->main.shared.i_isr_mailbox_drops++;
+        (*test_isr_mailbox_drops_slot(test_dll_main(ctx)))++;
         return false;
     }
     rec->len = len;
