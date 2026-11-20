@@ -30,11 +30,11 @@ static void init_dll(iolink_dll_ctx_t* dll, iolink_m_seq_type_t type, uint8_t od
     /* 这些辅助函数是纯函数/只读的：不会产生 PHY 通信，因此仅需一个绑定了 PHY
      * 的空上下文即可（避免 CMocka 的期望设置）。 */
     (void) memset(dll, 0, sizeof(*dll));
-    dll->main.shared.c_phy = &g_phy_mock;
-    dll->main.shared.c_m_seq_type = (uint8_t) type;
-    dll->main.shared.c_od_width = od_width;
-    dll->main.shared.c_pd_in_len = pd_in;
-    dll->main.shared.c_pd_out_len_current = pd_out;
+    test_set_phy(test_dll_main(dll), &g_phy_mock);
+    test_set_m_seq_type(test_dll_main(dll), (uint8_t) type);
+    test_set_od_width(test_dll_main(dll), od_width);
+    test_set_pd_in_len(test_dll_main(dll), pd_in);
+    test_set_pd_out_len(test_dll_main(dll), pd_out);
 }
 
 /* Type 0（STARTUP/PREOPERATE）请求长度：Figure A.5。 */
@@ -43,7 +43,7 @@ static void test_expected_req_len_type0(void** state)
     (void) state;
     iolink_dll_ctx_t dll;
     init_dll(&dll, IOLINK_M_SEQ_TYPE_0, 1U, 0U, 0U);
-    dll.main.shared.b_state = IOLINK_DLL_STATE_PREOPERATE;
+    test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_PREOPERATE);
 
     /* 读取和过程通道访问仅使用 MC + CKT 报头。 */
     assert_int_equal(iolink_dll_expected_req_len(&dll.main, 0x80U), 2U);
@@ -61,7 +61,7 @@ static void test_expected_req_len_operate(void** state)
     (void) state;
     iolink_dll_ctx_t dll;
     init_dll(&dll, IOLINK_M_SEQ_TYPE_1_2, 2U, 2U, 2U);
-    dll.main.shared.b_state = IOLINK_DLL_STATE_OPERATE;
+    test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_OPERATE);
 
     /* READ（MC bit 7 = 1）：报头 + PD-out，无 OD。 */
     assert_int_equal(iolink_dll_expected_req_len(&dll.main, 0x80U), 4U);
@@ -74,19 +74,19 @@ static void test_expected_req_len_operate(void** state)
 
     iolink_dll_ctx_t dll2;
     init_dll(&dll2, IOLINK_M_SEQ_TYPE_2_2, 1U, 0U, 3U);
-    dll2.main.shared.b_state = IOLINK_DLL_STATE_OPERATE;
+    test_dll_set_state(test_dll_main(&dll2), IOLINK_DLL_STATE_OPERATE);
     assert_int_equal(iolink_dll_expected_req_len(&dll2.main, 0x80U), 5U);
     assert_int_equal(iolink_dll_expected_req_len(&dll2.main, 0x00U), 6U);
 
     /* ESTAB_COM 与 OPERATE 使用同一份多字节布局：不再有过渡命令的 2 字节特例
        （Table 45 的迁移走 0x99/0x98，没有第三条 0x0F 路径）。 */
-    dll.main.shared.b_state = IOLINK_DLL_STATE_ESTAB_COM;
+    test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_ESTAB_COM);
     assert_int_equal(iolink_dll_expected_req_len(&dll.main, 0x00U), 6U);
     assert_int_equal(iolink_dll_expected_req_len(&dll.main, 0x80U), 4U);
 
     /* STARTUP/PREOPERATE 只接受 Type-0：配置成多字节类型也一样按 MC 定长，
        这就是 dll_req_len_for() 把“帧自报 Type-0”与“期望 Type-0”并起来的原因。 */
-    dll.main.shared.b_state = IOLINK_DLL_STATE_STARTUP;
+    test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_STARTUP);
     assert_int_equal(iolink_dll_expected_req_len(&dll.main, 0x60U), 3U);
     assert_int_equal(iolink_dll_expected_req_len(&dll.main, 0x80U), 2U);
 }
@@ -98,11 +98,12 @@ static void test_isr_entries_without_binding_are_safe(void** state)
     (void) state;
     iolink_dll_ctx_t dll;
     (void) memset(&dll, 0, sizeof(dll));
-    dll.main.shared.c_phy = &g_phy_mock;
+    iolink_dll_main_t* const main = test_dll_main(&dll);
+    test_set_phy(main, &g_phy_mock);
 
-    iolink_dll_process_isr(&dll.main.shared);
-    iolink_dll_on_rx_timeout(&dll.main.shared);
-    iolink_dll_on_stack_tick(&dll.main.shared);
+    iolink_dll_process_isr(test_dll_main_shared(main));
+    iolink_dll_on_rx_timeout(test_dll_main_shared(main));
+    iolink_dll_on_stack_tick(test_dll_main_shared(main));
     assert_int_equal(iolink_dll_take_service_window(&dll.main), 0U);
 }
 
