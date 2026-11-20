@@ -667,6 +667,12 @@ static inline bool test_pd_valid(const iolink_dll_main_t* dll)
     return dll_pd_valid_at(&dll->shared, dll_pd_pub_load(&dll->shared));
 }
 
+/** @brief 覆盖 ISR 的 "主站有活动" 一次性标志（白盒：模拟一次 RX 活动）。 */
+static inline void test_set_isr_master_activity(iolink_dll_main_t* dll, uint8_t activity)
+{
+    dll->shared.i_isr_master_activity = activity;
+}
+
 /** @brief ISR 内的 `i_in_isr` 标志地址（白盒：事件引擎绑定它的地址以判重入）。 */
 static inline const volatile uint8_t* test_isr_in_isr_addr(const iolink_dll_main_t* dll)
 {

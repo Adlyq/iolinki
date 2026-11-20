@@ -696,8 +696,8 @@ void test_pump_tx_idle(iolink_device_ctx_t* ctx)
     if (ctx == NULL) {
         return;
     }
-    while ((test_dll_shared(ctx)->b_isr_tx_pending != 0U) ||
-           (test_dll_shared(ctx)->b_isr_tx_active != 0U)) {
+    iolink_dll_main_t* const main = test_dll(ctx);
+    while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
         iolink_device_process_isr(ctx);
     }
 }
@@ -715,7 +715,7 @@ void test_pump_tx_idle(iolink_device_ctx_t* ctx)
 void test_io_cycle(iolink_device_ctx_t* ctx)
 {
     iolink_device_process_isr(ctx);
-    while (test_dll_shared(ctx)->b_isr_tx_active != 0U) {
+    while (test_isr_tx_active(test_dll(ctx)) != 0U) {
         iolink_device_process_isr(ctx);
     }
     /* 丢弃遗留的帧结束标记（BYTE 按长度完成帧后仍留一个 CHK；
@@ -876,7 +876,7 @@ void move_to_operate_ctx(iolink_device_ctx_t* ctx)
     iolink_m_seq_type_t type = iolink_device_get_m_seq_type(ctx);
     uint8_t pd_out_len = iolink_device_get_pd_out_len(ctx);
     uint8_t pd_in_len = iolink_device_get_pd_in_len(ctx);
-    uint8_t od_w = test_dll_shared(ctx)->c_od_width; /* 实际的 OPERATE OD 宽度（1/2/8/32） */
+    uint8_t od_w = test_od_width(test_dll(ctx)); /* 实际的 OPERATE OD 宽度（1/2/8/32） */
 
     if (type == IOLINK_M_SEQ_TYPE_0) {
         uint8_t idle_mc = 0x00;
