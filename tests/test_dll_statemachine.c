@@ -34,13 +34,13 @@
 #define TX_MAX 32U
 
 static iolink_dll_ctx_t s_dll;
+static uint64_t s_now_us;
 
 /** @brief @ref s_dll 的主上下文视图。 */
 static iolink_dll_main_t* s_dll_main(void)
 {
     return test_dll_main(&s_dll);
 }
-static uint64_t s_now_us;
 
 static uint8_t s_rx_q[RX_MAX];
 static size_t s_rx_n;

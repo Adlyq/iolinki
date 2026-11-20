@@ -32,13 +32,24 @@ ACCESS_RE='(\.|->)[[:space:]]*dll([^[:alnum:]_]|$)|offsetof\([^,]*,[[:space:]]*d
 
 # `shared.b_state`, `main->shared` and `&ctx.main.shared` are the second way a
 # test couples to the layout: the accessors in `tests/dll_access.h` exist so a
-# field rename touches one file. `test_dll_shared()` is banned for the same
-# reason - it hands out the writeable region from a device context. Holding the
-# region pointer is still allowed when it comes from `test_dll_main_shared()`,
-# because the ISR entry points take exactly that pointer and a test needs one
-# explicit conversion point. Comments and string literals are stripped before
-# this matches, so prose about `shared.b_isdu` stays legal.
-SHARED_RE='(\.|->)[[:space:]]*shared([^[:alnum:]_]|$)|(^|[^[:alnum:]_])shared[[:space:]]*(->|\.)|(^|[^[:alnum:]_])iolink_dll_shared_t([^[:alnum:]_]|$)'
+# field rename touches one file.
+#
+# Matching the name `shared` alone is not enough: holding a region pointer in a
+# variable, casting one, or taking `offsetof` on the region type reaches any
+# field without naming `shared` as a member. Both spellings of that type are
+# therefore rejected - `iolink_dll_shared_t` and the `struct iolink_dll_shared`
+# tag - which leaves one shape reachable: passing the pointer straight into
+# `IOLINK_STAT_ISR()` from `test_dll_main_shared()`. The other ISR entry points
+# have `test_isr_pump()` / `test_isr_rx_timeout()` / `test_isr_stack_tick()`
+# wrappers that take a main-context handle, so no test needs to name the region
+# type at all.
+#
+# This is a regression guard, not a sandbox. `void*` laundering and
+# `__typeof__(*test_dll_main_shared(m))` still get through, and
+# `offsetof(struct iolink_dll_main, shared)` stays legal for the layout
+# assertion in tests/test_ctx_sizes.c. Comments and string literals are
+# stripped before this matches, so prose about `shared.b_isdu` stays legal.
+SHARED_RE='(\.|->)[[:space:]]*shared([^[:alnum:]_]|$)|(^|[^[:alnum:]_])shared[[:space:]]*(->|\.)|(^|[^[:alnum:]_])iolink_dll_shared(_t)?([^[:alnum:]_]|$)'
 
 # The context-layout headers are the ones a test must not name. The state
 # machine table and the ring are modules with their own unit tests, so those
