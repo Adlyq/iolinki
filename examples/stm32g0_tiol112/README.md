@@ -78,6 +78,70 @@ probe and device settings on the installed EWARM version before flashing.
 Some Arduino/PlatformIO vendor distributions omit `Source/Templates/iar`; use
 the complete ST component package for EWARM, with the matching IAR startup file.
 
+## TIOL112 driver contract
+
+The portable driver is [src/phy_tiol112.c](../../src/phy_tiol112.c) with the MCU
+callback contract in [include/iolinki/phy_tiol112.h](../../include/iolinki/phy_tiol112.h).
+It needs no compiler extensions and works bare-metal or under an RTOS. Status:
+the driver and this adapter build and are host-tested; native IAR execution,
+LabWired twin verification and physical-master validation are still pending.
+
+| Signal | MCU function | Behavior |
+| --- | --- | --- |
+| TX | UART TX / GPIO output | UART while communicating; GPIO for SIO |
+| RX | Interrupt-buffered UART RX | Nonblocking byte reads, correct UART framing |
+| EN | GPIO output | Low for receive/inactive; high only while transmitting or driving SIO |
+| WAKE | GPIO interrupt, external pull-up | Active-low pulse, atomically latched/consumed |
+| NFAULT | GPIO input, pull-up | Optional active-low fault indicator |
+| L+, L-, C/Q | IO-Link connector | Industrial supply/ground/data, through the transceiver |
+
+This is a signal map, not a connector drawing: header and pin assignments follow
+the transceiver board schematic and its jumpers. Never connect a 24 V C/Q line to
+MCU UART pins.
+
+The driver follows TI's
+[driver/receiver function tables](https://www.ti.com/document-viewer/TIOL112/datasheet/GUID-AFC325C2-0139-440B-9158-1BDD7653E26C):
+TX low sources C/Q high, TX high sinks C/Q low, EN low releases the line for
+receive. WAKE and NFAULT have separate roles — a fault must not be treated as a
+wake-up event — and
+[TI's wake-up description](https://www.ti.com/document-viewer/TIOL112/datasheet/GUID-589F287B-FD11-4AB2-8375-3143E3363873)
+requires a timely release into receive after the indication. Measure the full
+interrupt-to-main-loop-to-EN path with a scope before claiming validation.
+
+Provide the callbacks the board implements in `iolink_tiol112_io_t` (every member
+is optional; NULL means the board does not offer that signal), then call
+`iolink_phy_tiol112_init()` and pass `*iolink_phy_tiol112_get()` to the device
+configuration. Callbacks receive the board state as `iolink_tiol112_board_t*`;
+define `struct iolink_tiol112_board` in the board translation unit, or leave
+`io.board` NULL for a single-instance adapter. Driver storage, board state and
+device configuration must all outlive the device context;
+`reference_device_init()` shows the lifetime and the application layer.
+
+The contract the adapter must satisfy beyond the pin table:
+
+- `uart_send_complete()` returns only after the last stop bit left the pin, with
+  a bounded timeout; the driver drops EN after success, partial write or failure.
+- `consume_wakeup()` consumes the IRQ-latched active-low WAKE atomically — polling
+  a short pulse from a slow application loop is insufficient.
+- Pin mux switching (UART versus GPIO for SIO) is safe, pin levels are initialized,
+  and `iolink_device_config_t::time_us` is backed by the hardware microsecond
+  timer; the rest is wiring listed under Runtime behavior and limits.
+
+`set_cq_line()` drives SIO; SDCI switches between receive and transmit.
+`iolink_phy_tiol112_fault()` exposes aggregate NFAULT when its callback is
+supplied: 1 asserted, 0 clear, -1 unavailable/uninitialized. NFAULT can mean
+undervoltage, temperature or short circuit; the driver does not label the cause
+or fabricate supply-voltage readings. Initialization and UART configuration
+failures must leave the line released. Logic voltage, external supply versus the
+integrated LDO, pull-ups and load limits come from the
+[exact TIOL112 variant datasheet](https://www.ti.com/product/TIOL112); the small
+PHY LDO is not a general-purpose MCU development-board supply.
+
+Bench validation (cold startup, cyclic PD, ISDU, event acknowledgement, fallback,
+all advertised speeds, timing and disconnect recovery against a commercial
+master) is scripted in `tools/bench_run.py`; see its `--help` for the two bench
+roles and the pass rules.
+
 ## Flashing and validation
 
 With an ST-LINK probe, reset-start wiring and a configured OpenOCD installation:

@@ -79,12 +79,12 @@ class BlockLocation:
 
 BLOCKS = {
     "device_error_codes": BlockLocation(
-        "docs/API.md",
-        "「## 错误码」小节，替换现有的 ```c 枚举块",
+        "docs/API_INTEGRATION.md",
+        "「### 3.3 初始化错误码」小节，替换现有的 ```c 枚举块",
     ),
     "dll_stats": BlockLocation(
-        "docs/API.md",
-        "「## 错误码」之后新增「## DLL 统计」小节，表体",
+        "docs/API_INTEGRATION.md",
+        "「### 3.4 DLL 统计（裸 DLL 集成）」小节，表体",
     ),
     "public_api": BlockLocation(
         "docs/API_INTEGRATION.md",
@@ -866,13 +866,12 @@ def selftest() -> int:
         errors = verify(workspace, BLOCK_NAMES)
         expect(not errors, "fixture --check failed after --write: " + "; ".join(errors))
 
-        api = (workspace / "docs" / "API.md").read_text(encoding="utf-8")
+        integration = (workspace / "docs" / "API_INTEGRATION.md").read_text(encoding="utf-8")
         expect(
-            "IOLINK_DEVICE_INIT_ERR_BAD = -7" in api,
+            "IOLINK_DEVICE_INIT_ERR_BAD = -7" in integration,
             "device_error_codes block is not the fixture enum",
         )
-        expect("| `fixture_count` | `uint32_t` |" in api, "dll_stats row is missing")
-        integration = (workspace / "docs" / "API_INTEGRATION.md").read_text(encoding="utf-8")
+        expect("| `fixture_count` | `uint32_t` |" in integration, "dll_stats row is missing")
         for name in (
             "iolink_fixture_multiline",
             "iolink_fixture_selector",
@@ -920,10 +919,13 @@ def selftest() -> int:
         )
 
         # Tampering with one number must make --check fail.
-        tampered = api.replace("IOLINK_DEVICE_INIT_ERR_BAD = -7", "IOLINK_DEVICE_INIT_ERR_BAD = -8", 1)
-        (workspace / "docs" / "API.md").write_text(tampered, encoding="utf-8")
+        tampered = integration.replace(
+            "IOLINK_DEVICE_INIT_ERR_BAD = -7", "IOLINK_DEVICE_INIT_ERR_BAD = -8", 1
+        )
+        (workspace / "docs" / "API_INTEGRATION.md").write_text(tampered, encoding="utf-8")
         errors = verify(workspace, ("device_error_codes",))
         expect(bool(errors), "tampered enum value passed --check")
+        (workspace / "docs" / "API_INTEGRATION.md").write_text(integration, encoding="utf-8")
 
         tampered_readme = fixture_readme.replace("**2 direct", "**3 direct", 1)
         (workspace / README).write_text(tampered_readme, encoding="utf-8")
@@ -972,10 +974,8 @@ def selftest() -> int:
         )
         audit_csv.write_text(audit_text, encoding="utf-8")
 
-        # Restore, then exercise the hard-failure paths.
-        (workspace / "docs" / "API.md").write_text(api, encoding="utf-8")
-
-        duplicate = workspace / "docs" / "API.md"
+        # Exercise the hard-failure paths.
+        duplicate = workspace / "docs" / "API_INTEGRATION.md"
         original = duplicate.read_text(encoding="utf-8")
         duplicate.write_text(
             original

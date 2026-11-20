@@ -41,7 +41,8 @@ For a runnable counter/button/LED software example, see
 [examples/reference_device](examples/reference_device/README.md). For a
 board-specific ISR two-pump PHY reference (STM32G0 + L6362A), see
 [examples/stm32g0_l6362a_raw](examples/stm32g0_l6362a_raw/README.md), and the
-[portable TIOL112 driver](docs/hardware/TIOL112.md) for a real transceiver.
+[STM32G0B1RE + TIOL112 reference device](examples/stm32g0_tiol112/README.md) for a real
+transceiver.
 Physical board ports and commercial-master validation are separate from the host
 simulation; see [PORTING](docs/PORTING.md) for the bare-IDE integration path.
 
@@ -188,10 +189,11 @@ per Test Spec case, not by a headline test count:
 ## Documentation
 
 - **[docs/](./docs/README.md)** — full documentation index
-- **[API](./docs/API.md)** and **[API integration](./docs/API_INTEGRATION.md)** — public
-  API and integration workflow
+- **[API integration](./docs/API_INTEGRATION.md)** — public API (signatures, error
+  codes) and integration workflow
+- **[PORTING](./docs/PORTING.md)** — platform bring-up and the memory budget
 - **[TESTING](./docs/TESTING.md)** and **[MAINTENANCE](./docs/MAINTENANCE.md)** — quality
-  gates, branch model and upstream-adoption rules
+  gates, conventions, branch model and upstream-adoption rules
 
 ## Security
 
@@ -242,6 +244,7 @@ accept the GPLv3 copyleft). Shipping a proprietary product? Email
 
 ## Contributing
 
-Contributions are welcome! See [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) for
-the workflow and [open issues](https://github.com/Adlyq/iolinki/issues) for work
-in progress.
+Contributions are welcome! See
+[docs/MAINTENANCE.md](./docs/MAINTENANCE.md#3-development-workflow) for the
+workflow and commit conventions, and
+[open issues](https://github.com/Adlyq/iolinki/issues) for work in progress.

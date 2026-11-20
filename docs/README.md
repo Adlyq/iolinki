@@ -6,35 +6,40 @@ stack is [iolinki-master](https://github.com/w1ne/iolinki-master).
 ## Start here
 
 - **[README](../README.md)** — project overview, installation and quick start
+- **[API_INTEGRATION](API_INTEGRATION.md)** — API reference (signatures, error
+  codes) and integration workflow: lifetimes, ISR/PHY wiring, limitations
 - **[SPEC_CONFORMANCE](SPEC_CONFORMANCE.md)** — spec clause → implementation →
   test overview; the per-case status and residual reasons live in
   [`tests/conformance_audit.csv`](../tests/conformance_audit.csv)
-- **[API](API.md)** and **[API_INTEGRATION](API_INTEGRATION.md)** — public API
-  reference and integration workflow (lifetimes, ISR/PHY wiring, limitations)
 
 ## Integration
 
-- **[PORTING](PORTING.md)** — platform, bare-IDE and RTOS porting contract
+- **[PORTING](PORTING.md)** — platform, bare-IDE and RTOS porting contract,
+  including the memory budget (RAM, workspace, stack, ROM)
 - **[STORAGE](STORAGE.md)** — application-owned persistence, the tag entries and Data Storage
-- **[MEMORY_GUIDE](MEMORY_GUIDE.md)** — RAM/ROM sizing and workspace placement
 - **[feature-trimming](feature-trimming.md)** — structural switches, runtime
   capability bits and capacity overrides
-- **[hardware/TIOL112](hardware/TIOL112.md)** — portable TIOL112 transceiver driver
 
 ## Development
 
 - **[CODE_FLOW](CODE_FLOW.md)** — main-loop/ISR call flow and ownership (中文)
-- **[CODING_STANDARDS](CODING_STANDARDS.md)** — style, naming and quality gates
 - **[TESTING](TESTING.md)** — unit, differential and matrix gates
-- **[CONTRIBUTING](CONTRIBUTING.md)** — workflow and commit conventions
-- **[MAINTENANCE](MAINTENANCE.md)** — branch model, releases and upstream adoption
+- **[MAINTENANCE](MAINTENANCE.md)** — workflow and commit types, conventions,
+  branch model, releases and upstream adoption
 
-## Security and evidence
+## Security
 
 - **[security/THREAT_MODEL](security/THREAT_MODEL.md)** — STRIDE analysis aligned to
   the IO-Link Security Design and Development Guideline
 - **[security/CRA](security/CRA.md)** — EU Cyber Resilience Act scope
-- **[physical/BENCH_PROOF](physical/BENCH_PROOF.md)** — benchmark evidence
+
+## Reference implementations
+
+- **[examples/stm32g0_tiol112](../examples/stm32g0_tiol112/README.md)** — STM32G0B1RE
+  + TIOL112 bare-metal port, the reusable TIOL112 driver contract and the bench
+  procedure (`tools/bench_run.py`)
+- **[examples/reference_device](../examples/reference_device/README.md)** — minimal
+  device on the host virtual PHY
 
 ## Specification (source of truth)
 

@@ -154,7 +154,7 @@ NVM。`iolink_ds_serialize()` 把内容流式写入调用方缓冲（整包读�
 工作区 `iolink_workspace_t::ds_stage`（大小 `IOLINK_DS_IMAGE_MAX`）是校验和刷新、
 镜像重算和下载暂存的落点；没有外部工作区时使用 DS 上下文内嵌的 scratch
 （`IOLINK_WORKSPACE_EMBEDDED=1`）。DS 上下文不保存常驻镜像，只保留状态、缓冲指针
-（或内嵌 scratch），尺寸见 [MEMORY_GUIDE.md](MEMORY_GUIDE.md)。
+（或内嵌 scratch），尺寸见 [PORTING 的 Memory budget](PORTING.md#memory-budget)。
 
 `iolink_ds_ctx_t::image_len` 因此有双重身份：绑定了缓冲时它是暂存字节数，未绑定
 工作区时它是 measure-only 序列化得到的 `Data_Storage_Size`。所以丢弃暂存的转换

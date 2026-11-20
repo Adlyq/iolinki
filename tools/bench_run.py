@@ -1,19 +1,61 @@
 #!/usr/bin/env python3
-"""Run one bench from docs/physical/BENCH_PROOF.md and record it.
+"""Run one bench, record it, and store the raw capture.
 
-Each subcommand builds and flashes the firmware for its bench, captures the
-serial output of the master during this run, stores the raw capture, and
-calls tools/bench_record.py. It refuses to record when nothing real was
-captured, and it refuses a pass that the capture does not support.
+A bench closes the third-party wire claim: it exercises this device against
+hardware this repository does not own. Each subcommand builds and flashes the
+firmware for its bench, captures the serial output of the counterpart during
+this run, stores the raw capture, and calls tools/bench_record.py. It records
+nothing when the serial port produced no output, when the checkout is dirty, or
+when a pass is not backed by the capture. --help prints the same rules; a
+record that skips a field is rejected by the recorder.
 
-  device-on-commercial-master       iolinki reference firmware on the
-                                    NUCLEO-G0B1RE + TIOL112 EVM, attached to a
-                                    commercial master; captures that master's
-                                    serial log.
-  commercial-sensor-on-our-master   an iolinki-master build with an
-                                    out-of-tree PHY adapter, attached to a
-                                    commercial sensor; waits for the
-                                    iolinki-gw/1 gateway line.
+  device-on-commercial-master       iolinki reference firmware on a commercial
+                                    master; captures that master's serial log.
+  commercial-sensor-on-our-master   an iolinki-master build with an out-of-tree
+                                    PHY adapter attached to a commercial sensor;
+                                    waits for the iolinki-gw/1 gateway line.
+
+Device on a commercial master
+
+Minimal hardware for the STM32G0B1RE + TIOL112 reference:
+
+  * P-NUCLEO-IOM01M1, the one-port L6360 master pack. Its firmware is a
+    TEConcept IO-Link v1.1 master.
+  * NUCLEO-G0B1RE, the reference MCU board.
+  * TIOX1X2XEVM fitted with TIOL1123, logic headers and a Class A M12.
+  * A 24 V supply for L+; the master pack does not include one.
+
+Wire L+, L- and C/Q between the master terminals and the EVM terminals, and
+jumper the Nucleo UART and GPIO to the EVM logic headers following its user's
+guide. The script builds examples/stm32g0_tiol112 into the run directory and
+flashes it with OpenOCD (override with --flash-cmd; {elf} and {hex} are
+substituted), then captures --master-serial for --capture-seconds (default 60,
+Ctrl-C ends early). VendorID and DeviceID come from
+examples/reference_device/reference_device.c (0x04D2, 0x0000162E) and a pass is
+refused unless the captured log shows both in hex. Whether the log shows OPERATE,
+the identity read and a process-data cycle is the operator's call, stated in
+--notes. Fail the record if the first master frame is the legacy 0x0F transition
+or a bare 0x00 probe: those bytes are not the startup this repository tests.
+--result fail records a failed run; the log is still stored.
+
+Commercial sensor on our master
+
+Connect a commercial IO-Link sensor through an out-of-tree PHY adapter on an
+iolinki-master build. The firmware and its adapter live outside both
+repositories, so the build and flash commands are yours; --master-dir is the
+iolinki-master checkout the firmware builds against and its commit is recorded.
+Take --vendor-id (4 hex) and --device-id (8 hex) from the sensor's IODD or
+datasheet, never from the console, and name the sensor part number in
+--counterpart. The script waits up to --timeout seconds (default 120) for an
+iolinki-gw/1 line with that identity and records a pass with that line. A line
+for another identity, or no line, is not a pass: it raises and records nothing
+unless --record-failure stores it as a fail with the captured log. A pass
+against the co-designed iolinki device does not count.
+
+Each run writes one directory under bench-results/ (or --out-dir) holding
+capture.log (the raw serial output), run.json (commit, commands, port, SHA-256 of
+the capture and the firmware) and, when the run is recordable, record.json from
+tools/bench_record.py.
 
 Only the Python standard library is used. Serial ports are opened through
 termios, so this runs on Linux and macOS.
@@ -348,7 +390,10 @@ def run_sensor_bench(args):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = parser.add_subparsers(dest="bench", required=True)
 
     dev = sub.add_parser(

@@ -17,7 +17,7 @@ garbage-collection settings and LTO on/off:
   gc off   no section GC
 
   lto off  one translation unit per source file (the default build)
-  lto on   -flto at compile and link (docs/MEMORY_GUIDE.md suggests it)
+  lto on   -flto at compile and link (docs/PORTING.md, Memory budget)
 
 Facts this tool is built around (measured, not assumed):
 

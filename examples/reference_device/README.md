@@ -47,8 +47,8 @@ checks. See `tools/IODD_GEN.md` for generate/inspect/validate/pack. Your product
 identity and the applicable official IODD Checker remain part of product
 integration; schema validation does not supply official Checker approval.
 
-See [the TIOL112 integration guide](../../docs/hardware/TIOL112.md) for the reusable
-transceiver driver and the remaining MCU work.
+See [the STM32G0B1RE + TIOL112 reference device](../stm32g0_tiol112/README.md) for the
+reusable transceiver driver and the remaining MCU work.
 
 The released description also passes genuine IODD Checker 1.1.4 business-rule
 validation. That older Checker result is separate from current Checker validation,

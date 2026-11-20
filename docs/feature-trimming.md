@@ -125,7 +125,7 @@ overridden on its own. The `capacity_overrides` probe in
 
 Since P8 the ISDU buffers live in `iolink_workspace_t` (1295 B at the default
 256-byte buffer); lowering `IOLINK_ISDU_BUFFER_SIZE` shrinks the workspace, not
-the context (see docs/MEMORY_GUIDE.md).
+the context (see the Memory budget section in docs/PORTING.md).
 
 ## Caveats
 

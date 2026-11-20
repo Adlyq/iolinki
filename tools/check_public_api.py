@@ -10,7 +10,7 @@ gate requires:
     preprocessed translation units, so a call hidden behind a macro still
     counts; a file that cannot be preprocessed in-tree falls back to its
     masked source (direct calls only);
-  * an entry in the generated ``public_api`` table of ``docs/API.md`` or
+  * an entry in the generated ``public_api`` table of
     ``docs/API_INTEGRATION.md`` (``tools/gen_docs.py`` renders that block);
   * no function whose only references live in ``tests/`` -- that is a
     test-only helper masquerading as API.
@@ -43,7 +43,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_HEADERS = "include/iolinki/*.h"
 REFERENCE_TREES = ("src", "examples", "tools", "tests")
-DOC_FILES = ("docs/API.md", "docs/API_INTEGRATION.md")
+DOC_FILES = ("docs/API_INTEGRATION.md",)
 BLOCK_BEGIN_RE = re.compile(
     r"<!-- BEGIN GENERATED: public_api \(tools/gen_docs\.py\) -->"
 )
@@ -329,7 +329,9 @@ def documented_functions(root: Path) -> set[str]:
                 continue
             documented.add(cell.removesuffix("()").strip())
     if not found_block:
-        raise PublicApiError("no public_api generated block found in docs/API*.md")
+        raise PublicApiError(
+            "no public_api generated block found in docs/API_INTEGRATION.md"
+        )
     return documented
 
 

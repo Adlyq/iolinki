@@ -1,9 +1,14 @@
 # API 与集成指南
 
-本文是 [API.md](API.md) 的集成向补充文档，覆盖构建与平台适配、ISR 传输机制、初始化
-契约以及容易被忽略的当前限制。函数签名与错误码清单以 [API.md](API.md) 为精简参考，
-最终权威是 `include/iolinki/` 下的头文件；当代码与文字描述冲突时，以
+本文是 API 参考与集成指南：函数签名、参数与错误码，以及构建、平台适配、ISR 传输
+机制、初始化契约和容易被忽略的当前限制。最终权威是 `include/iolinki/` 下的头文件；
+当代码与文字描述冲突时，以
 `docs/IOL-Interface-Spec_10002_V1.1.5_Oct2025/` 中的 IO-Link V1.1.5 PDF 为准。
+
+普通设备应用只需要 `include/iolinki/device.h`、`application.h`、`events.h`、`isdu.h`、
+`data_storage.h`、`workspace.h`、`capability.h`、`od.h` 和 `diag.h`。`dll.h` 是高级/底层
+接口（帧泵、定时器表、统计）；只写设备逻辑时不要包含它。上下文布局头在
+`include/iolinki/internal/`，随库安装但只供公共头编译使用。
 
 本栈使用 C99，基于上下文，无动态内存分配，且与硬件无关。
 应用负责所有存储：上下文、配置、PHY 状态、缓冲区以及持久化；库不拥有 NVM，
@@ -24,7 +29,9 @@ iolink_phy_api_t                 include/iolinki/phy.h
 transceiver / MCU driver
 ```
 
-两个执行上下文协作使用同一个 `iolink_device_ctx_t`：
+本栈基于上下文（没有单例）：应用分配一个 `iolink_device_ctx_t` 并把它传给每次调用，
+因此只要每个实例使用自己的上下文，多个设备实例就能共存。两个执行上下文协作使用
+同一个 `iolink_device_ctx_t`：
 
 - **主上下文**调用 `iolink_device_process()`，负责协议逻辑、ISDU/服务、参数、
   事件、Data Storage 以及应用回调。
@@ -232,11 +239,20 @@ PHY 不提供该能力。
 | `set_cq_line` | 可选 | SIO 推挽输出。 |
 | `get_faults` | 可选 | 物理故障 API（`IOLINK_PHY_FAULT_*`）：DLL 按边沿上报映射事件；NULL 时诊断静默。 |
 
+`phy->self` 由提供 vtable 的一方写入自己的上下文：内置驱动在 `iolink_phy_*_init()`
+里写，手写 vtable 就在初始化器里写。应用不得覆盖它（覆盖后驱动会把错误的指针转回
+自己的状态类型）。若一个实例只想要一个指针，就把驱动上下文作为 `struct iolink_app`
+的第一个成员（偏移 0）并令 `app->self = (iolink_app_t*) &app`：两者地址相同。
+分开存放时各有一个指针，驱动仍能正常工作，但两者不是同一对象。
+
 TX FRAME 的 PHY 若提供 `tx_busy()`，构建时设置 `IOLINK_PHY_FEATURE_TX_BUSY=1`；
 该开关打开后初始化会拒绝缺少这个钩子的 PHY。
 
 传输速率是编译期 `IOLINK_COM`，PHY 的 `init()`（或切到 SDCI 的 `set_mode()`，内建
 驱动用后者）必须据此配置 UART；没有运行期改速回调。
+`IOLINK_BAUDRATE_COM1`、`COM2`、`COM3` 的枚举值分别是 0、1、2，对应 4.8、38.4 和
+230.4 kbit/s；设备只支持一个，由 `IOLINK_COM`（1/2/3）在编译期选定。它们不是
+波特率编号本身。
 
 当 `detect_wakeup == NULL` 时，DLL 认为 PHY 自己管理线路状态，并直接从 SDCI 开始。
 这对自行执行唤醒握手的收发器很重要。该行为完全由运行时根据 `detect_wakeup`
@@ -278,9 +294,30 @@ TX FRAME 的 PHY 若提供 `tx_busy()`，构建时设置 `IOLINK_PHY_FEATURE_TX_
 | `reserved` | 必须为 0。 |
 | `event_min_appear_ms`, `event_min_repeat_ms` | 覆盖 A.6.4 的出现/重复窗口；0 表示沿用构建默认值。 |
 
+`min_cycle_time` 按 0.1 ms 单位原样保存，只在构建 Direct Parameter Page 1 时按表 B.3
+编码。`compat_flags` / `flags` / `timing_enforce` 是能力表的运行时部分：
+`iolink_device_init()` 执行 `iolink_caps_resolve()` 时把它们与构建期默认值合并；
+`event_min_appear_ms` / `event_min_repeat_ms` 同理覆盖 A.6.4 的构建期窗口，`0` 保持
+构建默认值。
+
 传输速率（COM1/2/3）不在这个结构里：它是编译期 `IOLINK_COM`（`config.h`），
 与 `IOLINK_COM_HZ`、位时间和 PHY 的 UART 配置一起折叠。设备只支持一个 COM
 （V1.1.5 §5.3.3）。
+
+**M-Sequence 类型**（`m_seq_type`）：
+
+- `IOLINK_M_SEQ_TYPE_0`：1 个 OD 八位组，无 PD。
+- `IOLINK_M_SEQ_TYPE_1_1`：旧版交叠类型；V1.1.5 设备拒绝该类型（表 A.10 注 3），
+  返回 `IOLINK_DEVICE_INIT_ERR_MSEQ_TYPE`。
+- `IOLINK_M_SEQ_TYPE_1_2`：2 个 OD 八位组，无 PD。
+- `IOLINK_M_SEQ_TYPE_1_V`：8 或 32 个 OD 八位组，无 PD。
+- `IOLINK_M_SEQ_TYPE_2_1` / `2_2`：1 / 2 字节 PD-in + 1 个 OD。
+- `IOLINK_M_SEQ_TYPE_2_3` / `2_4`：1 / 2 字节 PD-out + 1 个 OD。
+- `IOLINK_M_SEQ_TYPE_2_5`：1 字节 PD-in + 1 字节 PD-out + 1 个 OD。
+- `IOLINK_M_SEQ_TYPE_2_V`：可变 PD（0..32）+ 1/2/8/32 个 OD。
+
+固定 PD/OD 布局在 `iolink_device_init()` 中强制检查；不匹配返回
+`IOLINK_DEVICE_INIT_ERR_MSEQ_LAYOUT`。
 
 初始化会用 `IOLINK_DEVICE_INIT_ERR_*` 拒绝非法组合（参见 `device.h`），包括
 `phy`/`stack` 为 NULL（`IOLINK_DEVICE_INIT_ERR_NULL`）、`device_info` 为 NULL
@@ -297,10 +334,112 @@ PHY `init` 失败也归到 `IOLINK_DEVICE_INIT_ERR_PHY`；驱动自己的错误�
 该 getter 同时区分两种 `INIT_ERR_PHY`：非 0 表示驱动 `init` 真的失败了（重试
 可能有意义），0 表示钩子/能力位这类永久配置错误（重试不会改变结果）。
 
-`IOLINK_M_SEQ_TYPE_1_1` 属于旧版类型，初始化会以
-`IOLINK_DEVICE_INIT_ERR_MSEQ_TYPE` 拒绝。
 `IOLINK_M_SEQ_TYPE_2_V` 是唯一允许 0…32 任意固定 PD 宽度的类型；宽度和所有
 M-sequence 类型一样在初始化时确定，运行期不可改变。
+
+### 3.3 初始化错误码
+
+`iolink_device_init()` 的返回值枚举，以及 `iolink_device_pd_input_update()` 的运行期
+结果码。块内由 `include/iolinki/device.h` 生成（`tools/gen_docs.py`），不手改；
+数字与枚举取值的唯一出处是该头文件。
+
+<!-- BEGIN GENERATED: device_error_codes (tools/gen_docs.py) -->
+```c
+typedef enum
+{
+    IOLINK_DEVICE_INIT_OK = 0,               /**< 初始化成功 */
+    IOLINK_DEVICE_INIT_ERR_NULL = -1,        /**< ctx、config、phy 或 stack 为 NULL */
+    IOLINK_DEVICE_INIT_ERR_MSEQ_TYPE = -2,   /**< m_seq_type 不是有效类型 */
+    IOLINK_DEVICE_INIT_ERR_PD_IN_LEN = -3,   /**< pd_in_len 超出缓冲区 */
+    IOLINK_DEVICE_INIT_ERR_PD_OUT_LEN = -4,  /**< pd_out_len 超出缓冲区 */
+    IOLINK_DEVICE_INIT_ERR_OD_WIDTH = -5,    /**< od_width 不是 1/2/8/32 */
+    IOLINK_DEVICE_INIT_ERR_OD_CAPACITY = -6, /**< od_width 超出 IOLINK_OD_MAX_SIZE */
+    IOLINK_DEVICE_INIT_ERR_MSEQ_LAYOUT = -7, /**< PD/OD 长度与 M-sequence 类型不兼容 */
+    IOLINK_DEVICE_INIT_ERR_TIME = -8,        /**< time_us 回调为 NULL */
+    IOLINK_DEVICE_INIT_ERR_CRITICAL = -9,    /**< 平台临界区为弱默认实现 */
+    IOLINK_DEVICE_INIT_ERR_PHY =
+        -11, /**< PHY 能力组合不可满足（例如要求 ISR 发送却没有 `request_service`，
+                  ISR/SMP 档有 TX 能力却没有 `request_service`，或构建承诺
+                  `tx_busy` 却缺少该钩子），或 PHY `init` 失败
+                  （原始驱动码见 iolink_device_get_phy_error()） */
+    IOLINK_DEVICE_INIT_ERR_WORKSPACE = -12, /**< `IOLINK_WORKSPACE_EMBEDDED=0` 但没有提供工作区 */
+    IOLINK_DEVICE_INIT_ERR_OD = -13,        /**< 应用对象字典表存在未定义/自相矛盾的配置 */
+    IOLINK_DEVICE_INIT_ERR_APP = -14,       /**< 未提供应用 trait（`config->app == NULL`） */
+    IOLINK_DEVICE_INIT_ERR_DEVICE_INFO =
+        -15, /**< 未提供设备身份（`config->device_info == NULL`） */
+} iolink_device_init_result_t;
+
+typedef enum
+{
+    IOLINK_DEVICE_PD_OK = 0,        /**< PD 输入已发布 */
+    IOLINK_DEVICE_PD_ERR_MODE = -1, /**< 回调路径已生效（`IOLINK_CAP_PD_IN_CALLBACK`） */
+    IOLINK_DEVICE_PD_ERR_LEN = -2,  /**< `len` 与配置的 PD-in 长度不一致 */
+    IOLINK_DEVICE_PD_ERR_BUSY = -3, /**< 没有空闲 PD-in 缓冲区（已计入 `pd_in_skips`） */
+    IOLINK_DEVICE_PD_ERR_ARG = -4, /**< 防御性兜底：ctx 或 data 为 NULL（调用方违约，不属于契约） */
+} iolink_device_pd_result_t;
+```
+<!-- END GENERATED -->
+
+负值表示初始化被拒绝。`iolink_device_init()` 不返回任何运行期结果码：
+PD 发布的失败由 `iolink_device_pd_input_update()` 返回的 `iolink_device_pd_result_t`
+（`IOLINK_DEVICE_PD_ERR_*`）表达，见 4.2 节。
+PHY `init` 回调的失败统一映射为 `IOLINK_DEVICE_INIT_ERR_PHY`，驱动自己的错误码用
+`iolink_device_get_phy_error()` 读取，不会混进本枚举。
+
+ISDU 附加错误码（`IOLINK_ISDU_ERROR_*`，例如 `IDX_NOTAVAIL` `0x11`、
+`SUBINDEX_NOT_AVAIL` `0x12`、`WRITE_PROTECTED`/访问拒绝 `0x23`、
+`FUNCTION_NOT_AVAIL` `0x35`）定义在 `include/iolinki/protocol.h`。
+
+### 3.4 DLL 统计（裸 DLL 集成）
+
+不经过设备层的裸 DLL 集成用 `iolink_dll_get_stats()` 取统计快照；设备层通过
+`iolink_device_get_dll_stats()` 转发同一个结构。计数器的写入点散布在主泵与数据 ISR，
+`IOLINK_STATS_MODE=SPLIT` 时两侧各保留一份并在读取时求和，`SHARED`（默认）时共用字段、
+可能丢失一次并发更新（权威说明见 `include/iolinki/dll.h`）。
+
+```c
+void iolink_dll_get_stats(const iolink_dll_main_t* ctx, iolink_dll_stats_t* out_stats);
+void iolink_device_get_dll_stats(const iolink_device_ctx_t* ctx, iolink_dll_stats_t* out_stats);
+iolink_baudrate_t iolink_dll_get_baudrate(void);
+```
+
+`iolink_dll_get_baudrate()` 按编译期 `IOLINK_COM` 返回 `IOLINK_COM_BAUDRATE`，没有运行期
+COM 切换，因此不接收上下文参数。
+
+<!-- BEGIN GENERATED: dll_stats (tools/gen_docs.py) -->
+| 字段 | 类型 | 含义 |
+| :--- | :--- | :--- |
+| `crc_errors` | `uint32_t` | 累计 CRC 错误数 |
+| `timeout_errors` | `uint32_t` | 累计超时数 |
+| `framing_errors` | `uint32_t` | 累计成帧错误数 |
+| `timing_errors` | `uint32_t` | 累计定时违规次数 |
+| `t_ren_violations` | `uint32_t` | t_ren 违规次数 |
+| `t_cycle_violations` | `uint32_t` | t_cycle 违规次数 |
+| `t_byte_violations` | `uint32_t` | 字节间定时违规次数 |
+| `t_pd_violations` | `uint32_t` | t_pd 违规次数 |
+| `invalid_frames` | `uint32_t` | 判为无效的已收帧：CRC 校验失败（与 `crc_errors` 同步自增）与 0x97 DeviceStartup 各计一次；校验和有效但类型非法转 STARTUP 的帧不计入。不是重传次数——库内没有重发路径 |
+| `voltage_faults` | `uint32_t` | 累计电压故障数（走 get_faults() 时按故障边沿计数，走旧路径时按轮询周期计数） |
+| `overtemp_faults` | `uint32_t` | 累计过温故障数（走 get_faults() 时按故障边沿计数，走旧路径时为 0） |
+| `short_circuits` | `uint32_t` | 累计短路次数（走 get_faults() 时按故障边沿计数，走旧路径时按轮询周期计数） |
+| `isr_tx_dropped` | `uint32_t` | 传输层无法发送的应答（主上下文与 ISR） |
+| `idle_timeouts` | `uint32_t` | 1 s 空闲链路诊断（不是 t_A 超时） |
+| `isr_od_overruns` | `uint32_t` | 已收齐的写请求被新 START 覆盖的次数（ISDU 引擎的 `req_overruns`） |
+| `isr_plan_misses` | `uint32_t` | 未命中应答计划而被丢弃的合法帧 |
+| `isr_eager_rejects` | `uint32_t` | ISR 早期拒绝的帧：校验失败的 ISDU 写，以及带 TX 能力的 PHY 上非 Type-0 形状的校验失败帧 |
+| `isr_mailbox_drops` | `uint32_t` | 因帧邮箱满而丢弃的帧 |
+| `isr_frames_consumed` | `uint32_t` | 由 ISR 完全处理、不再进入邮箱的帧 |
+| `isr_frames_handoff` | `uint32_t` | 成功投递邮箱交给主泵的帧 |
+| `t_pd_discards` | `uint32_t` | 在 t_PD 保护窗口内丢弃的邮箱帧 |
+| `reply_plan_overflows` | `uint32_t` | 当前计划表中因槽位耗尽而未发布的条目数 |
+| `pd_in_skips` | `uint32_t` | 全部 PD-in 缓冲区都被数据 ISR 租用时跳过的发布次数（回调与轮询路径共用该计数，下一周期重试） |
+<!-- END GENERATED -->
+
+`invalid_frames` 不是重传计数：CRC 校验失败时它与 `crc_errors` 同步自增
+（`src/dll_sm.c`），0x97 DeviceStartup 时也自增（`src/dll_frame.c` 的
+`dll_protocol_error_to_startup()`）；校验和有效但类型非法转 STARTUP 的帧不计入。
+库内没有重发路径。
+`isr_eager_rejects` 与 `pd_in_skips` 原先只能从内部结构读取，现在随同一快照上报：
+前者是 ISR 在组帧阶段就拒绝的帧，后者是 PD-in 缓冲区全被租用时跳过的发布次数。
 
 ## 4. 设备公开 API
 
@@ -339,7 +478,10 @@ void iolink_device_process_isr(iolink_device_ctx_t* ctx);
 
 `iolink_device_init()` 使用 `config.workspace`（可为 NULL，表示使用上下文内嵌的
 ISDU/DS scratch）；把 scratch 放进 DTCM 或外部 RAM 时在配置里指向工作区即可，工作区
-必须比上下文存活更久。`iolink_device_get_workspace()` 返回当前绑定的工作区，使用
+必须比上下文存活更久。`iolink_workspace_t` 只保存 ISDU 请求/载荷/应答/成帧 scratch，
+编译进 Data Storage 时还包含 DS 序列化暂存区；它不保存长生命周期状态，因此不需要跨
+事务存活。`IOLINK_WORKSPACE_DECLARE(name)` 声明一个静态实例。
+`iolink_device_get_workspace()` 返回当前绑定的工作区，使用
 内嵌 fallback 时返回 NULL。`IOLINK_WORKSPACE_EMBEDDED=0` 时没有
 fallback，必须提供工作区，否则初始化返回 `IOLINK_DEVICE_INIT_ERR_WORKSPACE`。
 
@@ -355,10 +497,13 @@ int iolink_device_pd_output_read(const iolink_device_ctx_t* ctx,
 
 `pd_input_update()` 发布设备到主站的数据。`valid` 决定 CKS 中的 PD-invalid 位。
 PD 长度是初始化属性（`iolink_stack_config_t::pd_in_len`），运行期不可改变：
-`len` 必须等于配置的 PD-in 长度，否则返回 `IOLINK_DEVICE_PD_ERR_LEN`。
+`len` 必须等于配置的 PD-in 长度，否则返回 `IOLINK_DEVICE_PD_ERR_LEN`（`TYPE_0` 没有
+PD，长度为 0）。
 返回值是 `iolink_device_pd_result_t`：`IOLINK_DEVICE_PD_OK`、`_ERR_ARG`（ctx/data 为
 NULL）、`_ERR_MODE`（回调路径已生效）、`_ERR_LEN`、`_ERR_BUSY`（所有 PD-in 缓冲区
-都被 ISR 占用，并计入 `pd_in_skips`）。
+都被 ISR 占用，并计入 `pd_in_skips`）。检查顺序固定为
+`_ERR_ARG` → `_ERR_MODE` → `_ERR_LEN` → `_ERR_BUSY`；`_ERR_ARG` 只是调用方违约时的
+防御性兜底，不属于契约。
 
 > **规范的宽度约束（V1.1.5 Table B.1 / A.14）**：DPP1 0x05/0x06 是只读字段，
 > `TYPE_2_V` 的 n/k 也是设备配置属性，由 DPP1 在启动阶段通告。因此 PD 宽度在
@@ -378,7 +523,9 @@ NULL）、`_ERR_MODE`（回调路径已生效）、`_ERR_LEN`、`_ERR_BUSY`（�
 ### 4.3 应用回调
 
 通过 `config.app` 指向的 `iolink_device_app_t` 注册；没有单独注册函数。所有回调都在
-主上下文运行，绝不在 ISR 中运行。
+主上下文运行，绝不在 ISR 中运行。`iolink_app_t` 是应用在自己的翻译单元里定义的不完整
+类型（`types.h` 只做前置声明），把别的指针赋给 `self` 需要显式强转，`void*` 时代的
+静默传错因此变成编译期诊断。
 
 | 回调 | 调用时机 |
 | --- | --- |
@@ -413,8 +560,7 @@ void iolink_device_get_dll_stats(const iolink_device_ctx_t* ctx,
 本栈不会自行复位 MCU。`master_lost` 只是给应用的提示，不会改变 DLL 状态。
 
 `iolink_device_get_dll_stats()` 复制一份 `iolink_dll_stats_t` 快照。字段清单、类型与
-含义以 [API.md 的「DLL 统计（裸 DLL 集成）」](API.md) 为唯一出处，本文件不重复；
-§4.1 中的计数只说明它们与 ISR 节流策略的对应关系。
+含义见 3.4 节，本文件不重复；§4.1 中的计数只说明它们与 ISR 节流策略的对应关系。
 
 ### 4.5 能力位
 
@@ -429,14 +575,25 @@ bool iolink_caps_has(iolink_caps_t caps, iolink_caps_t bit);
 bool iolink_caps_built(const iolink_build_caps_t* caps, uint32_t mask);
 ```
 
-应用通常只需要读：`iolink_device_capabilities()` 返回本实例的运行时能力位
-（`IOLINK_CAP_*`），`iolink_caps_build()` 返回只读的构建档位（`IOLINK_CAPB_*`、
-ISR 粒度、并发/统计档位、PD-in 缓冲数）。实例能力在 `iolink_device_init()` 内由
-`iolink_caps_resolve()` 一次性解析，因此运行期不需要再逐项判断 `phy->xxx != NULL`。
-能力位**只在初始化时定义**：没有运行期覆盖接口，需要不同开关时在
+能力表分两层：`iolink_build_caps_t`（`iolink_caps_build()`，`const` 位于 `.rodata`）
+描述本镜像的编译结果——ISR RX/TX 粒度（`IOLINK_CAP_ISR_RX_*` / `_TX_*`）、并发/统计
+档位、PD-in 缓冲数以及 `IOLINK_CAPB_*` 构建特性位；`iolink_caps_t` 是绑定 PHY 后解析
+出的实例掩码（`IOLINK_CAP_*`）。应用通常只需要读：`iolink_device_capabilities()` 返回
+本实例的能力位，`iolink_caps_build()` 返回构建档位。实例能力在 `iolink_device_init()`
+内由 `iolink_caps_resolve()` 一次性解析，因此运行期不需要再逐项判断
+`phy->xxx != NULL`。能力位**只在初始化时定义**：没有运行期覆盖接口，需要不同开关时在
 `iolink_stack_config_t` 的 `compat_flags` / `flags` 里给出并重新初始化——应答计划表
 以能力位为输入，初始化后不再重编译。四个 DeviceAccessLocks 位是例外：本库实现了
 全部四个，`isdu_locks_implemented()` 恒为全部四位，没有配置项可以裁剪。
+
+实例位：`IOLINK_CAP_RX`、`_TX`、`_WAKEUP`、`_SIO_CQ`、`_TX_BUSY`、`_REQUEST_SERVICE`、
+`_PHY_FAULTS`（由 PHY vtable 探测）、`_PD_IN_CALLBACK`、`_SYSTEM_COMMAND`、`_EVENTS`、
+`_COMPAT_V10_OP`、`_COMPAT_T0_READ`、`_DS_LEGACY_SUB0`、`_REQUIRE_ISR_TX`，以及四个
+DeviceAccessLocks 位 `_LOCK_PARAM`、`_LOCK_DS`、`_LOCK_LOCAL_PARAM`、`_LOCK_LOCAL_UI`
+（合称 `IOLINK_CAP_LOCKS_ALL`）。`iolink_device_init()` 用 `IOLINK_DEVICE_INIT_ERR_PHY`
+拒绝三种不一致组合：`IOLINK_CAP_REQUIRE_ISR_TX` 但 PHY 没有 `request_service()`；
+`ISR`/`SMP` 档下 PHY 具备 TX 能力却没有 `request_service()`（主泵无法唤醒发送方）；
+TX FRAME 构建在 `IOLINK_PHY_FEATURE_TX_BUSY=1` 下没有 `tx_busy()`。
 
 应用需要做什么：按端口实际能力设置 `stack.flags` / `stack.compat_flags`，而不是
 依赖已降级为兼容宏的编译期开关；如果端口要求“所有应答由 ISR 发送”，确保 PHY 提供
@@ -468,16 +625,32 @@ storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员
 决定，分发顺序、标签例外与保留索引见 [6.1 节](#61-协议栈支持的标准对象)；
 `iolink_od_find()` 实现同一规则，因此应用拥有的标签索引在应用表命中时优先于标准表。
 
+表项是纯值语义，因此整张表可以保持 `const` 放在 ROM；每个应用表项只有一种值后端：
+`STORAGE`（指向应用变量，零 shadow）或 `HANDLER`（逐表项 `read`/`write` 函数指针，
+用于计算值）。`IOLINK_OD_SCALAR_STORAGE` / `IOLINK_OD_BYTES_STORAGE` 绑定应用变量并在
+编译期检查其宽度；`_HANDLER` 变体接收一对 `read`/`write` 函数，`_EX` 后缀追加
+`validate`/`on_change` 钩子。
+
 `storage` 只有两个取值：`IOLINK_OD_STORAGE_VOLATILE`（不进 DS 集合）和
 `IOLINK_OD_STORAGE_DS`（进入 DS 备份集）。库没有 NVM，写入成功后的落盘由表项的
 `on_change` 钩子通知应用，格式与时机由应用决定（见 7.1 节）。
+
+`iolink_od_write_value()` 接收请求的子索引，强制 `max_subindex`（越界 `0x80 0x11`），
+并以上限 `block_len` 拒绝超长 OctetString（`0x33`）。写入顺序固定为：线长/范围/
+`validate` 钩子 → 语义动作 → `on_change` 钩子；`TRIGGER` 语义只执行 `on_change`，
+值本身不保存。标量的 `on_change` 返回错误时变量回滚到写前值；OctetString 不回滚，
+需要在写入前拒绝时使用 `validate`。`iolink_od_restore_value()` 跳过
+`validate`/`on_change`，供下载恢复和出厂复位使用。字节串需要一个数组和一个
+`uint8_t` 长度变量，库只按长度复制原始字节，不添加 NUL。
 
 **初始化自检**：`IOLINK_FEATURE_VALIDATE`（默认 1）打开时，`iolink_device_init()`
 在绑定子系统之前走一遍应用表，拒绝应用表项复用内建 handler、datatype/access/
 semantics/backend 非法、storage 含未知位、`TRIGGER` 带 storage、可写字节串无
 `block_len`、只读项带写钩子、范围/默认值矛盾、STORAGE/HANDLER 后端缺指针、重复
 index/subindex，以及应用表占用规范索引（标签除外）。命中返回
-`IOLINK_DEVICE_INIT_ERR_OD`（-13）。表项宏只做常量检查；协议期数据校验不受该开关影响。
+`IOLINK_DEVICE_INIT_ERR_OD`（-13）。检查在绑定任何子系统之前完成，因此错误在初始化
+时暴露，而不是拖到第一次 ISDU 访问。表项宏只做常量之间的同类关系检查，本开关覆盖的是
+指针关系与跨表项关系；协议期数据校验始终生效。表稳定后可以关闭它以省下这段 `.text`。
 
 完整示例见 `examples/switching_sensor/switching_sensor_od.c`。
 
@@ -557,7 +730,10 @@ EventCode、`0x0024` DeviceStatus 与 `0x0025` DetailedDeviceStatus 都从同一
 应用需要做的是：接好 PHY 的 `get_faults()`（DLL 会按边沿送入电平源）或在应用层
 直接调用上述函数；不要自己计算 DeviceStatus 或拼 DDS，直接读
 `iolink_diag_device_status()` / `iolink_diag_dds_snapshot()`，它们与线上应答
-`0x0024`/`0x0025` 完全一致。`IOLINK_FEATURE_EVENTS=0` 时整个模块消失。
+`0x0024`/`0x0025` 完全一致。DeviceStatus 和 DDS 都不缓存：每次读取都从条件表重新
+计算，因此 `iolink_device_process()` 不需要维护并行的状态镜像。
+`IOLINK_FEATURE_EVENTS=0` 时整个模块消失：`0x0025` 回答索引不可用，`0x0024` 返回 0。
+`0x1800-0x18FF` 的通信事件同样只是这批条件的投影，不是另一份状态。
 
 ## 6. ISDU、标准索引与应用 OD 参数
 
@@ -748,6 +924,8 @@ DS 映像不是常驻状态：上下文只持有指向暂存缓冲的指针（
 `iolink_device_process()` 会在 ISDU 空闲时调用 `iolink_ds_process()`；
 `iolink_ds_downloading()` 暴露下载暂存状态。`DS_UPLOAD_FLAG`/`State_Property` 以及
 `DS_UPLOAD_REQ` 通知用于告知主站：本地参数已变化，应进行备份。
+`iolink_ds_check()` 需要主站提供的校验和，协议栈无法自行获取，因此必须由应用在主站
+比较之后调用（或由主站侧集成驱动提供），库不会替它决定何时检查。
 
 ## 8. 当前限制与注意事项
 
@@ -790,8 +968,8 @@ void iolink_device_info_ctx_set_access_locks(iolink_device_info_ctx_t* ctx,
 `app->time_us` 为 NULL 返回 `IOLINK_DEVICE_INIT_ERR_TIME`。绑定后，主循环、
 数据 ISR 和事件引擎都使用该回调，核心不再调用平台时间函数。直接使用
 `iolink_dll_*` 时，调用方需在初始化后自行绑定 `ctx->shared.c_clock`；事件引擎的
-`ctx->clock` 可指向同一个实例（设备层就是这么做的），也可以指向独立时钟。
-时间源必须在上下文生命周期内保持单调。
+`ctx->clock` 可指向同一个实例（设备层就是这么做的），也可以指向独立时钟（`NULL`
+读作时间 0，此时事件计时不推进）。时间源必须在上下文生命周期内保持单调。
 
 ### 8.3 上下文绑定
 
@@ -809,7 +987,25 @@ void iolink_device_info_ctx_set_access_locks(iolink_device_info_ctx_t* ctx,
 调用；OD 表数组和 `config` 必须保持存活）。应用回调和 OD 后端在主上下文
 运行；不要阻塞，也不要递归回调同一上下文。
 
-### 8.5 关闭的特性
+### 8.5 线程安全与重配置
+
+每个上下文只有一个主上下文调用者：数据 ISR（`iolink_device_process_isr`）可以抢占
+该调用者，但其他线程或任务不得进入 API。库不获取应用线程锁；它唯一使用的互斥是
+CPU 级的 `iolink_critical_*`（IRQ 屏蔽）。也不要用自己的锁包裹入口：临界区粒度由
+库自己掌握。多个设备实例通过为每个实例使用独立的 `iolink_device_ctx_t` 来实现，
+各自拥有自己的主上下文调用者和数据 ISR。
+
+初始化与重配置入口改写数据 ISR 正在读的指针或表，因此都要求主上下文调用、数据
+泵静止：`iolink_dll_init()`、`iolink_dll_publish_reply_plans()` 与
+`iolink_isdu_bind_workspace()` 只能在使能数据中断之前，或端口已经停止数据泵之后
+调用。运行期能判定的误调会显式失败：
+`iolink_dll_publish_reply_plans()` 在数据 ISR 内调用时返回
+`IOLINK_DLL_PUBLISH_ERR_ISR`（`iolink_dll_publish_result_t`），
+`iolink_isdu_bind_workspace()` 在数据 ISR 内直接拒绝并记录，两者都不改动已有状态。
+`iolink_dll_init()` 没有这个判定：`shared.i_in_isr` 就在它清零的上下文里，误从数据
+ISR 调用会直接破坏正在运行的泵。
+
+### 8.6 关闭的特性
 
 特性裁剪会同时移除公开声明和实现。调用已关闭的 API 会在编译/链接阶段失败。
 无法移除的线上可见对象则返回否定应答（特性关闭时 `0x0003` 和 `0x0025` 返回
@@ -820,7 +1016,9 @@ void iolink_device_info_ctx_set_access_locks(iolink_device_info_ctx_t* ctx,
 编译期开关、默认值、CMake 选项、容量宏和运行期能力的解析来源只在
 [feature-trimming.md](feature-trimming.md) 维护。传输粒度由 `IOLINK_ISR_RX_MODE` /
 `IOLINK_ISR_TX_MODE` 选择（默认 `BYTE`，DMA/整帧 PHY 用 `FRAME`）；PHY 源文件可以用
-`_Static_assert` 检查所需的模式组合。
+`_Static_assert` 检查所需的模式组合。协议兼容开关 `IOLINK_COMPAT_V10_STARTUP_OPERATE`、
+`IOLINK_COMPAT_TYPE0_PAGE_READ_OPERATE` 和 `IOLINK_DS_LEGACY_IMAGE_SUB0` 只是
+`iolink_stack_config_t::compat_flags` 对应运行期位的构建期默认值。
 
 ## 10. 集成检查清单
 
@@ -848,7 +1046,7 @@ void iolink_device_info_ctx_set_access_locks(iolink_device_info_ctx_t* ctx,
 
 正常应用使用 `device.h` 及上文列出的特性头文件。下表是 `include/iolinki/` 公开头文件的
 函数清单，由 `tools/gen_docs.py` 从各头文件生成，不手改；签名与参数语义以头文件注释为准，
-应用层 API 的精简参考见 [API.md](API.md)。本文件只保留集成所需的接线说明。
+应用层 API 的函数签名与错误码在本文 §4 与 §3.3/3.4 给出；§11 只保留集成所需的接线说明。
 
 <!-- BEGIN GENERATED: public_api (tools/gen_docs.py) -->
 | 头文件 | 公开函数 | 说明 |
@@ -1022,7 +1220,7 @@ ISR 静止时设置 `shared.c_clock`、`shared.c_m_seq_type`、`shared.c_od_widt
 且不改动已有的表。状态布局拆在 `dll_main.h`（主上下文 + 共享区）、`dll_shared.h`
 （双上下文共享）、`dll_isr.h`（ISR 独占）和 `dll_ctx.h`（单次分配容器）中；直接使用
 DLL 时还要自行负责事件/ISDU/DS 集成。统计字段与 `iolink_dll_get_baudrate()` 的当前
-签名见 [API.md 的「DLL 统计（裸 DLL 集成）」](API.md)。
+签名见 3.4 节。
 
 `dll.h` 的公共入口按头文件的非空契约接收上下文：传 NULL 是调用方错误，不会被当作
 "取默认值"或静默忽略（只有显式声明为 `IOLINK_NULLABLE` 的参数按其自身语义处理）。
@@ -1054,7 +1252,6 @@ DLL 时还要自行负责事件/ISDU/DS 集成。统计字段与 `iolink_dll_get
 
 ## 12. 参考资料
 
-- `docs/API.md` — 精简 API 参考。
 - `docs/PORTING.md` — 平台和收发器移植说明。
 - `docs/STORAGE.md` — 应用持久化契约与 Data Storage 细节。
 - `docs/feature-trimming.md` — 特性裁剪契约。
