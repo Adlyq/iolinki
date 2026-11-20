@@ -680,6 +680,33 @@ static inline uint32_t* test_isr_mailbox_drops_slot(iolink_dll_main_t* dll)
 }
 
 /* =====================================================================
+ * 布局容量（sizeof 探针）
+ *
+ * 这些断言测的是"覆盖值是否真正进入结构体布局"，因此必须对结构体本身取
+ * `sizeof`，不能用指针访问器表达。把字段名集中在这里，布局改动仍只动本文件。
+ * ===================================================================== */
+
+/** @brief 编译出的计划表槽位数。 */
+static inline size_t test_reply_plan_slots(void)
+{
+    return sizeof(((const iolink_dll_main_t*) 0)->shared.c_reply_plan) /
+           sizeof(((const iolink_dll_main_t*) 0)->shared.c_reply_plan[0]);
+}
+
+/** @brief 编译出的应答暂存槽位数。 */
+static inline size_t test_tx_payload_slots(void)
+{
+    return sizeof(((const iolink_dll_main_t*) 0)->shared.m_isr_tx_payload) /
+           sizeof(((const iolink_dll_main_t*) 0)->shared.m_isr_tx_payload[0]);
+}
+
+/** @brief 单个 PD-in 应答缓冲区的字节数。 */
+static inline size_t test_pd_in_reply_size(void)
+{
+    return sizeof(((const iolink_dll_main_t*) 0)->shared.m_pd_in[0]);
+}
+
+/* =====================================================================
  * 应答暂存元数据（m_stage_*、m_isr_tx_pending_slot、m_isr_tx_payload）
  *
  * 主泵在发布 `b_isr_tx_pending` 之前写好这三个字段，数据 ISR 只在取走

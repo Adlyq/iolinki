@@ -170,7 +170,7 @@ static void test_fallback_uses_master_cycle_time(void** state)
     iolink_test_device_t dev;
     iolink_test_device_init(&dev, &config, NULL);
     move_to_operate_ctx(&dev.ctx);
-    test_dll(&dev.ctx)->shared.m_master_cycle_time = 0x50U;
+    test_set_master_cycle_time(test_dll(&dev.ctx), 0x50U);
 
     uint8_t frame[3] = {0x20U, 0x00U, IOLINK_CMD_FALLBACK};
     frame[1] = test_expected_checksum6(frame, 3U);
