@@ -667,6 +667,12 @@ static inline bool test_pd_valid(const iolink_dll_main_t* dll)
     return dll_pd_valid_at(&dll->shared, dll_pd_pub_load(&dll->shared));
 }
 
+/** @brief ISR 内的 `i_in_isr` 标志地址（白盒：事件引擎绑定它的地址以判重入）。 */
+static inline const volatile uint8_t* test_isr_in_isr_addr(const iolink_dll_main_t* dll)
+{
+    return &dll->shared.i_in_isr;
+}
+
 /** @brief 环满丢弃计数的可写槽（白盒：模拟 ISR 自增）。 */
 static inline uint32_t* test_isr_mailbox_drops_slot(iolink_dll_main_t* dll)
 {

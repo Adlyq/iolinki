@@ -397,8 +397,7 @@ static void test_events_are_bound_to_the_isr_depth_flag(void** state)
     reset_ctx();
 #if IOLINK_FEATURE_EVENTS
     iolink_events_ctx_t* events = test_events_ctx(s_dll_main());
-    const iolink_dll_shared_t* const shared = test_dll_main_shared(s_dll_main());
-    assert_ptr_equal(events->isr_active, &shared->i_in_isr);
+    assert_ptr_equal(events->isr_active, test_isr_in_isr_addr(s_dll_main()));
 
     iolink_event_trigger(events, 0x1800U, IOLINK_EVENT_TYPE_NOTIFICATION);
     const uint8_t count = events->count;
