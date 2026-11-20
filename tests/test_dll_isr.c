@@ -101,9 +101,9 @@ static void test_isr_entries_without_binding_are_safe(void** state)
     iolink_dll_main_t* const main = test_dll_main(&dll);
     test_set_phy(main, &g_phy_mock);
 
-    iolink_dll_process_isr(test_dll_main_shared(main));
-    iolink_dll_on_rx_timeout(test_dll_main_shared(main));
-    iolink_dll_on_stack_tick(test_dll_main_shared(main));
+    test_isr_pump(main);
+    test_isr_rx_timeout(main);
+    test_isr_stack_tick(main);
     assert_int_equal(iolink_dll_take_service_window(&dll.main), 0U);
 }
 

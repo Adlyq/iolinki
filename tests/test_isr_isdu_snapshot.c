@@ -182,7 +182,7 @@ static uint8_t int_active(iolink_app_t* IOLINK_NULLABLE self)
 static void request_service(iolink_app_t* IOLINK_NULLABLE self)
 {
     request_calls++;
-    iolink_dll_process_isr(test_dll_main_shared(test_dll_main((iolink_dll_ctx_t*) self)));
+    test_isr_pump(test_dll_main((iolink_dll_ctx_t*) self));
 }
 
 static void feed(const uint8_t* frame, size_t n, uint8_t chk)
@@ -196,7 +196,7 @@ static void feed(const uint8_t* frame, size_t n, uint8_t chk)
 static void drain_tx(iolink_dll_ctx_t* ctx)
 {
     while (test_isr_tx_active(test_dll_main_const(ctx)) != 0U) {
-        iolink_dll_process_isr(test_dll_main_shared(test_dll_main(ctx)));
+        test_isr_pump(test_dll_main(ctx));
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -219,7 +219,7 @@ static void make_frame(uint8_t mc, uint8_t type_bits, uint8_t* frame, size_t len
 static void exchange(iolink_dll_ctx_t* ctx, const uint8_t* frame, size_t len, uint8_t chk)
 {
     feed(frame, len, chk);
-    iolink_dll_process_isr(test_dll_main_shared(test_dll_main(ctx)));
+    test_isr_pump(test_dll_main(ctx));
     drain_tx(ctx);
     iolink_dll_process(&ctx->main);
 }
@@ -375,7 +375,7 @@ static int test_request_service_staging(void)
     request_calls = 0U;
     feed(frame, sizeof(frame), 1U);
     /* DEFER：不进 ISR 应答路径 */
-    iolink_dll_process_isr(test_dll_main_shared(test_dll_main(&dll)));
+    test_isr_pump(test_dll_main(&dll));
     if (request_calls != 0U) {
         return 9;
     }

@@ -334,14 +334,21 @@ cannot silently turn decorative again.
 Tests reach the DLL layout through one header. Behaviour and conformance
 tests use the public API (`iolink_device_get_state`, `iolink_device_get_dll_stats`,
 `iolink_device_get_events_ctx`, `iolink_device_get_ds_ctx`, ...); where no public
-accessor exists they use `tests/dll_access.h` (`test_dll`, `test_dll_shared`,
-`test_dll_isdu`, `test_dll_ctx`). Nothing outside that header names the DLL
-embedded in a device context (`ctx->dll...`), so changing how
-`iolink_device_ctx_t` embeds it touches one file instead of every test.
+accessor exists they use `tests/dll_access.h` (`test_dll`, `test_dll_main`,
+`test_dll_isdu`, `test_dll_ctx`, and the field accessors). Nothing outside that
+header names the DLL embedded in a device context (`ctx->dll...`) or the shared
+region (`ctx.main.shared...`), so renaming a field or changing how
+`iolink_device_ctx_t` embeds the DLL touches one file instead of every test.
+
+Tests whose subject is the DLL internals still declare `iolink_dll_ctx_t` or
+`iolink_dll_main_t` themselves - that handle is allowed. What they may not do is
+name `iolink_dll_shared_t` or reach a shared field directly; the ISR entry
+points that take a region pointer have `test_isr_pump()`,
+`test_isr_rx_timeout()` and `test_isr_stack_tick()` wrappers, and
+`test_dll_main_shared()` is only for the `IOLINK_STAT_ISR()` macro argument.
 `tests/dll_access.h` is also the only test file that includes
-`iolinki/internal/dll_ctx.h` directly. Tests whose subject is the DLL internals declare
-`iolink_dll_ctx_t` or `iolink_dll_main_t` themselves and keep using
-`ctx.main...`.
+`iolinki/internal/dll_ctx.h` directly.
+
 `tools/check_test_whitebox.sh` enforces both rules and its `--selftest` keeps
 the matchers honest; both run from `tools/gates.sh quick` and CI.
 

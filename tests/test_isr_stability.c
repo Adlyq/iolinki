@@ -146,7 +146,7 @@ static int run_cycles(iolink_dll_ctx_t* ctx, unsigned cycles, uint64_t step_us)
 
         iolink_dll_process(&ctx->main);
         while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-            iolink_dll_process_isr(test_dll_main_shared(main));
+            test_isr_pump(main);
         }
 
         if (!iolink_ring_is_empty(test_in_frame_ring_const(main))) {

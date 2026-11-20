@@ -38,7 +38,7 @@ ACCESS_RE='(\.|->)[[:space:]]*dll([^[:alnum:]_]|$)|offsetof\([^,]*,[[:space:]]*d
 # because the ISR entry points take exactly that pointer and a test needs one
 # explicit conversion point. Comments and string literals are stripped before
 # this matches, so prose about `shared.b_isdu` stays legal.
-SHARED_RE='(\.|->)[[:space:]]*shared([^[:alnum:]_]|$)|(^|[^[:alnum:]_])shared[[:space:]]*(->|\.)|test_dll_shared[[:space:]]*\('
+SHARED_RE='(\.|->)[[:space:]]*shared([^[:alnum:]_]|$)|(^|[^[:alnum:]_])shared[[:space:]]*(->|\.)|(^|[^[:alnum:]_])iolink_dll_shared_t([^[:alnum:]_]|$)'
 
 # The context-layout headers are the ones a test must not name. The state
 # machine table and the ring are modules with their own unit tests, so those
@@ -192,8 +192,10 @@ selftest() {
         'const iolink_dll_shared_t* s = &dev.ctx->dll.main.shared;'
         'iolink_dll_process_isr(&s_dll.main.shared);'
         'shared->b_state = 0;'
-        'const iolink_dll_shared_t* s = test_dll_shared(&ctx); (void) s;'
-        'uint8_t w = test_dll_shared(&ctx)->c_od_width;'
+        'iolink_dll_shared_t* r = test_dll_main_shared(m); r->b_state = 0;'
+        '((iolink_dll_shared_t*) m)->b_state = 0;'
+        'size_t o = offsetof(iolink_dll_shared_t, b_state);'
+        'iolink_dll_shared_t region; (void) region;'
     )
     local good_shared=(
         'iolink_dll_main_t* main = test_dll_main(&s_dll);'
@@ -203,8 +205,9 @@ selftest() {
         'const char* s = "ctx.main.shared.b_state";'
         'iolink_dll_main_t* const main = test_dll(&dev.ctx);'
         'uint8_t w = test_od_width(test_dll_main_const(&s_dll));'
-        'iolink_dll_shared_t* s = test_dll_main_shared(test_dll_main(&s_dll));'
-        'iolink_dll_process_isr(test_dll_main_shared(main));'
+        'test_isr_pump(main);'
+        'test_isr_rx_timeout(test_dll(&dev.ctx));'
+        'IOLINK_STAT_ISR(test_dll_main_shared(main), b_framing_errors, framing_errors)'
     )
     local bad_include=(
         '#include "iolinki/internal/dll_ctx.h"'

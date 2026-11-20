@@ -231,7 +231,7 @@ static void drain_tx(void)
 {
     while ((test_isr_tx_pending(test_dll_main_const(&s_dll)) != 0U) ||
            (test_isr_tx_active(test_dll_main_const(&s_dll)) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(test_dll_main(&s_dll)));
+        test_isr_pump(test_dll_main(&s_dll));
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     test_tx_frame_sync();
@@ -260,7 +260,7 @@ static bool run_consumed_page_read(void)
                frame, sizeof(frame));
     feed(frame, sizeof(frame));
     const uint8_t seq_before = test_isr_consumed_seq(test_dll_main_const(&s_dll));
-    iolink_dll_process_isr(test_dll_main_shared(test_dll_main(&s_dll)));
+    test_isr_pump(test_dll_main(&s_dll));
     drain_tx();
     /* 读取捕获长度即算一次查看：teardown 要求每次交付都被查看过。 */
     const size_t tx_len = tx_observed_len();

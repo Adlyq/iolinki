@@ -87,10 +87,10 @@ static void test_stats_totals_per_mode(void** state)
     /* ISR 槽位与主上下文字段相互独立：对其自增
      * 不会改动主计数器（这正是 split 的意义）。 */
     iolink_dll_main_t* const main = test_dll_main(&ctx);
-    iolink_dll_shared_t* const shared = test_dll_main_shared(main);
-    assert_ptr_not_equal(&IOLINK_STAT_ISR(shared, b_framing_errors, framing_errors),
-                         test_framing_errors_slot(main));
-    IOLINK_STAT_ISR(shared, b_framing_errors, framing_errors)++;
+    assert_ptr_not_equal(
+        &IOLINK_STAT_ISR(test_dll_main_shared(main), b_framing_errors, framing_errors),
+        test_framing_errors_slot(main));
+    IOLINK_STAT_ISR(test_dll_main_shared(main), b_framing_errors, framing_errors)++;
     assert_int_equal(test_framing_errors(test_dll_main_const(&ctx)), 3U);
     assert_int_equal(test_isr_stats(main)->framing_errors, 5U);
 #endif

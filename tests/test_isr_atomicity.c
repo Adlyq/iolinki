@@ -326,7 +326,7 @@ static void test_reply_staging_pokes_phy_outside_critical(void** state)
     make_frame(frame, sizeof(frame));
     feed_frame(frame, sizeof(frame));
 
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
 
     /* dll_send() 用一次短临界区把“ISR 是否正在流式发送”的检查、
      * 槽位推进、载荷复制与 {长度, CKS, pending} 的发布合成一次操作；
@@ -423,7 +423,7 @@ static void test_isr_drops_a_staged_reply_while_a_frame_is_streaming(void** stat
 
     make_frame(probe, sizeof(probe));
     feed_frame(probe, sizeof(probe));
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     assert_int_equal(test_isr_tx_active(s_dll_main()), 1U);
 
     const uint32_t dropped = IOLINK_STAT_TOTAL(&s_ctx.main, b_isr_tx_dropped, isr_tx_dropped);
@@ -435,7 +435,7 @@ static void test_isr_drops_a_staged_reply_while_a_frame_is_streaming(void** stat
     test_set_stage_has_cks(s_dll_main(), 0U);
     test_set_isr_tx_pending(s_dll_main(), 1U);
 
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
 
     assert_int_equal(test_isr_tx_pending(s_dll_main()), 0U);
     assert_int_equal(IOLINK_STAT_TOTAL(&s_ctx.main, b_isr_tx_dropped, isr_tx_dropped),
@@ -443,7 +443,7 @@ static void test_isr_drops_a_staged_reply_while_a_frame_is_streaming(void** stat
     /* 丢弃之后同一中断继续推进在途帧（边沿触发的 PHY 不保证再请求服务）。 */
     assert_int_equal(s_octet_n, octets + 1U);
     for (uint8_t i = 0U; (i < 8U) && (test_isr_tx_active(s_dll_main()) != 0U); i++) {
-        iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+        test_isr_pump(s_dll_main());
     }
     assert_int_equal(test_isr_tx_active(s_dll_main()), 0U);
     assert_int_equal(s_frames_done, 1U);
@@ -472,7 +472,7 @@ static void nested_pump_hook(void)
 {
     s_nested_calls++;
     /* 模拟更高优先级的向量在帧中途调用泵。 */
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
 }
 
 /* 抢占式的泵调用必须让位于外层调用，而不是
@@ -489,7 +489,7 @@ static void test_nested_pump_is_deferred(void** state)
     s_nested_calls = 0U;
     s_timer_start_hook = nested_pump_hook;
 
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
 
     assert_int_equal(s_nested_calls, 1U);
     assert_int_equal(s_ctx.isr.isr_reentry_pending, 0U);
@@ -534,9 +534,9 @@ static void test_state_notification_is_level_based(void** state)
     /* 启动探测（T1）：STARTUP -> PREOPERATE，由 ISR 应答。 */
     make_frame(probe, sizeof(probe));
     feed_frame(probe, sizeof(probe));
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     while (test_isr_tx_active(s_dll_main()) != 0U) {
-        iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+        test_isr_pump(s_dll_main());
     }
     assert_int_equal(test_dll_state(s_dll_main()), IOLINK_DLL_STATE_PREOPERATE);
     assert_int_equal(s_state_count, 0U); /* 推迟到主窗口 */
@@ -544,9 +544,9 @@ static void test_state_notification_is_level_based(void** state)
     /* 0x99 DeviceOperate：PREOPERATE -> ESTAB_COM，发生在主泵运行之前。 */
     make_frame(operate, sizeof(operate));
     feed_frame(operate, sizeof(operate));
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     while (test_isr_tx_active(s_dll_main()) != 0U) {
-        iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+        test_isr_pump(s_dll_main());
     }
     assert_int_equal(test_dll_state(s_dll_main()), IOLINK_DLL_STATE_ESTAB_COM);
     assert_int_equal(s_state_count, 0U);
@@ -613,7 +613,7 @@ static void test_busy_tx_frame_keeps_frame_for_main(void** state)
     feed_frame(frame, sizeof(frame));
 
     s_tx_rc = -1; /* 线路繁忙 */
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
 
     assert_int_equal(s_tx_calls, 1);
     /* 应答失败（线路繁忙），因此该记录携带 eager = 0，
@@ -630,7 +630,7 @@ static void test_busy_tx_frame_keeps_frame_for_main(void** state)
     assert_true(test_isr_tx_pending(s_dll_main()) != 0U);
 
     /* 下一次 ISR pass 会发送已暂存的应答。 */
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     assert_int_equal(s_tx_calls, 2);
 }
 #endif
@@ -640,7 +640,7 @@ static void test_busy_tx_frame_keeps_frame_for_main(void** state)
 static void drain_isr_stream(void)
 {
     for (uint8_t i = 0U; (i < 16U) && (test_isr_tx_active(s_dll_main()) != 0U); i++) {
-        iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+        test_isr_pump(s_dll_main());
     }
     assert_int_equal(test_isr_tx_active(s_dll_main()), 0U);
 }
@@ -660,7 +660,7 @@ static void test_staged_reply_keeps_own_length_and_cks(void** state)
     make_frame(frame, sizeof(frame));
     feed_frame(frame, sizeof(frame));
 
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     assert_int_equal(test_isr_tx_pending(s_dll_main()), 0U);
 
     /* 主泵生成应答（载荷自带 CKS）并暂存。 */
@@ -671,7 +671,7 @@ static void test_staged_reply_keeps_own_length_and_cks(void** state)
     const uint8_t staged = test_tx_payload(s_dll_main(), test_stage_slot(s_dll_main()))[0];
 
     /* ISR 取走暂存并发出第一个八位组。 */
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     assert_int_equal(test_isr_tx_pending(s_dll_main()), 0U);
     assert_int_equal(test_isr_tx_active(s_dll_main()), 1U);
     assert_int_equal(s_octet_n, 1U);
@@ -705,13 +705,13 @@ static void test_staging_rejected_while_reply_streaming(void** state)
     /* 只有主泵处理的帧先入邮箱。 */
     make_frame(deferred, sizeof(deferred));
     feed_frame(deferred, sizeof(deferred));
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     assert_int_equal(iolink_ring_count(test_in_frame_ring(s_dll_main())), 1U);
 
     /* ISR 自己的计划应答开始流式发送（第一个八位组已发出）。 */
     make_frame(probe, sizeof(probe));
     feed_frame(probe, sizeof(probe));
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     assert_int_equal(test_isr_tx_active(s_dll_main()), 1U);
     assert_int_equal(s_octet_n, 1U);
 
@@ -746,7 +746,7 @@ static void test_rx_timeout_resets_assembly_in_one_phase(void** state)
     const uint32_t crit_before = s_crit_enters;
 #endif
 
-    iolink_dll_on_rx_timeout(test_dll_main_shared(s_dll_main()));
+    test_isr_rx_timeout(s_dll_main());
 
     assert_int_equal(s_ctx.isr.isr_rx_cnt, 0U);
     assert_int_equal(s_ctx.isr.isr_rx_expect, 0U);
@@ -796,9 +796,9 @@ static void test_isr_startup_defers_event_reset_to_main(void** state)
     /* OPERATE 中的 Type-0 页读：ISR 复位到 STARTUP，不应答。 */
     make_frame(frame, sizeof(frame));
     feed_frame(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+    test_isr_pump(s_dll_main());
     while (test_isr_tx_active(s_dll_main()) != 0U) {
-        iolink_dll_process_isr(test_dll_main_shared(s_dll_main()));
+        test_isr_pump(s_dll_main());
     }
 
     assert_int_equal(test_dll_state(s_dll_main()), IOLINK_DLL_STATE_STARTUP);

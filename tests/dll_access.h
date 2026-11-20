@@ -28,9 +28,11 @@
  * - 已有主上下文指针：直接传入。
  *
  * 读访问器接受 `const` 指针；只有少量明确的 setter 接受非 `const` 指针，
- * 并且只写单个字段（状态、ISR 交接标志、时钟、配置镜像与 PHY 绑定）。内部容器
- * （帧环、ISDU 上下文、事件上下文、计划表）只借出指针或只读视图，
- * 写语义仍由被测模块自己的 API 表达。
+ * 并且只写单个字段：状态、ISR 交接标志、时钟、配置镜像、PHY 绑定、
+ * 计数器、时间戳与应答暂存的标量元数据。内部容器（帧环、ISDU 上下文、
+ * 事件上下文、计划表内容、PD 缓冲）只借出指针或只读视图，写语义仍由
+ * 被测模块自己的 API 表达；例外只有计划表的切片计数
+ * `test_set_reply_plan_cnt()`，测试需要它模拟"撤回一个切片"。
  */
 
 #ifndef TEST_DLL_ACCESS_H_
@@ -70,17 +72,11 @@ static inline const iolink_dll_main_t* test_dll_main_const(const iolink_dll_ctx_
     return &dll->main;
 }
 
-/** @brief 主上下文与 ISR 共享的状态区。 */
-static inline iolink_dll_shared_t* test_dll_shared(iolink_device_ctx_t* ctx)
-{
-    return &ctx->dll.main.shared;
-}
-
-/** @brief @ref test_dll_shared 的主上下文句柄形式（独立 DLL 容器使用）。
+/** @brief 主上下文的共享区指针（`IOLINK_STAT_ISR()` 等宏的入参）。
  *
- *  共享区是 `iolink_dll_main_t` 的首成员，ISR 入口（`iolink_dll_process_isr()`
- *  等）与 `IOLINK_STAT_ISR()` 都只接受共享区指针，测试里因此需要一个从
- *  `iolink_dll_main_t*` 出发的显式转换点。
+ *  共享区是 `iolink_dll_main_t` 的首成员。除 `IOLINK_STAT_ISR()` 这类宏以外
+ *  的 ISR 入口都有 `test_isr_*()` 包装，所以这里是唯一一个会把区域指针
+ *  交到测试手里的地方：**不要把它存进变量**，只作为宏/函数的实参使用。
  */
 static inline iolink_dll_shared_t* test_dll_main_shared(iolink_dll_main_t* dll)
 {
@@ -146,34 +142,16 @@ static inline void test_set_pd_in_len(iolink_dll_main_t* dll, uint8_t len)
     dll->shared.c_pd_in_len = len;
 }
 
-/** @brief 初始化时固定的 PD_Out 长度。 */
-static inline uint8_t test_pd_out_len(const iolink_dll_main_t* dll)
-{
-    return dll->shared.c_pd_out_len_current;
-}
-
 /** @brief 覆盖 PD_Out 长度（白盒：只在 ISR 静止时使用）。 */
 static inline void test_set_pd_out_len(iolink_dll_main_t* dll, uint8_t len)
 {
     dll->shared.c_pd_out_len_current = len;
 }
 
-/** @brief 支持的 M-sequence 类型。 */
-static inline uint8_t test_m_seq_type(const iolink_dll_main_t* dll)
-{
-    return dll->shared.c_m_seq_type;
-}
-
 /** @brief 覆盖 M-sequence 类型（白盒：只在 ISR 静止时使用）。 */
 static inline void test_set_m_seq_type(iolink_dll_main_t* dll, uint8_t type)
 {
     dll->shared.c_m_seq_type = type;
-}
-
-/** @brief 周期时间的应用层下限（微秒）。 */
-static inline uint32_t test_min_cycle_time_app_us(const iolink_dll_main_t* dll)
-{
-    return dll->shared.c_min_cycle_time_app_us;
 }
 
 /** @brief 覆盖周期时间的应用层下限。 */
@@ -309,7 +287,8 @@ static inline const iolink_ring_t* test_in_frame_ring_const(const iolink_dll_mai
  * 应答计划表（c_reply_plan*）
  *
  * 计划内容只取决于 {M-sequence 类型, OD 宽度, 能力位}；访问器按状态切片
- * 暴露只读视图，写入仍由 `iolink_dll_publish_reply_plans()` 完成。
+ * 暴露只读视图；计划内容只由 `iolink_dll_publish_reply_plans()` 写，
+ * 测试唯一可写的是每切片的条目数（`test_set_reply_plan_cnt()`）。
  * ===================================================================== */
 
 /** @brief 计划表内容（全部槽位）。 */
@@ -395,22 +374,10 @@ static inline uint32_t test_isdu_write_gen_applied(const iolink_dll_main_t* dll)
     return dll->shared.m_isdu_write_gen_applied;
 }
 
-/** @brief 覆盖 "已应用的写序号"（白盒：模拟主泵落后于 ISR）。 */
-static inline void test_set_isdu_write_gen_applied(iolink_dll_main_t* dll, uint32_t gen)
-{
-    dll->shared.m_isdu_write_gen_applied = gen;
-}
-
 /** @brief ISDU 读传输层复位请求（ISR -> 主泵，一次性）。 */
 static inline uint8_t test_isdu_read_reset(const iolink_dll_main_t* dll)
 {
     return dll->shared.i_isr_isdu_read_reset;
-}
-
-/** @brief ISR 已触发 STARTUP，主泵须作废在途 ISDU 写。 */
-static inline uint8_t test_isdu_restart_pending(const iolink_dll_main_t* dll)
-{
-    return dll->shared.i_isdu_restart_pending;
 }
 
 /** @brief 覆盖 "ISDU 重启待处理" 标志。 */
@@ -620,11 +587,6 @@ static inline iolink_dll_isr_stats_t* test_isr_stats(iolink_dll_main_t* dll)
     return &dll->shared.b_isr_stat;
 }
 
-/** @brief 只读版本的 @ref test_isr_stats。 */
-static inline const iolink_dll_isr_stats_t* test_isr_stats_const(const iolink_dll_main_t* dll)
-{
-    return &dll->shared.b_isr_stat;
-}
 #endif /* IOLINK_STATS_MODE */
 
 /* =====================================================================
@@ -683,6 +645,32 @@ static inline const volatile uint8_t* test_isr_in_isr_addr(const iolink_dll_main
 static inline uint32_t* test_isr_mailbox_drops_slot(iolink_dll_main_t* dll)
 {
     return &dll->shared.i_isr_mailbox_drops;
+}
+
+/* =====================================================================
+ * ISR 入口
+ *
+ * 这三个函数只要共享区指针，而共享区是主上下文的首成员。测试不该为了
+ * 调用它们就持有一个可解引用的区域指针（那会重新打开字段直达的门），
+ * 所以这里提供以主上下文为参数的包装：转换点只有这一处。
+ * ===================================================================== */
+
+/** @brief 数据 ISR 的一次进入（`iolink_dll_process_isr`）。 */
+static inline void test_isr_pump(iolink_dll_main_t* dll)
+{
+    iolink_dll_process_isr(&dll->shared);
+}
+
+/** @brief RX 超时 ISR（`iolink_dll_on_rx_timeout`）。 */
+static inline void test_isr_rx_timeout(iolink_dll_main_t* dll)
+{
+    iolink_dll_on_rx_timeout(&dll->shared);
+}
+
+/** @brief 栈任务节拍 ISR（`iolink_dll_on_stack_tick`）。 */
+static inline void test_isr_stack_tick(iolink_dll_main_t* dll)
+{
+    iolink_dll_on_stack_tick(&dll->shared);
 }
 
 /* =====================================================================
@@ -774,12 +762,6 @@ static inline void test_set_stage_has_cks(iolink_dll_main_t* dll, uint8_t has_ck
 
 /** @brief 第 @p slot 个应答暂存缓冲区。 */
 static inline uint8_t* test_tx_payload(iolink_dll_main_t* dll, uint8_t slot)
-{
-    return dll->shared.m_isr_tx_payload[slot];
-}
-
-/** @brief 只读版本的 @ref test_tx_payload。 */
-static inline const uint8_t* test_tx_payload_const(const iolink_dll_main_t* dll, uint8_t slot)
 {
     return dll->shared.m_isr_tx_payload[slot];
 }

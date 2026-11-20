@@ -312,16 +312,16 @@ static void exchange(iolink_dll_ctx_t* dll, const uint8_t* frame, size_t len)
 {
     iolink_dll_main_t* const main = test_dll_main(dll);
     feed(frame, len);
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
 #endif
     iolink_dll_process(&dll->main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -413,9 +413,9 @@ static int test_type0_isdu_read_fast_path(void)
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_MC_RW_MASK | IOLINK_FLOWCTRL_START),
                frame, sizeof(frame));
     feed_chk(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -443,9 +443,9 @@ static int test_0053_reserved_flowctrl_no_service(void)
                    sizeof(frame));
         tx_reset();
         feed_chk(frame, sizeof(frame));
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
         while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-            iolink_dll_process_isr(test_dll_main_shared(main));
+            test_isr_pump(main);
         }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
         tx_frame_sync();
@@ -474,9 +474,9 @@ static uint8_t type0_isdu_exchange(iolink_dll_ctx_t* dll, uint8_t fc)
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_MC_RW_MASK | fc), frame, sizeof(frame));
     tx_reset();
     feed_chk(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -485,7 +485,7 @@ static uint8_t type0_isdu_exchange(iolink_dll_ctx_t* dll, uint8_t fc)
        合法的 COUNT/START 同样由 ISR 应答且不发布帧。 */
     iolink_dll_process(&dll->main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -585,9 +585,9 @@ static int test_type0_page_read_fast_path(void)
     uint8_t frame[2];
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK), frame, sizeof(frame));
     feed_chk(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -626,9 +626,9 @@ static int test_type0_isdu_write_fast_path(void)
     frame[2] = 0x14U; /* ISDU 服务八位组 */
     frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, sizeof(frame)));
     feed_chk(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -682,9 +682,9 @@ static int test_mailbox_drop(void)
         push_mailbox(&dll, frame, (uint8_t) sizeof(frame));
     }
     feed(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -753,7 +753,7 @@ static int test_eager_reject(void)
     frame[1] ^= 0x01U; /* 破坏校验和 */
 
     feed(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
 
     if (test_isr_eager_rejects(main) != 1U) {
         return 1;
@@ -791,9 +791,9 @@ static int test_valid_eager(void)
     make_type2_process_read(frame, sizeof(frame));
 
     feed(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -843,7 +843,7 @@ static int test_isdu_write_bad_crc_not_consumed(void)
     frame[1] ^= 0x01U; /* 破坏 CKT 校验和 */
 
     feed(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
 
     if (test_isdu_ctx(main)->req_idx != 0U) {
         return 1;
@@ -932,9 +932,9 @@ static int test_type0_commands_fast_path(void)
     frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, 3U));
     tx_reset();
     feed_chk(frame, 3U);
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -951,9 +951,9 @@ static int test_type0_commands_fast_path(void)
     frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, 3U));
     tx_reset();
     feed_chk(frame, 3U);
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -971,9 +971,9 @@ static int test_type0_commands_fast_path(void)
     tx_reset();
     dll_timer_cancel(&dll.main, IOLINK_TIMER_T_FBD);
     feed_chk(frame, 3U);
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -993,9 +993,9 @@ static int test_type0_commands_fast_path(void)
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK | 0x02U), frame, 2U);
     tx_reset();
     feed_chk(frame, 2U);
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -1029,7 +1029,7 @@ static int test_fallback_clear_is_staged(void)
     frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, 3U));
     tx_reset();
     feed_chk(frame, 3U);
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
 
     if ((dll_timer_deadline(&dll.main, IOLINK_TIMER_T_FBD) != 0x0000000123456789ULL) ||
         (test_fallback_clear_request(main) == 0U)) {
@@ -1066,9 +1066,9 @@ static int test_device_startup_deferred_to_main(void)
     frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, 3U));
     tx_reset();
     feed_chk(frame, 3U);
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -1104,9 +1104,9 @@ static int test_consume_frame_activity_is_main_only(void)
     uint8_t frame[2];
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK), frame, sizeof(frame));
     feed_chk(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -1152,9 +1152,9 @@ static int test_timer_interlock(void)
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_MC_RW_MASK | IOLINK_FLOWCTRL_START),
                frame, sizeof(frame));
     feed_chk(frame, sizeof(frame));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -1190,12 +1190,12 @@ static int test_rx_timeout(void)
 
     const uint8_t partial[1] = {0x70U};
     feed(partial, sizeof(partial));
-    iolink_dll_process_isr(test_dll_main_shared(main));
+    test_isr_pump(main);
     if ((timer_a_starts == 0U) || (dll.isr.isr_rx_cnt == 0U)) {
         return 1;
     }
 
-    iolink_dll_on_rx_timeout(test_dll_main_shared(main));
+    test_isr_rx_timeout(main);
     if ((IOLINK_STAT_TOTAL(&dll.main, b_timeout_errors, timeout_errors) == 0U) ||
         (dll.isr.isr_rx_cnt != 0U) || (timer_a_stops == 0U)) {
         return 2;
@@ -1215,7 +1215,7 @@ static int test_stack_tick_window(void)
     if (iolink_dll_take_service_window(&dll.main) != 0U) {
         return 1; /* 尚无 tick（已安装硬件钩子） */
     }
-    iolink_dll_on_stack_tick(test_dll_main_shared(main));
+    test_isr_stack_tick(main);
     if (iolink_dll_take_service_window(&dll.main) != 1U) {
         return 2;
     }
@@ -1261,7 +1261,7 @@ static void test_device_main_window_gated_by_tick(void** state)
     assert_true(test_isdu_ctx(test_dll(&dev.ctx))->reset_pending);
 
     /* 一次 tick 只授权一个窗口。 */
-    iolink_dll_on_stack_tick(test_dll_main_shared(test_dll(&dev.ctx)));
+    test_isr_stack_tick(test_dll(&dev.ctx));
     iolink_device_process(&dev.ctx);
     assert_int_equal(device_reset_calls, 1);
 
@@ -1286,7 +1286,7 @@ static int test_byte_gap_incomplete(void)
         tx_done_calls = 0U;
         const uint8_t one[1] = {IOLINK_MC_CHANNEL_PROCESS};
         feed_chk(one, sizeof(one));
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
         if (IOLINK_STAT_TOTAL(&dll.main, b_framing_errors, framing_errors) != 0U) {
             return 1; /* 过短的帧不算 framing 错误 */
         }
@@ -1311,7 +1311,7 @@ static int test_byte_gap_incomplete(void)
         make_isdu_write((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_START), 0x14U, frame,
                         sizeof(frame));
         feed_chk(frame, 2U); /* 先送头部，再送 CHK 间隔 */
-        iolink_dll_process_isr(test_dll_main_shared(main));
+        test_isr_pump(main);
         if (IOLINK_STAT_TOTAL(&dll.main, b_framing_errors, framing_errors) != 1U) {
             return 5;
         }
