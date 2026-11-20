@@ -337,6 +337,12 @@ static inline uint8_t test_reply_plan_cnt(const iolink_dll_main_t* dll, uint8_t 
     return dll->shared.c_reply_plan_cnt[slot];
 }
 
+/** @brief 覆盖状态切片 @p slot 的计划条目数（白盒：模拟计划表撤回）。 */
+static inline void test_set_reply_plan_cnt(iolink_dll_main_t* dll, uint8_t slot, uint8_t count)
+{
+    dll->shared.c_reply_plan_cnt[slot] = count;
+}
+
 /** @brief 计划表是否已完整发布（ISR 入口门控）。 */
 static inline IOLINK_ATOMIC_UINT_T test_reply_plans_ready(const iolink_dll_main_t* dll)
 {
@@ -377,10 +383,10 @@ static inline void test_set_isdu_published(iolink_dll_main_t* dll, IOLINK_ATOMIC
     iolink_atomic_store(&dll->shared.m_isr_isdu_pub, word);
 }
 
-/** @brief ISDU 写失效序号（ISR -> 主泵）。 */
-static inline uint32_t test_isdu_write_gen(const iolink_dll_main_t* dll)
+/** @brief ISDU 写失效序号（ISR -> 主泵，原子加载）。 */
+static inline IOLINK_ATOMIC_UINT_T test_isdu_write_gen(const iolink_dll_main_t* dll)
 {
-    return dll->shared.i_isr_isdu_write_gen;
+    return iolink_atomic_load(&dll->shared.i_isr_isdu_write_gen);
 }
 
 /** @brief 主泵已应用到的 ISDU 写序号。 */
@@ -610,6 +616,12 @@ static inline uint32_t test_isr_eager_rejects(const iolink_dll_main_t* dll)
 #if IOLINK_STATS_MODE == IOLINK_STATS_SPLIT
 /** @brief SPLIT 档下 ISR 自有的计数集合（可直接写入以验证求和）。 */
 static inline iolink_dll_isr_stats_t* test_isr_stats(iolink_dll_main_t* dll)
+{
+    return &dll->shared.b_isr_stat;
+}
+
+/** @brief 只读版本的 @ref test_isr_stats。 */
+static inline const iolink_dll_isr_stats_t* test_isr_stats_const(const iolink_dll_main_t* dll)
 {
     return &dll->shared.b_isr_stat;
 }
