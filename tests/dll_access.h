@@ -28,7 +28,7 @@
  * - 已有主上下文指针：直接传入。
  *
  * 读访问器接受 `const` 指针；只有少量明确的 setter 接受非 `const` 指针，
- * 并且只写标量字段（状态、ISR 交接标志、时钟、配置镜像）。内部容器
+ * 并且只写单个字段（状态、ISR 交接标志、时钟、配置镜像与 PHY 绑定）。内部容器
  * （帧环、ISDU 上下文、事件上下文、计划表）只借出指针或只读视图，
  * 写语义仍由被测模块自己的 API 表达。
  */
@@ -76,6 +76,17 @@ static inline iolink_dll_shared_t* test_dll_shared(iolink_device_ctx_t* ctx)
     return &ctx->dll.main.shared;
 }
 
+/** @brief @ref test_dll_shared 的主上下文句柄形式（独立 DLL 容器使用）。
+ *
+ *  共享区是 `iolink_dll_main_t` 的首成员，ISR 入口（`iolink_dll_process_isr()`
+ *  等）与 `IOLINK_STAT_ISR()` 都只接受共享区指针，测试里因此需要一个从
+ *  `iolink_dll_main_t*` 出发的显式转换点。
+ */
+static inline iolink_dll_shared_t* test_dll_main_shared(iolink_dll_main_t* dll)
+{
+    return &dll->shared;
+}
+
 /** @brief 内嵌的 ISDU 上下文。 */
 static inline iolink_isdu_ctx_t* test_dll_isdu(iolink_device_ctx_t* ctx)
 {
@@ -104,6 +115,12 @@ static inline void test_dll_set_state(iolink_dll_main_t* dll, iolink_dll_state_t
  * 这些字段在 `iolink_dll_init()` 之后由主上下文与 ISR 只读；测试用 setter
  * 伪造一个初始化后配置，用来驱动特定 M-sequence/宽度组合。
  * ===================================================================== */
+
+/** @brief 绑定 PHY（白盒：为不经过 `init` 的纯函数上下文提供绑定）。 */
+static inline void test_set_phy(iolink_dll_main_t* dll, const iolink_phy_api_t* phy)
+{
+    dll->shared.c_phy = phy;
+}
 
 /** @brief OPERATE 的 OD 宽度 m（Table A.10）。 */
 static inline uint8_t test_od_width(const iolink_dll_main_t* dll)
@@ -530,6 +547,12 @@ static inline uint32_t test_isr_consumed_us(const iolink_dll_main_t* dll)
 static inline uint32_t test_framing_errors(const iolink_dll_main_t* dll)
 {
     return dll->shared.b_framing_errors;
+}
+
+/** @brief 主上下文的成帧错误计数槽（白盒：与 SPLIT 档的 ISR 槽位比较对象身份）。 */
+static inline uint32_t* test_framing_errors_slot(iolink_dll_main_t* dll)
+{
+    return &dll->shared.b_framing_errors;
 }
 
 /** @brief 设定成帧错误计数（白盒：验证统计镜像）。 */
