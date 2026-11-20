@@ -1255,7 +1255,7 @@ DLL 时还要自行负责事件/ISDU/DS 集成。统计字段与 `iolink_dll_get
 - `docs/PORTING.md` — 平台和收发器移植说明。
 - `docs/STORAGE.md` — 应用持久化契约与 Data Storage 细节。
 - `docs/feature-trimming.md` — 特性裁剪契约。
-- `docs/CODE_FLOW.md` — ISR 传输的中文代码流程说明。
+- `docs/CODE_FLOW.md` — 上下文拓扑、ISR 双泵模型、缓冲区所有权与临界区审计（中文）。
 - `examples/reference_device/` — 带 PHY 模拟器的最小应用。
 - `examples/stm32g0_tiol112/` — TIOL112 MCU 适配器。
 - `examples/stm32g0_l6362a_raw/` — raw octet L6362A 适配器及 ISR 接线。
