@@ -189,10 +189,11 @@ per Test Spec case, not by a headline test count:
 ## Documentation
 
 - **[docs/](./docs/README.md)** — full documentation index
-- **[API](./docs/API.md)** and **[API integration](./docs/API_INTEGRATION.md)** — public
-  API and integration workflow
+- **[API integration](./docs/API_INTEGRATION.md)** — public API (signatures, error
+  codes) and integration workflow
+- **[PORTING](./docs/PORTING.md)** — platform bring-up and the memory budget
 - **[TESTING](./docs/TESTING.md)** and **[MAINTENANCE](./docs/MAINTENANCE.md)** — quality
-  gates, branch model and upstream-adoption rules
+  gates, conventions, branch model and upstream-adoption rules
 
 ## Security
 
@@ -243,6 +244,7 @@ accept the GPLv3 copyleft). Shipping a proprietary product? Email
 
 ## Contributing
 
-Contributions are welcome! See [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) for
-the workflow and [open issues](https://github.com/Adlyq/iolinki/issues) for work
-in progress.
+Contributions are welcome! See
+[docs/MAINTENANCE.md](./docs/MAINTENANCE.md#3-development-workflow) for the
+workflow and commit conventions, and
+[open issues](https://github.com/Adlyq/iolinki/issues) for work in progress.

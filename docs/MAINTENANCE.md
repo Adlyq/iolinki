@@ -94,7 +94,8 @@ more than a line.
 ### Language and analysis
 
 C99 (ISO/IEC 9899:1999), with a few test targets on C11 for `_Static_assert`.
-MISRA C:2012 is a code-level guideline, not a gate: `tools/gates.sh static` runs
+`src/` stays portable: no OS-specific calls, no compiler warnings. MISRA C:2012
+is a code-level guideline, not a gate: `tools/gates.sh static` runs
 cppcheck with `--enable=warning,style,performance,portability
 --error-exitcode=1`, and the MISRA addon is a manual review aid
 (`cppcheck --addon=misra` on the files you touched) whose pre-existing findings
@@ -103,6 +104,12 @@ make it useless as a pass/fail check.
 Every behaviour change needs a unit test (CMocka), `src/` has an enforced
 coverage floor (`tools/coverage.sh --check`), and a major feature also needs a
 full-stack integration test.
+
+### Formatting
+
+`clang-format` is pinned to 23.1.1 and reads the repository `.clang-format`
+(Google base, 4 spaces, 100 columns); `tools/gates.sh quick` fails if a file is
+not formatted with that pinned version.
 
 ### Doxygen
 
