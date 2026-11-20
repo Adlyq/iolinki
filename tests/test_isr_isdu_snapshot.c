@@ -172,15 +172,17 @@ static uint8_t int_active(iolink_app_t* IOLINK_NULLABLE self)
     (void) ctx;
     return ((rx_n != 0U) && (rx_i < rx_n)) ? 1U : 0U;
 #else
-    return ((rx_i < rx_n) || (chk_pending != 0U) || (ctx->main.shared.b_isr_tx_active != 0U)) ? 1U
-                                                                                              : 0U;
+    return ((rx_i < rx_n) || (chk_pending != 0U) ||
+            (test_isr_tx_active(test_dll_main_const(ctx)) != 0U))
+               ? 1U
+               : 0U;
 #endif
 }
 
 static void request_service(iolink_app_t* IOLINK_NULLABLE self)
 {
     request_calls++;
-    iolink_dll_process_isr(&((iolink_dll_ctx_t*) self)->main.shared);
+    iolink_dll_process_isr(test_dll_main_shared(test_dll_main((iolink_dll_ctx_t*) self)));
 }
 
 static void feed(const uint8_t* frame, size_t n, uint8_t chk)
@@ -193,8 +195,8 @@ static void feed(const uint8_t* frame, size_t n, uint8_t chk)
 
 static void drain_tx(iolink_dll_ctx_t* ctx)
 {
-    while (ctx->main.shared.b_isr_tx_active != 0U) {
-        iolink_dll_process_isr(&ctx->main.shared);
+    while (test_isr_tx_active(test_dll_main_const(ctx)) != 0U) {
+        iolink_dll_process_isr(test_dll_main_shared(test_dll_main(ctx)));
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
@@ -217,7 +219,7 @@ static void make_frame(uint8_t mc, uint8_t type_bits, uint8_t* frame, size_t len
 static void exchange(iolink_dll_ctx_t* ctx, const uint8_t* frame, size_t len, uint8_t chk)
 {
     feed(frame, len, chk);
-    iolink_dll_process_isr(&ctx->main.shared);
+    iolink_dll_process_isr(test_dll_main_shared(test_dll_main(ctx)));
     drain_tx(ctx);
     iolink_dll_process(&ctx->main);
 }
@@ -244,28 +246,28 @@ static int test_eager_isdu_snapshot(void)
     };
 
     iolink_dll_init(&dll.main, &dll.isr, &phy);
-    dll.main.shared.c_clock.time_us = test_time_us;
-    dll.main.shared.b_state = IOLINK_DLL_STATE_OPERATE;
-    dll.main.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
-    dll.main.shared.c_od_width = 2U;
-    dll.main.shared.c_pd_out_len_current = 2U;
-    dll.main.shared.c_pd_in_len = 0U;
+    test_clock(test_dll_main(&dll))->time_us = test_time_us;
+    test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_OPERATE);
+    test_set_m_seq_type(test_dll_main(&dll), IOLINK_M_SEQ_TYPE_2_V);
+    test_set_od_width(test_dll_main(&dll), 2U);
+    test_set_pd_out_len(test_dll_main(&dll), 2U);
+    test_set_pd_in_len(test_dll_main(&dll), 0U);
     /* 计划表是 {类型, OD 宽度, 能力位} 的纯函数，只在初始化时编译；本用例
      * 在 init 之后才设定配置，因此显式提交一次（ISR 尚未运行）。 */
     iolink_dll_publish_reply_plans(&dll.main);
 
-    dll.main.shared.b_isdu.state = ISDU_STATE_RESPONSE_READY;
-    dll.main.shared.b_isdu.resp_buf[0] = 0xD4U;
-    dll.main.shared.b_isdu.resp_buf[1] = 0x12U;
-    dll.main.shared.b_isdu.resp_buf[2] = 0x34U;
-    dll.main.shared.b_isdu.resp_buf[3] = 0xF2U;
-    dll.main.shared.b_isdu.resp_total = 4U;
+    test_isdu_ctx(test_dll_main(&dll))->state = ISDU_STATE_RESPONSE_READY;
+    test_isdu_ctx(test_dll_main(&dll))->resp_buf[0] = 0xD4U;
+    test_isdu_ctx(test_dll_main(&dll))->resp_buf[1] = 0x12U;
+    test_isdu_ctx(test_dll_main(&dll))->resp_buf[2] = 0x34U;
+    test_isdu_ctx(test_dll_main(&dll))->resp_buf[3] = 0xF2U;
+    test_isdu_ctx(test_dll_main(&dll))->resp_total = 4U;
 
     now_us = 1000000U;
-    dll.main.shared.b_last_activity_ms = ((uint32_t) (now_us / 1000U));
+    test_set_last_activity_ms(test_dll_main(&dll), ((uint32_t) (now_us / 1000U)));
     iolink_dll_process(&dll.main); /* 刷新 ISR 快照 */
-    if ((IOLINK_ISDU_PUB_LEN(dll.main.shared.m_isr_isdu_pub) != 4U) ||
-        (IOLINK_ISDU_PUB_BUSY(dll.main.shared.m_isr_isdu_pub) != 0U)) {
+    if ((IOLINK_ISDU_PUB_LEN(test_isdu_published(test_dll_main_const(&dll))) != 4U) ||
+        (IOLINK_ISDU_PUB_BUSY(test_isdu_published(test_dll_main_const(&dll))) != 0U)) {
         return 1;
     }
 
@@ -309,7 +311,7 @@ static int test_eager_isdu_snapshot(void)
     }
 
     /* Busy START。 */
-    dll.main.shared.m_isr_isdu_pub = IOLINK_ISDU_PUB_WORD(0U, 1U, 0U);
+    test_set_isdu_published(test_dll_main(&dll), IOLINK_ISDU_PUB_WORD(0U, 1U, 0U));
     make_frame(0xF0U, IOLINK_MSEQ_TYPE_2, frame, sizeof(frame));
     tx_reset();
     exchange(&dll, frame, sizeof(frame), 0U);
@@ -318,7 +320,7 @@ static int test_eager_isdu_snapshot(void)
     }
 
     /* No Service START（没有已暂存的响应）。 */
-    dll.main.shared.m_isr_isdu_pub = IOLINK_ISDU_PUB_WORD(0U, 0U, 0U);
+    test_set_isdu_published(test_dll_main(&dll), IOLINK_ISDU_PUB_WORD(0U, 0U, 0U));
     make_frame(0xF0U, IOLINK_MSEQ_TYPE_2, frame, sizeof(frame));
     tx_reset();
     exchange(&dll, frame, sizeof(frame), 0U);
@@ -352,14 +354,14 @@ static int test_request_service_staging(void)
     };
 
     iolink_dll_init(&dll.main, &dll.isr, &phy);
-    dll.main.shared.c_clock.time_us = test_time_us;
-    dll.main.shared.b_state = IOLINK_DLL_STATE_STARTUP;
-    dll.main.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_0;
-    dll.main.shared.c_od_width = 1U;
-    dll.main.shared.c_pd_out_len_current = 0U;
-    dll.main.shared.c_pd_in_len = 0U;
+    test_clock(test_dll_main(&dll))->time_us = test_time_us;
+    test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_STARTUP);
+    test_set_m_seq_type(test_dll_main(&dll), IOLINK_M_SEQ_TYPE_0);
+    test_set_od_width(test_dll_main(&dll), 1U);
+    test_set_pd_out_len(test_dll_main(&dll), 0U);
+    test_set_pd_in_len(test_dll_main(&dll), 0U);
     now_us = 1000000U;
-    dll.main.shared.b_last_activity_ms = ((uint32_t) (now_us / 1000U));
+    test_set_last_activity_ms(test_dll_main(&dll), ((uint32_t) (now_us / 1000U)));
     iolink_dll_publish_reply_plans(&dll.main);
 
     uint8_t frame[3];
@@ -372,7 +374,8 @@ static int test_request_service_staging(void)
     tx_reset();
     request_calls = 0U;
     feed(frame, sizeof(frame), 1U);
-    iolink_dll_process_isr(&dll.main.shared); /* DEFER：不进 ISR 应答路径 */
+    /* DEFER：不进 ISR 应答路径 */
+    iolink_dll_process_isr(test_dll_main_shared(test_dll_main(&dll)));
     if (request_calls != 0U) {
         return 9;
     }
@@ -411,17 +414,17 @@ static int test_type0_diagnosis_read_isr(void)
     };
 
     iolink_dll_init(&dll.main, &dll.isr, &phy);
-    dll.main.shared.c_clock.time_us = test_time_us;
-    dll.main.shared.b_state = IOLINK_DLL_STATE_PREOPERATE;
-    dll.main.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_0;
-    dll.main.shared.c_od_width = 1U;
-    dll.main.shared.c_pd_out_len_current = 0U;
-    dll.main.shared.c_pd_in_len = 0U;
+    test_clock(test_dll_main(&dll))->time_us = test_time_us;
+    test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_PREOPERATE);
+    test_set_m_seq_type(test_dll_main(&dll), IOLINK_M_SEQ_TYPE_0);
+    test_set_od_width(test_dll_main(&dll), 1U);
+    test_set_pd_out_len(test_dll_main(&dll), 0U);
+    test_set_pd_in_len(test_dll_main(&dll), 0U);
     /* 计划表只在初始化时编译；本用例在 init 之后才配置，故显式发布一次
      * （ISR 尚未运行）。 */
     iolink_dll_publish_reply_plans(&dll.main);
     now_us = 1000000U;
-    dll.main.shared.b_last_activity_ms = ((uint32_t) (now_us / 1000U));
+    test_set_last_activity_ms(test_dll_main(&dll), ((uint32_t) (now_us / 1000U)));
 
     uint8_t frame[2];
     make_frame(0xC0U, IOLINK_MSEQ_TYPE_0, frame, sizeof(frame));
