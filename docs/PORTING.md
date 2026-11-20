@@ -467,24 +467,134 @@ void SysTick_Handler(void) {
 }
 ```
 
-## Memory Requirements
+## Memory budget
 
-See the [Memory Usage Guide](MEMORY_GUIDE.md) for RAM/ROM sizing, the per-buffer
-costs, compiler-flag advice and the context-size measurement snippet.
+No dynamic allocation: every byte lives in the contexts the application
+allocates. The numbers are `sizeof` on a 64-bit host with the default buffers from
+`include/iolinki/config.h`. `tests/test_ctx_sizes.c` pins them at build time,
+including every workspace buffer capacity, so **the test is the authority**: a
+layout or buffer-default change fails CI until the test and this section move
+together. 32-bit targets are smaller (pointers are 4 bytes); measure your own
+build with the probe at the end of this section instead of trusting arithmetic.
 
-The ROM/RAM baseline in `tools/size_baseline.atfe.csv` is measured with the Arm
-Toolchain for Embedded (ATFE: clang + llvm, `--target=arm-none-eabi`,
-`-mcpu=cortex-m0plus -mthumb -Os`, `-nostdlib`) because that is the compiler the
-reference firmware is built with. `IOLINKI_SIZE_TOOLCHAIN=gcc` reproduces the
-GNU-toolchain numbers from `tools/size_baseline.csv` instead. Numbers from the
-two are not comparable: the gate only compares a measurement against the
-baseline of its own toolchain.
+### Context (static RAM)
 
-The baseline is a **ROM budget, not a diagnostics budget**: the matrix is built
-with `-DIOLINK_LOG_COMPILE_LEVEL=0`, so log messages and their format strings are
-compiled out. A device that keeps logging pays for the strings by choice — see
-`IOLINK_LOG_COMPILE_LEVEL` in `iolinki/log.h` for the compile-time level and
-`iolink_log_sink_t` for the runtime one.
+One `iolink_device_ctx_t` per device. It embeds `iolink_dll_ctx_t`, which embeds
+the ISDU, Events and Data Storage contexts — the rows are nested, do not add them
+together.
+
+| Component | Bytes | Contents |
+| :--- | ---: | :--- |
+| `iolink_device_ctx_t` | 5120 | the object the application allocates (everything below included) |
+| `iolink_dll_ctx_t` | 4936 | DLL state, timers, reply-plan table (48 × 24 B, four state slices), frame mailbox |
+| `iolink_isdu_ctx_t` | 1616 | transport state, two request-slot publication words, DPP1 image, embedded ISDU scratch (1295 B) |
+| `iolink_events_ctx_t` | 504 | event queue, lifecycle records, double event-memory image, ISR reset handshake |
+| `iolink_ds_ctx_t` | 352 | DS state, buffer pointers, OD set, embedded download stage |
+| `iolink_phy_api_t` | 112 (`.rodata`) | driver vtable; only its pointer in the config costs RAM |
+
+`IOLINK_STATS_MODE=IOLINK_STATS_SPLIT` adds 8 bytes (5128 on the host, 4288 →
+4304 B with arm-none-eabi-gcc on Cortex-M0+). The FRAME/FRAME profile without
+`tx_busy()` uses three PD-in buffers instead of two; its sizes are the ones pinned
+in `tests/test_ctx_sizes.c`. DLL state is owned by two siblings inside
+`iolink_dll_ctx_t` (`iolink_dll_main_t` with the shared region, and
+`iolink_dll_isr_t`); both live in the same allocation, and
+`tools/check_ownership.sh` fails the build if the main-context translation unit
+can reference ISR-exclusive fields.
+
+### Workspace and per-buffer costs
+
+Transport scratch stays out of long-lived state. The optional
+`iolink_workspace_t` (`include/iolinki/workspace.h`) holds the ISDU request slots,
+payload, response and frame buffers plus `ds_stage`, **1551 B** in total; the
+exact per-region split is asserted in `tests/test_ctx_sizes.c`. Applications can
+supply it, for example in DTCM or external RAM:
+
+```c
+static iolink_workspace_t g_ws;                 /* or IOLINK_WORKSPACE_DECLARE */
+iolink_device_config_t cfg = { ... };
+cfg.workspace = &g_ws;                          /* binds the scratch */
+iolink_device_init(&ctx, &cfg);
+```
+
+`NULL` (or a zeroed field) means "use the scratch embedded in the context"; each
+context then carries its own fallback buffers and `iolink_device_get_workspace()`
+returns `NULL`. With `IOLINK_WORKSPACE_EMBEDDED=0` there is no fallback: the
+context keeps only pointers and `iolink_device_init()` rejects a missing workspace
+with `IOLINK_DEVICE_INIT_ERR_WORKSPACE`. That is the small-MCU path — the context
+drops from 5120 to **3568 B** (Cortex-M0+: 4288 → 2736 B with arm-none-eabi-gcc,
+4416 → 2864 B with clang) and the workspace moves to DTCM/CCM as a separate
+1551 B object. Shrinking the buffers on top of that
+(`IOLINK_ISDU_BUFFER_SIZE=64`, `IOLINK_DS_IMAGE_MAX=64`) gives 3968 B embedded /
+3568 B with a 399-byte workspace; the matrix compiles that configuration but
+`test_ctx_sizes.c` does not pin it.
+
+What each default costs, with macro values and CMake options in
+[feature-trimming](feature-trimming.md): `IOLINK_ISDU_BUFFER_SIZE` 1295 B
+(request 2 × 262 + payload 256 + response 256 + frame 259);
+`IOLINK_PD_IN_MAX_SIZE` 130 B (2 reply buffers of 65 B; 195 B with three),
+`IOLINK_PD_OUT_MAX_SIZE` 32 B, which also sizes the ISR payload/RX buffers and
+the mailbox records; `IOLINK_MBX_SLOTS` 272 B (4 × 68 B);
+`IOLINK_REPLY_PLAN_SLOTS` 1152 B (48 × 24 B); `IOLINK_DS_IMAGE_MAX` 256 B;
+`IOLINK_EVENT_QUEUE_SIZE` scales with the queue plus the pending records and two
+19-byte Table 58 images.
+
+Two rules ride on the layout: there is exactly one framed ISDU response buffer,
+published under a `{len=0, busy=1}` lease with a generation bit, so application
+code must not keep a pointer to it across calls; and `iolink_ds_ctx_t` carries no
+resident image — uploads, `Data_Storage_Size` and `Parameter_Checksum` serialize
+on demand, and `ds_stage` is only the atomic download staging. Mechanics are in
+[CODE_FLOW](CODE_FLOW.md) and [STORAGE](STORAGE.md).
+
+### Stack depth
+
+`tools/stack_report.py` compiles every `src/*.c` with `arm-none-eabi-gcc
+-fstack-usage -fcallgraph-info=su` and commits the result to
+`tools/stack_baseline.json`; the `perf` group gates it with `--check` and the JSON
+is the authority — about **0.8 KiB** for the main-context worst path, **0.5 KiB**
+for the ISR worst path, **1.3 KiB combined**. The data ISR preempts any point in
+the main path, so size the task stack from the combined number, and add start-up
+and RTOS context-switch overhead on top (indirect calls are cut with a fixed
+64-byte margin and listed in the JSON).
+
+`iolink_device_process` must run in exactly one task and be the only main-context
+caller: no other task may call the API, and a task that needs to signal the stack
+posts a flag or a queue item instead. Critical sections map to fast IRQ-disable
+routines, and event storage lives in `iolink_events_ctx_t`, never on the task
+stack.
+
+### ROM
+
+`tools/size_matrix.py` links a minimal device application against every library
+source and records section sizes (`text` + `rodata` + `data`) in
+`tools/size_baseline.csv` (arm-none-eabi-gcc) and `tools/size_baseline.atfe.csv`
+(clang, the compiler the reference firmware uses). The `c1_full` row is the whole
+stack as reached by the probe application, no transceiver driver, with
+`-DIOLINK_LOG_COMPILE_LEVEL=0`:
+
+| Toolchain | CSV row | text | rodata | data | ROM total |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| arm-none-eabi-gcc 15.3.1 | `tools/size_baseline.csv` | 22952 | 3057 | 0 | **26009 B ≈ 25.4 KiB** |
+| clang 23.1.0 (ATFE) | `tools/size_baseline.atfe.csv` | 25468 | 3173 | 0 | **28641 B ≈ 28.0 KiB** |
+
+With LTO on, the same row is 24276 B (gcc) and 27833 B (clang). `--check` gates
+the baselines, `--table` prints the matrix and `IOLINKI_SIZE_TOOLCHAIN=gcc` selects
+the GNU numbers; the two toolchains are not comparable. Both are a **ROM budget,
+not a diagnostics budget** — a device that keeps logging pays for the format
+strings by choice (`IOLINK_LOG_COMPILE_LEVEL`, `iolink_log_sink_t`). The checksum
+in `src/crc.c` is computed on the fly, so there are no tables to size.
+
+### Trimming
+
+Trim to fit a small MCU: lower `IOLINK_ISDU_BUFFER_SIZE` (64 or 32 bytes without
+large transfers) and `IOLINK_DS_IMAGE_MAX`; set the PD sizes to what the device
+uses and keep the event queue at 1-2 entries; build with
+`-DIOLINK_FEATURE_DATA_STORAGE=OFF` when there is no backup; use
+`IOLINK_WORKSPACE_EMBEDDED=0` plus an application workspace; compile with `-Os`
+(or `-Oz`), enable `-flto` and garbage collect with `-ffunction-sections
+-fdata-sections --gc-sections`. To measure instead of guessing, print
+`sizeof(iolink_device_ctx_t)`, `sizeof(iolink_dll_ctx_t)` and
+`sizeof(iolink_workspace_t)` from a host probe, and on GCC toolchains run
+`size -A libiolinki.a`.
 
 ## Hardware Requirements
 
@@ -498,7 +608,7 @@ headline figure.
 - **RAM**: one `iolink_device_ctx_t` (5120 bytes on a 64-bit host with the
   default buffers) plus the application's own buffers and task stack; the
   external-workspace build moves the 1551-byte scratch out of the context. See
-  [MEMORY_GUIDE.md](MEMORY_GUIDE.md).
+  [Memory budget](#memory-budget).
 - **Flash**: the full stack and the trimmed minimal build are measured per
   configuration in `tools/size_baseline.atfe.csv` (and
   `tools/size_baseline.csv` for the GNU toolchain); read the row for your
@@ -524,9 +634,14 @@ The stack ships print points with a runtime sink: set
 `iolink_device_init()` returns (a later `iolink_device_set_log()` call is a
 no-op because the data ISR reads the same sink fields); the default build has
 no ISR reader and allows the main context to rebind it. The library does
-not format; the callback owns `vsnprintf` and the transport. ISR print points
+not format; the callback owns `vsnprintf` and the transport, and the parameters are
+only evaluated once the runtime threshold passes. ISR print points use the separate
+`IOLINK_LOG_ISR_*` family and must point at a non-blocking, ISR-safe sink. The device has exactly one sink
+(`shared.c_log`); ISDU, DS and the event engine only keep pointers to it, so a
+caller that drives those modules directly points its own `ctx->log` at a sink
+(NULL = silent). ISR print points
 additionally require `IOLINK_LOG_ENABLE_ISR=1`. See `include/iolinki/log.h` and
-`docs/API.md`.
+[API_INTEGRATION 3](API_INTEGRATION.md#3-设备配置参考).
 
 The host `phy_virtual` example still uses `printf()` directly; a real port
 routes the sink to its UART/RTOS logger instead:
@@ -561,7 +676,7 @@ config.log_level = IOLINK_LOG_LEVEL_INFO; /* SILENT disables */
 
 1. **No communication**: Check UART baudrate (`IOLINK_COM_HZ`) and pin configuration
 2. **CRC errors**: Verify byte order and timing
-3. **Stack overflow**: Increase task stack size (see [MEMORY_GUIDE.md](MEMORY_GUIDE.md))
+3. **Stack overflow**: Increase the task stack size (see [Memory budget](#memory-budget))
 4. **Timing issues**: Call `iolink_device_process(ctx)` from exactly one task, often
    enough for the configured `iolink_stack_config_t::min_cycle_time`; the 1 ms
    delay in the host examples is a convenience, not a COM3 budget
