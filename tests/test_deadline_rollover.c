@@ -26,20 +26,20 @@ static void test_t_dsio_deadline_survives_ms_rollover(void** state)
     const iolink_phy_api_t phy = {.detect_wakeup = wake};
     iolink_dll_ctx_t ctx;
     iolink_dll_init(&ctx.main, &ctx.isr, &phy);
-    ctx.main.shared.c_clock.time_us = test_time_us;
+    test_clock(test_dll_main(&ctx))->time_us = test_time_us;
     now = ((uint64_t) UINT32_MAX - 100U) * 1000U;
     wake_pending = 1;
     iolink_dll_process(&ctx.main);
-    assert_int_equal(ctx.main.shared.b_state, IOLINK_DLL_STATE_AWAITING_COMM);
+    assert_int_equal(test_dll_state(test_dll_main_const(&ctx)), IOLINK_DLL_STATE_AWAITING_COMM);
     /* 原条件为 now_ms > deadline_ms：绝对截止时间落在下一个毫秒起点。 */
     const uint64_t deadline = (now / 1000U + IOLINK_T_DSIO_MS + 1U) * 1000U;
     assert_int_equal(dll_timer_deadline(&ctx.main, IOLINK_TIMER_T_DSIO), deadline);
     now += 150000U; /* 跨过发生回绕的毫秒 API，截止时间仍未到达 */
     iolink_dll_process(&ctx.main);
-    assert_int_equal(ctx.main.shared.b_state, IOLINK_DLL_STATE_AWAITING_COMM);
+    assert_int_equal(test_dll_state(test_dll_main_const(&ctx)), IOLINK_DLL_STATE_AWAITING_COMM);
     now = deadline - 1U;
     iolink_dll_process(&ctx.main);
-    assert_int_equal(ctx.main.shared.b_state, IOLINK_DLL_STATE_AWAITING_COMM);
+    assert_int_equal(test_dll_state(test_dll_main_const(&ctx)), IOLINK_DLL_STATE_AWAITING_COMM);
     now = deadline;
     iolink_dll_process(&ctx.main);
     assert_int_equal(ctx.main.phy_mode, IOLINK_PHY_MODE_SIO);
@@ -51,12 +51,12 @@ static void test_t_fbd_deadline_expires_in_fallback(void** state)
     const iolink_phy_api_t phy = {.detect_wakeup = wake};
     iolink_dll_ctx_t ctx;
     iolink_dll_init(&ctx.main, &ctx.isr, &phy);
-    ctx.main.shared.c_clock.time_us = test_time_us;
+    test_clock(test_dll_main(&ctx))->time_us = test_time_us;
     now = ((uint64_t) UINT32_MAX - 100U) * 1000U;
 
-    ctx.main.shared.b_state = IOLINK_DLL_STATE_FALLBACK;
+    test_dll_set_state(test_dll_main(&ctx), IOLINK_DLL_STATE_FALLBACK);
     ctx.main.phy_mode = IOLINK_PHY_MODE_SDCI;
-    ctx.main.shared.b_last_activity_ms = 0;
+    test_set_last_activity_ms(test_dll_main(&ctx), 0);
     dll_timer_cancel(&ctx.main, IOLINK_TIMER_T_FBD);
     dll_timer_arm(&ctx.main, IOLINK_TIMER_T_FBD, (now / 1000U + 50U) * 1000U);
     iolink_dll_process(&ctx.main);

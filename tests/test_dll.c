@@ -1614,9 +1614,9 @@ static void test_min_cycle_time_from_m_sequence(void** state)
 
     /* PD 输入/输出各 28 字节、1 OD：最坏情况的写 M-sequence 随编译期 COM
      * 折叠（COM3 ~3.40 ms -> 35，COM2 ~20.5 ms -> 205，COM1 被钳到 255）。 */
-    dll.shared.c_od_width = 1U;
-    dll.shared.c_pd_in_len = 28U;
-    dll.shared.c_pd_out_len_current = 28U;
+    test_set_od_width(&dll, 1U);
+    test_set_pd_in_len(&dll, 28U);
+    test_set_pd_out_len(&dll, 28U);
 #if IOLINK_COM == 3
     assert_int_equal(iolink_dll_compute_min_cycle_time(&dll), 35U);
 #elif IOLINK_COM == 2
@@ -1627,14 +1627,14 @@ static void test_min_cycle_time_from_m_sequence(void** state)
 
     /* 应用层下限更高时以它为准（阈值按编译期 COM 选，确保高于自然值）。 */
 #if IOLINK_COM == 3
-    dll.shared.c_min_cycle_time_app_us = 5000U;
+    test_set_min_cycle_time_app_us(&dll, 5000U);
     assert_int_equal(iolink_dll_compute_min_cycle_time(&dll), 50U);
 #elif IOLINK_COM == 2
-    dll.shared.c_min_cycle_time_app_us = 21000U;
+    test_set_min_cycle_time_app_us(&dll, 21000U);
     assert_int_equal(iolink_dll_compute_min_cycle_time(&dll), 210U);
 #else
     /* COM1 的自然值已在上限 255，应用下限只会被钳制回 255。 */
-    dll.shared.c_min_cycle_time_app_us = 30000U;
+    test_set_min_cycle_time_app_us(&dll, 30000U);
     assert_int_equal(iolink_dll_compute_min_cycle_time(&dll), 255U);
 #endif
 }
