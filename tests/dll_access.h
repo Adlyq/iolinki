@@ -655,4 +655,66 @@ static inline bool test_pd_valid(const iolink_dll_main_t* dll)
     return dll_pd_valid_at(&dll->shared, dll_pd_pub_load(&dll->shared));
 }
 
+/* =====================================================================
+ * 应答暂存元数据（m_stage_*、m_isr_tx_pending_slot、m_isr_tx_payload）
+ *
+ * 主泵在发布 `b_isr_tx_pending` 之前写好这三个字段，数据 ISR 只在取走
+ * 暂存时一次性读入自己独占的流式状态。测试通过这组访问器模拟"主泵写到
+ * 一半"与"ISR 已取走"这两种交错；写语义仍由 `dll_send()` 表达。
+ * ===================================================================== */
+
+/** @brief 暂存载荷所在槽位。 */
+static inline uint8_t test_stage_slot(const iolink_dll_main_t* dll)
+{
+    return dll->shared.m_isr_tx_pending_slot;
+}
+
+/** @brief 覆盖暂存槽位（白盒：模拟主泵发布前的中间状态）。 */
+static inline void test_set_stage_slot(iolink_dll_main_t* dll, uint8_t slot)
+{
+    dll->shared.m_isr_tx_pending_slot = slot;
+}
+
+/** @brief 暂存载荷字节数。 */
+static inline uint8_t test_stage_len(const iolink_dll_main_t* dll)
+{
+    return dll->shared.m_stage_len;
+}
+
+/** @brief 覆盖暂存长度（白盒：模拟主泵发布前的中间状态）。 */
+static inline void test_set_stage_len(iolink_dll_main_t* dll, uint8_t len)
+{
+    dll->shared.m_stage_len = len;
+}
+
+/** @brief 1 = 发送时追加计算出的 CKS。 */
+static inline uint8_t test_stage_has_cks(const iolink_dll_main_t* dll)
+{
+    return dll->shared.m_stage_has_cks;
+}
+
+/** @brief 覆盖暂存的 CKS 策略（白盒：模拟主泵发布前的中间状态）。 */
+static inline void test_set_stage_has_cks(iolink_dll_main_t* dll, uint8_t has_cks)
+{
+    dll->shared.m_stage_has_cks = has_cks;
+}
+
+/** @brief 第 @p slot 个应答暂存缓冲区。 */
+static inline uint8_t* test_tx_payload(iolink_dll_main_t* dll, uint8_t slot)
+{
+    return dll->shared.m_isr_tx_payload[slot];
+}
+
+/** @brief 只读版本的 @ref test_tx_payload。 */
+static inline const uint8_t* test_tx_payload_const(const iolink_dll_main_t* dll, uint8_t slot)
+{
+    return dll->shared.m_isr_tx_payload[slot];
+}
+
+/** @brief PD 有效位命令字 `{value, base_gen, valid}`（数据 ISR 写）。 */
+static inline IOLINK_ATOMIC_UINT_T test_pd_valid_cmd(const iolink_dll_main_t* dll)
+{
+    return iolink_atomic_load(&dll->shared.b_pd_valid_cmd);
+}
+
 #endif /* TEST_DLL_ACCESS_H_ */
