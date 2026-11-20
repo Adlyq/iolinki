@@ -44,14 +44,14 @@ static uint64_t test_time_us(iolink_app_t* IOLINK_NULLABLE self)
 static void push_mailbox(iolink_dll_ctx_t* ctx, const uint8_t* frame, uint8_t len)
 {
     iolink_frame_rec_t* rec =
-        (iolink_frame_rec_t*) iolink_ring_claim(&ctx->main.shared.i_isr_frame_ring);
+        (iolink_frame_rec_t*) iolink_ring_claim(test_in_frame_ring(test_dll_main(ctx)));
     if (rec == NULL) {
         return;
     }
     rec->len = len;
     rec->eager = 0U;
     (void) memcpy(rec->data, frame, len);
-    iolink_ring_publish(&ctx->main.shared.i_isr_frame_ring);
+    iolink_ring_publish(test_in_frame_ring(test_dll_main(ctx)));
 }
 
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
@@ -121,7 +121,7 @@ static void request_service(iolink_app_t* IOLINK_NULLABLE self)
 static uint8_t int_active(iolink_app_t* IOLINK_NULLABLE self)
 {
     const iolink_dll_ctx_t* ctx = (const iolink_dll_ctx_t*) self;
-    return ((ctx != NULL) && (ctx->main.shared.b_isr_tx_active != 0U)) ? 1U : 0U;
+    return ((ctx != NULL) && (test_isr_tx_active(test_dll_main_const(ctx)) != 0U)) ? 1U : 0U;
 }
 
 /* 一个合法的 Type-0 请求：携带 A.1.6 校验和的 MC + CKT。 */
@@ -137,6 +137,7 @@ static void make_type0_frame(uint8_t mc, uint8_t frame[2])
 static int run_cycles(iolink_dll_ctx_t* ctx, unsigned cycles, uint64_t step_us)
 {
     uint8_t frame[2];
+    iolink_dll_main_t* const main = test_dll_main(ctx);
     make_type0_frame(0x80U, frame); /* Type-0 READ：两个八位组的应答。 */
 
     for (unsigned i = 0U; i < cycles; i++) {
@@ -144,24 +145,23 @@ static int run_cycles(iolink_dll_ctx_t* ctx, unsigned cycles, uint64_t step_us)
         push_mailbox(ctx, frame, (uint8_t) sizeof(frame));
 
         iolink_dll_process(&ctx->main);
-        while ((ctx->main.shared.b_isr_tx_pending != 0U) ||
-               (ctx->main.shared.b_isr_tx_active != 0U)) {
-            iolink_dll_process_isr(&ctx->main.shared);
+        while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
+            iolink_dll_process_isr(test_dll_main_shared(main));
         }
 
-        if (!iolink_ring_is_empty(&ctx->main.shared.i_isr_frame_ring)) {
+        if (!iolink_ring_is_empty(test_in_frame_ring_const(main))) {
             return 1; /* 邮箱未被消费 */
         }
-        if (ctx->main.shared.b_timeout_errors != 0U) {
+        if (test_timeout_errors(main) != 0U) {
             return 2; /* 空闲监控被触发 */
         }
         if (ctx->main.crc_errors != 0U) {
             return 3;
         }
-        if (ctx->main.shared.b_framing_errors != 0U) {
+        if (test_framing_errors(main) != 0U) {
             return 4;
         }
-        if (ctx->main.shared.b_state == IOLINK_DLL_STATE_STARTUP) {
+        if (test_dll_state(main) == IOLINK_DLL_STATE_STARTUP) {
             return 5;
         }
     }
@@ -189,18 +189,18 @@ static int run_all(void)
     };
 
     iolink_dll_init(&ctx.main, &ctx.isr, &phy);
-    ctx.main.shared.c_clock.time_us = test_time_us;
-    ctx.main.shared.b_state = IOLINK_DLL_STATE_ESTAB_COM;
+    test_clock(test_dll_main(&ctx))->time_us = test_time_us;
+    test_dll_set_state(test_dll_main(&ctx), IOLINK_DLL_STATE_ESTAB_COM);
     ctx.main.phy_mode = IOLINK_PHY_MODE_SDCI;
     ctx.main.enforce_timing = false;
     now_us = 1000000U;
-    ctx.main.shared.b_last_activity_ms = ((uint32_t) (now_us / 1000U));
+    test_set_last_activity_ms(test_dll_main(&ctx), ((uint32_t) (now_us / 1000U)));
 
     /* 场景 A：每周期 1 ms，仿真 60 秒（60k 帧）。 */
     if (run_cycles(&ctx, 60000U, 1000U) != 0) {
         return 10;
     }
-    if (ctx.main.shared.b_state != IOLINK_DLL_STATE_OPERATE) {
+    if (test_dll_state(test_dll_main_const(&ctx)) != IOLINK_DLL_STATE_OPERATE) {
         return 11;
     }
     if (tx_frame_count() != 60000U) {
@@ -212,15 +212,15 @@ static int run_all(void)
 
     /* 场景 B：跨越 32 位毫秒时间戳回绕。 */
     now_us = ((uint64_t) UINT32_MAX - 5U) * 1000U;
-    ctx.main.shared.b_last_activity_ms = ((uint32_t) (now_us / 1000U));
-    ctx.main.shared.b_timeout_errors = 0U;
+    test_set_last_activity_ms(test_dll_main(&ctx), ((uint32_t) (now_us / 1000U)));
+    test_set_timeout_errors(test_dll_main(&ctx), 0U);
     if (run_cycles(&ctx, 20U, 600000U) != 0) {
         return 20;
     }
-    if (ctx.main.shared.b_state != IOLINK_DLL_STATE_OPERATE) {
+    if (test_dll_state(test_dll_main_const(&ctx)) != IOLINK_DLL_STATE_OPERATE) {
         return 21;
     }
-    if (ctx.main.shared.b_timeout_errors != 0U) {
+    if (test_timeout_errors(test_dll_main_const(&ctx)) != 0U) {
         return 22;
     }
     if (tx_frame_count() != 60020U) {
