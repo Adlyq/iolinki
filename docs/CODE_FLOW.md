@@ -519,7 +519,7 @@ Table 58 映像；`dll_set_state_shared()` 只写单字节状态与 ISR 侧一�
 主上下文调用者），但平台临界区必须真实实现：默认 weak 空实现（`src/platform.c`）会被
 `iolink_device_init()` 经 `iolink_platform_critical_sections_ready()` 拒绝为
 `IOLINK_DEVICE_INIT_ERR_CRITICAL`。上下文精确尺寸由 `tests/test_ctx_sizes.c` 断言，
-数值见 [MEMORY_GUIDE](MEMORY_GUIDE.md)。
+数值见 [PORTING 的 Memory budget](PORTING.md#memory-budget)。
 
 ---
 

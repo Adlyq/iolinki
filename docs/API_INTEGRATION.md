@@ -101,7 +101,7 @@ void iolink_critical_exit(void);
 屏蔽状态），并能在 ISR 双泵下保护库实际取锁的短操作：诊断条件表的 `isr_pulse`
 消费与整表复位、`IOLINK_STATS_MODE=SPLIT` 或 `IOLINK_CONCURRENCY=SMP` 下的计数器清零、应答暂存的发布/取走、
 SIO 切换的应答槽清理、读复位旗标与 ISR 相位复位
-（见 `docs/CODE_FLOW.md` 第 12 节的临界区审计）。PD-in 发布不取锁：主上下文
+（见 `docs/CODE_FLOW.md` 6.2 节的临界区审计）。PD-in 发布不取锁：主上下文
 用一次原子存储发布 `m_pd_pub`，数据 ISR 只加载一次。
 
 `iolink_device_app_t::time_us` 是必需的。`iolink_device_init()` 在 `config.app`
