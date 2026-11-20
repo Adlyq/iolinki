@@ -73,7 +73,7 @@ static uint64_t test_time_us(iolink_app_t* IOLINK_NULLABLE self)
         s_clock_step++;
         if (s_clock_obs_n < CLOCK_OBS_MAX) {
             s_clock_obs[s_clock_obs_n].value = (uint32_t) now;
-            s_clock_obs[s_clock_obs_n].seq = s_dll.main.shared.i_isr_consumed_seq;
+            s_clock_obs[s_clock_obs_n].seq = test_isr_consumed_seq(test_dll_main_const(&s_dll));
             s_clock_obs_n++;
         }
     }
@@ -166,7 +166,7 @@ static uint8_t test_int_active(iolink_app_t* IOLINK_NULLABLE self)
     (void) ctx;
     return ((s_rx_n != 0U) && (s_rx_i < s_rx_n)) ? 1U : 0U;
 #else
-    return ((s_rx_i < s_rx_n) || (ctx->main.shared.b_isr_tx_active != 0U)) ? 1U : 0U;
+    return ((s_rx_i < s_rx_n) || (test_isr_tx_active(test_dll_main_const(ctx)) != 0U)) ? 1U : 0U;
 #endif
 }
 
@@ -229,9 +229,9 @@ static void feed(const uint8_t* frame, size_t len)
 
 static void drain_tx(void)
 {
-    while ((s_dll.main.shared.b_isr_tx_pending != 0U) ||
-           (s_dll.main.shared.b_isr_tx_active != 0U)) {
-        iolink_dll_process_isr(&s_dll.main.shared);
+    while ((test_isr_tx_pending(test_dll_main_const(&s_dll)) != 0U) ||
+           (test_isr_tx_active(test_dll_main_const(&s_dll)) != 0U)) {
+        iolink_dll_process_isr(test_dll_main_shared(test_dll_main(&s_dll)));
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     test_tx_frame_sync();
@@ -259,14 +259,14 @@ static bool run_consumed_page_read(void)
     make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_PAGE | 0x02U), IOLINK_MSEQ_TYPE_0,
                frame, sizeof(frame));
     feed(frame, sizeof(frame));
-    const uint8_t seq_before = s_dll.main.shared.i_isr_consumed_seq;
-    iolink_dll_process_isr(&s_dll.main.shared);
+    const uint8_t seq_before = test_isr_consumed_seq(test_dll_main_const(&s_dll));
+    iolink_dll_process_isr(test_dll_main_shared(test_dll_main(&s_dll)));
     drain_tx();
     /* 读取捕获长度即算一次查看：teardown 要求每次交付都被查看过。 */
     const size_t tx_len = tx_observed_len();
     return (tx_len == 2U) &&
-           (s_dll.main.shared.i_isr_consumed_seq == (uint8_t) (seq_before + 1U)) &&
-           iolink_ring_is_empty(&s_dll.main.shared.i_isr_frame_ring);
+           (test_isr_consumed_seq(test_dll_main_const(&s_dll)) == (uint8_t) (seq_before + 1U)) &&
+           iolink_ring_is_empty(test_in_frame_ring_const(test_dll_main_const(&s_dll)));
 }
 
 /* DPP1 需要绑定的设备身份：DLL 层没有默认身份，页读依赖它。 */
@@ -281,7 +281,7 @@ static void bind_test_identity(iolink_dll_main_t* main)
         .revision_id = IOLINK_REVISION_ID_1_1,
     };
     assert_int_equal(iolink_device_info_ctx_init(&s_identity_ctx, &identity), 0);
-    main->shared.b_isdu.device_info = &s_identity_ctx;
+    test_isdu_ctx(main)->device_info = &s_identity_ctx;
 }
 
 static void init_operate_type0(void)
@@ -289,18 +289,18 @@ static void init_operate_type0(void)
     (void) memset(&s_dll, 0, sizeof(s_dll));
     iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
     bind_test_identity(&s_dll.main);
-    s_dll.main.shared.c_clock.time_us = test_time_us;
-    s_dll.main.shared.b_state = IOLINK_DLL_STATE_OPERATE;
-    s_dll.main.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_0;
-    s_dll.main.shared.c_od_width = 1U;
-    s_dll.main.shared.c_pd_in_len = 0U;
-    s_dll.main.shared.c_pd_out_len_current = 0U;
+    test_clock(test_dll_main(&s_dll))->time_us = test_time_us;
+    test_dll_set_state(test_dll_main(&s_dll), IOLINK_DLL_STATE_OPERATE);
+    test_set_m_seq_type(test_dll_main(&s_dll), IOLINK_M_SEQ_TYPE_0);
+    test_set_od_width(test_dll_main(&s_dll), 1U);
+    test_set_pd_in_len(test_dll_main(&s_dll), 0U);
+    test_set_pd_out_len(test_dll_main(&s_dll), 0U);
     test_pd_set_valid(&s_dll.main, true);
     s_dll.main.enforce_timing = true;
     s_dll.main.min_cycle_time_us = 1000U;
     /* 低 32 位与高 32 位都非零：交接必须经无符号差值还原完整的 64 位时间。 */
     s_now_us = ((uint64_t) 0x1ULL << 32) + 5000000ULL;
-    s_dll.main.shared.b_last_activity_ms = (uint32_t) (s_now_us / 1000U);
+    test_set_last_activity_ms(test_dll_main(&s_dll), (uint32_t) (s_now_us / 1000U));
     iolink_dll_publish_reply_plans(&s_dll.main);
 }
 
@@ -319,7 +319,7 @@ static int run_all(void)
     if (!run_consumed_page_read()) {
         return 1;
     }
-    if (s_dll.main.shared.i_isr_consumed_us != (uint32_t) t0) {
+    if (test_isr_consumed_us(test_dll_main_const(&s_dll)) != (uint32_t) t0) {
         return 2;
     }
     run_main_pass();
@@ -335,7 +335,7 @@ static int run_all(void)
     if (dll_timer_deadline(&s_dll.main, IOLINK_TIMER_T_REN) != (t0 + (uint64_t) IOLINK_T_REN_US)) {
         return 6;
     }
-    if (s_dll.main.isr_consumed_seq_seen != s_dll.main.shared.i_isr_consumed_seq) {
+    if (s_dll.main.isr_consumed_seq_seen != test_isr_consumed_seq(test_dll_main_const(&s_dll))) {
         return 7;
     }
 
@@ -430,15 +430,15 @@ static int run_handoff_order(void)
     s_now_us += 1000U;
     s_clock_obs_n = 0U;
     s_clock_step = 1U;
-    const uint8_t seq_before = s_dll.main.shared.i_isr_consumed_seq;
+    const uint8_t seq_before = test_isr_consumed_seq(test_dll_main_const(&s_dll));
     if (!run_consumed_page_read()) {
         return 1;
     }
     s_clock_step = 0U;
-    if (s_dll.main.shared.i_isr_consumed_seq != (uint8_t) (seq_before + 1U)) {
+    if (test_isr_consumed_seq(test_dll_main_const(&s_dll)) != (uint8_t) (seq_before + 1U)) {
         return 2;
     }
-    const uint32_t stamp = s_dll.main.shared.i_isr_consumed_us;
+    const uint32_t stamp = test_isr_consumed_us(test_dll_main_const(&s_dll));
     const size_t obs = clock_obs_find(stamp);
     if (obs == CLOCK_OBS_MAX) {
         return 3; /* 时间戳必须来自一次时钟读取 */
@@ -469,18 +469,18 @@ static int run_handoff_order(void)
     if (!run_consumed_page_read()) {
         return 8;
     }
-    const uint32_t stamp2 = s_dll.main.shared.i_isr_consumed_us;
+    const uint32_t stamp2 = test_isr_consumed_us(test_dll_main_const(&s_dll));
     s_now_us = (uint64_t) stamp2 + 200U;
     if (!run_consumed_page_read()) {
         return 9;
     }
-    const uint32_t stamp3 = s_dll.main.shared.i_isr_consumed_us;
+    const uint32_t stamp3 = test_isr_consumed_us(test_dll_main_const(&s_dll));
     if (stamp3 == stamp2) {
         return 10;
     }
     s_now_us = (uint64_t) stamp3 + 150U;
     run_main_pass();
-    if (s_dll.main.isr_consumed_seq_seen != s_dll.main.shared.i_isr_consumed_seq) {
+    if (s_dll.main.isr_consumed_seq_seen != test_isr_consumed_seq(test_dll_main_const(&s_dll))) {
         return 11;
     }
     if (s_dll.main.last_response_us != (uint64_t) stamp3) {
@@ -488,13 +488,13 @@ static int run_handoff_order(void)
     }
 
     /* 5. 8 位自由计数回绕：回绕后的序号仍被采纳。 */
-    s_dll.main.shared.i_isr_consumed_seq = 0xFEU;
+    test_set_isr_consumed_seq(test_dll_main(&s_dll), 0xFEU);
     s_dll.main.isr_consumed_seq_seen = 0xFEU;
     s_now_us = (uint64_t) stamp3 + 1000U;
     if (!run_consumed_page_read()) {
         return 13;
     }
-    if (s_dll.main.shared.i_isr_consumed_seq != 0xFFU) {
+    if (test_isr_consumed_seq(test_dll_main_const(&s_dll)) != 0xFFU) {
         return 14;
     }
     s_now_us = (uint64_t) stamp3 + 1150U;
@@ -506,10 +506,10 @@ static int run_handoff_order(void)
     if (!run_consumed_page_read()) {
         return 16;
     }
-    if (s_dll.main.shared.i_isr_consumed_seq != 0x00U) {
+    if (test_isr_consumed_seq(test_dll_main_const(&s_dll)) != 0x00U) {
         return 17;
     }
-    const uint32_t stamp_wrap = s_dll.main.shared.i_isr_consumed_us;
+    const uint32_t stamp_wrap = test_isr_consumed_us(test_dll_main_const(&s_dll));
     s_now_us = (uint64_t) stamp_wrap + 150U;
     run_main_pass();
     if (s_dll.main.isr_consumed_seq_seen != 0x00U) {

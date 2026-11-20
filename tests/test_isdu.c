@@ -127,8 +127,8 @@ static void test_isdu_device_status_without_event_registry(void** state)
 
     /* 绑定了 DLL 但没有事件主机时同样如此：DeviceStatus 只认注册表，
        不会静默回落到 DLL 的共享事件表。 */
-    iolink_events_init(&dll_ctx.shared.b_events);
-    iolink_event_trigger(&dll_ctx.shared.b_events, IOLINK_EVENT_COMM_CRC, IOLINK_EVENT_TYPE_ERROR);
+    iolink_events_init(test_events_ctx(&dll_ctx));
+    iolink_event_trigger(test_events_ctx(&dll_ctx), IOLINK_EVENT_COMM_CRC, IOLINK_EVENT_TYPE_ERROR);
     iolink_isdu_init(&ctx);
     iolink_isdu_bind_workspace(&ctx, &ws);
     ctx.dll_ctx = &dll_ctx;
@@ -209,8 +209,8 @@ static void test_isdu_error_stats_read(void** state)
     iolink_dll_main_t dll_ctx;
     (void) memset(&dll_ctx, 0, sizeof(dll_ctx));
     dll_ctx.crc_errors = 0x11223344U;
-    dll_ctx.shared.b_timeout_errors = 0xAABBCCDDU;
-    dll_ctx.shared.b_framing_errors = 0x01020304U;
+    test_set_timeout_errors(&dll_ctx, 0xAABBCCDDU);
+    test_set_framing_errors(&dll_ctx, 0x01020304U);
     dll_ctx.timing_errors = 0x05060708U;
 
     test_env_init(&g_test_env, NULL);
@@ -539,12 +539,12 @@ static void test_isdu_pdin_descriptor_read(void** state)
 
     /* 连接一个 PD-in 长度为 3 的 DLL 上下文（长度是初始化属性，
      * 0x0028 必须在该长度下提供过程数据）。 */
-    dll.shared.c_pd_in_len = 3U;
-    dll.shared.c_pd_out_len_current = 0U;
+    test_set_pd_in_len(&dll, 3U);
+    test_set_pd_out_len(&dll, 0U);
     test_pd_publish(&dll, 0U, true);
-    dll.shared.m_pd_in[0][dll.shared.c_od_width + 0U] = 0x11U;
-    dll.shared.m_pd_in[0][dll.shared.c_od_width + 1U] = 0x22U;
-    dll.shared.m_pd_in[0][dll.shared.c_od_width + 2U] = 0x33U;
+    test_pd_in_buf(&dll, 0)[test_od_width(&dll) + 0U] = 0x11U;
+    test_pd_in_buf(&dll, 0)[test_od_width(&dll) + 1U] = 0x22U;
+    test_pd_in_buf(&dll, 0)[test_od_width(&dll) + 2U] = 0x33U;
     ctx.dll_ctx = &dll;
 
     /* Table B.8/B.2.23：读操作返回运行时的 PD-in 数据（3 个八位组）。 */
@@ -1047,9 +1047,9 @@ static uint8_t page1_octet3(uint8_t m_seq_type, uint8_t pd_in, uint8_t pd_out)
     iolink_isdu_ctx_t ctx;
     iolink_dll_main_t dll;
     (void) memset(&dll, 0, sizeof(dll));
-    dll.shared.c_m_seq_type = m_seq_type;
-    dll.shared.c_pd_in_len = pd_in;
-    dll.shared.c_pd_out_len_current = pd_out;
+    test_set_m_seq_type(&dll, m_seq_type);
+    test_set_pd_in_len(&dll, pd_in);
+    test_set_pd_out_len(&dll, pd_out);
     iolink_isdu_init(&ctx);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
@@ -1082,13 +1082,13 @@ static void test_isdu_dp_page1_image_octets(void** state)
     uint8_t isdu_page[16];
 
     (void) memset(&dll, 0, sizeof(dll));
-    dll.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_2_1;
-    dll.shared.c_od_width = 1U; /* TYPE_2_1 的 Annex A 固定布局 */
-    dll.shared.m_master_cycle_time = 0x1AU;
+    test_set_m_seq_type(&dll, IOLINK_M_SEQ_TYPE_2_1);
+    test_set_od_width(&dll, 1U); /* TYPE_2_1 的 Annex A 固定布局 */
+    test_set_master_cycle_time(&dll, 0x1AU);
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    dll.shared.c_pd_in_len = 2U;
-    dll.shared.c_pd_out_len_current = 1U;
+    test_set_pd_in_len(&dll, 2U);
+    test_set_pd_out_len(&dll, 1U);
 
     iolink_isdu_init(&ctx);
     test_isdu_bind_params(&ctx, &g_test_env);
@@ -1132,13 +1132,13 @@ static void test_isdu_dp_page1_read_range(void** state)
     uint8_t range[20];
 
     (void) memset(&dll, 0, sizeof(dll));
-    dll.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_2_1;
-    dll.shared.c_od_width = 1U;
-    dll.shared.m_master_cycle_time = 0x1AU;
+    test_set_m_seq_type(&dll, IOLINK_M_SEQ_TYPE_2_1);
+    test_set_od_width(&dll, 1U);
+    test_set_master_cycle_time(&dll, 0x1AU);
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    dll.shared.c_pd_in_len = 2U;
-    dll.shared.c_pd_out_len_current = 1U;
+    test_set_pd_in_len(&dll, 2U);
+    test_set_pd_out_len(&dll, 1U);
     iolink_isdu_init(&ctx);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
@@ -1168,12 +1168,12 @@ static void test_isdu_dp_page1_read_range(void** state)
 
     /* 重建期间：ISR 视角不返回半更新/旧值。 */
     ctx.dp_page1_seq = (uint8_t) (ctx.dp_page1_seq | 1U);
-    dll.shared.i_in_isr = 1U;
+    test_set_isr_in_isr(&dll, 1U);
     (void) memset(range, 0xAA, sizeof(range));
     assert_false(iolink_isdu_dp_page1_read_range(&ctx, 0U, range, 4U));
     assert_int_equal(range[0], 0x00U);
     assert_int_equal(range[3], 0x00U);
-    dll.shared.i_in_isr = 0U;
+    test_set_isr_in_isr(&dll, 0U);
 
     /* 主泵侧读取先重建，恢复稳定的一代。 */
     assert_true(iolink_isdu_dp_page1_read_range(&ctx, 0U, range, 2U));
@@ -1198,7 +1198,7 @@ static void test_isdu_dp_page1_refresh_tracks_inputs(void** state)
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x00U);
 
     /* 主站写入 MasterCycleTime 后，主泵侧读取看到新值。 */
-    dll.shared.m_master_cycle_time = 0x7AU;
+    test_set_master_cycle_time(&dll, 0x7AU);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x7AU);
 
     /* ISDU 子索引读与访问器同源。 */
@@ -1208,14 +1208,14 @@ static void test_isdu_dp_page1_refresh_tracks_inputs(void** state)
     assert_int_equal(value, 0x7AU);
 
     /* M-sequenceCapability 跟随 m_seq_type/od_width（写入点负责失效标记）。 */
-    dll.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_1_V;
-    dll.shared.c_od_width = 8U;
+    test_set_m_seq_type(&dll, IOLINK_M_SEQ_TYPE_1_V);
+    test_set_od_width(&dll, 8U);
     iolink_isdu_dp_page1_invalidate(&ctx);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x03U), 0x0DU);
 
     /* PD 长度来自初始化配置，并出现在 DPP1 0x05/0x06。 */
-    dll.shared.c_pd_in_len = 3U;
-    dll.shared.c_pd_out_len_current = 0U;
+    test_set_pd_in_len(&dll, 3U);
+    test_set_pd_out_len(&dll, 0U);
     iolink_isdu_dp_page1_invalidate(&ctx);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x05U), 0x82U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x06U), 0x00U);
@@ -1235,28 +1235,28 @@ static void test_isdu_dp_page1_invalidate(void** state)
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
 
-    dll.shared.m_master_cycle_time = 0x11U;
+    test_set_master_cycle_time(&dll, 0x11U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x11U);
 
     /* 输入已改变但尚未刷新：失效期间 ISR 既不重建，也不发旧值。 */
-    dll.shared.m_master_cycle_time = 0x33U;
-    dll.shared.i_in_isr = 1U; /* 先进入 ISR 侧：invalidate 只标记失效 */
+    test_set_master_cycle_time(&dll, 0x33U);
+    test_set_isr_in_isr(&dll, 1U); /* 先进入 ISR 侧：invalidate 只标记失效 */
     iolink_isdu_dp_page1_invalidate(&ctx);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x00U);
     assert_int_equal((ctx.dp_page1_seq & 1U), 1U);
 
     /* 主泵侧读取重建并发布。 */
-    dll.shared.i_in_isr = 0U;
+    test_set_isr_in_isr(&dll, 0U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x33U);
     assert_int_equal((ctx.dp_page1_seq & 1U), 0U);
 
     /* 主泵处理轮次重建"ISR 侧失效"的映像（直接置奇数序号模拟，
      * 避免 invalidate 在主泵上下文立即重建而让断言恒真）。 */
-    dll.shared.m_master_cycle_time = 0x44U;
-    dll.shared.i_in_isr = 0U;
+    test_set_master_cycle_time(&dll, 0x44U);
+    test_set_isr_in_isr(&dll, 0U);
     ctx.dp_page1_seq = (uint8_t) (ctx.dp_page1_seq | 1U);
     iolink_isdu_process(&ctx);
-    dll.shared.i_in_isr = 1U;
+    test_set_isr_in_isr(&dll, 1U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x44U);
 }
 
@@ -1268,7 +1268,7 @@ static void test_isdu_dp_page1_seqlock_tearing(void** state)
     iolink_dll_main_t dll;
 
     (void) memset(&dll, 0, sizeof(dll));
-    dll.shared.m_master_cycle_time = 0x5AU;
+    test_set_master_cycle_time(&dll, 0x5AU);
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
     iolink_isdu_init(&ctx);
@@ -1284,14 +1284,14 @@ static void test_isdu_dp_page1_seqlock_tearing(void** state)
 
     /* 模拟主泵正处在序号奇数窗口内。 */
     ctx.dp_page1_seq = 1U;
-    dll.shared.i_in_isr = 1U;
+    test_set_isr_in_isr(&dll, 1U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x00U);
     /* ISR 从不写发布字，也不改编排中的映像。 */
     assert_int_equal(ctx.dp_page1_seq, 1U);
     assert_int_equal(ctx.dp_page1[0x01], 0x5AU);
 
     /* 主泵侧读取重新发布会得到稳定值。 */
-    dll.shared.i_in_isr = 0U;
+    test_set_isr_in_isr(&dll, 0U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x5AU);
     assert_int_equal((ctx.dp_page1_seq & 1U), 0U);
 
@@ -1318,12 +1318,12 @@ static void test_isdu_dp_page1_isr_read_only(void** state)
     const uint8_t stable_seq = ctx.dp_page1_seq;
 
     /* ISR 只读稳定映像：输入变化只有主泵刷新后才可见。 */
-    dll.shared.m_master_cycle_time = 0x66U;
-    dll.shared.i_in_isr = 1U;
+    test_set_master_cycle_time(&dll, 0x66U);
+    test_set_isr_in_isr(&dll, 1U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x00U);
     assert_int_equal(ctx.dp_page1_seq, stable_seq);
 
-    dll.shared.i_in_isr = 0U;
+    test_set_isr_in_isr(&dll, 0U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x66U);
 }
 
