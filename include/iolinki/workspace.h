@@ -31,7 +31,7 @@ IOLINK_ASSUME_NONNULL_BEGIN
  *
  * 工作区内容不跨事务保存，初始化时清零即可；`IOLINK_STATIC_ASSERT` 锁定
  * 每个子缓冲的容量，任何尺寸变化都必须同步 `tests/test_ctx_sizes.c` 与
- * `docs/MEMORY_GUIDE.md`。
+ * `docs/PORTING.md` 的 Memory budget 一节。
  */
 
 /**

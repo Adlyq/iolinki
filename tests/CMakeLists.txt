@@ -214,7 +214,7 @@ iolink_test(NAME test_ring SOURCES test_ring.c
         CMOCKA NO_HELPERS)
 
 # Context size contract: a layout or buffer default change must update the
-# assertions (and docs/MEMORY_GUIDE.md) explicitly. The exact sizes are a BYTE
+# assertions (and the memory budget in docs/PORTING.md) explicitly. The exact sizes are a BYTE
 # transport contract: IOLINK_PD_IN_BUFFERS is 3 on FRAME/FRAME without tx_busy,
 # so the pinned numbers do not describe that layout.
 iolink_test(NAME test_ctx_sizes SOURCES test_ctx_sizes.c

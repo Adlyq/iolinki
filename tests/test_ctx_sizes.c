@@ -11,18 +11,19 @@
  * @brief 上下文尺寸契约：任何布局或缓冲尺寸变化都必须显式更新本文件。
  *
  * 精确数值是 64 位主机、默认缓冲（include/iolinki/config.h 默认值）下的
- * 实测值，由 docs/MEMORY_GUIDE.md 引用为权威数字。断言假定：
+ * 实测值，由 docs/PORTING.md 的 Memory budget 一节引用为权威数字。断言假定：
  *  - 64 位指针（32 位目标跳过精确断言，只校验宽度无关的嵌套关系）；
  *  - 默认 `IOLINK_ATOMIC_UINT_T`（uint32_t）、默认枚举/bool 宽度，
  *    未启用 -fshort-enums 或 #pragma pack。
  *
  * 裁剪构建不编译单元测试（见 tests/CMakeLists.txt），因此这里只覆盖
  * 完整特性配置；`IOLINK_WORKSPACE_EMBEDDED=0` 的裁剪尺寸由
- * docs/MEMORY_GUIDE.md 记录，并由 `-DIOLINK_WORKSPACE_EMBEDDED=0` 的
+ * docs/PORTING.md 的 Memory budget 一节记录，并由 `-DIOLINK_WORKSPACE_EMBEDDED=0` 的
  * 库构建验证可编译。
  *
  * 修改布局或缓冲默认值后，CI 会在这里失败——把新数值改进来，并同步
- * MEMORY_GUIDE.md。这正是本测试存在的目的：尺寸变化必须是有意识的决定。
+ * docs/PORTING.md 的 Memory budget 一节。这正是本测试存在的目的：尺寸变化必须
+ * 是有意识的决定。
  */
 
 #include <stdarg.h>
@@ -48,7 +49,7 @@ IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) >= sizeof(iolink_isdu_ctx_t) +
                      "the DLL context must contain the ISDU, DS and events contexts");
 
 /* 工作区的每个缓冲都是显式契约；任何容量变化必须同步本文件与
- * docs/MEMORY_GUIDE.md。 */
+ * docs/PORTING.md 的 Memory budget 一节。 */
 IOLINK_STATIC_ASSERT(sizeof(((iolink_isdu_scratch_t*) 0)->request) ==
                          2U * (IOLINK_ISDU_BUFFER_SIZE + 6U),
                      "ISDU request scratch changed");
