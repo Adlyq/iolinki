@@ -42,7 +42,7 @@ static void test_silent_period_lease_is_isr_owned(void** state)
     will_return(mock_phy_init, 0);
     assert_int_equal(iolink_test_device_init(&dev, &config, NULL), 0);
     assert_int_equal(IOLINK_PD_IN_BUFFERS, 2U);
-    iolink_dll_shared_t* shared = test_dll_shared(&dev.ctx);
+    iolink_dll_main_t* dll = test_dll(&dev.ctx);
 
     /* 首次发布：存在空闲缓冲区，未跳过。 */
     assert_int_equal(iolink_device_pd_input_update(&dev.ctx, first, sizeof(first), true),
@@ -51,7 +51,7 @@ static void test_silent_period_lease_is_isr_owned(void** state)
 
     /* ISR 捕获活动缓冲区并交给 DMA；主站静默，没有新的数据中断。 */
     const uint8_t captured = test_pd_active(test_dll(&dev.ctx));
-    shared->b_pd_in_captured = captured;
+    test_set_pd_in_captured(dll, captured);
 
     /* 静默期第一次更新：另一个缓冲区仍可填，租约不阻塞它。 */
     assert_int_equal(iolink_device_pd_input_update(&dev.ctx, second, sizeof(second), true),
@@ -64,20 +64,21 @@ static void test_silent_period_lease_is_isr_owned(void** state)
                      IOLINK_DEVICE_PD_ERR_BUSY);
     assert_int_equal(test_dll(&dev.ctx)->pd_in_skips, 1U);
     /* 在途数据保持不变。 */
-    assert_memory_equal(&shared->m_pd_in[captured][shared->c_od_width], first, sizeof(first));
+    assert_memory_equal(test_pd_in_buf_const(dll, captured) + test_od_width(dll), first,
+                        sizeof(first));
 
     /* 主泵周期不再轮询 tx_busy()：线路空闲也不释放租约。 */
     iolink_device_process(&dev.ctx);
-    assert_int_equal(shared->b_pd_in_captured, captured);
+    assert_int_equal(test_pd_in_captured(dll), captured);
 
     /* 下一次 ISR 进入时 tx_busy() == 0：回收租约，更新恢复。 */
     iolink_device_process_isr(&dev.ctx);
-    assert_int_equal(shared->b_pd_in_captured, 0xFFU);
+    assert_int_equal(test_pd_in_captured(dll), 0xFFU);
     assert_int_equal(iolink_device_pd_input_update(&dev.ctx, third, sizeof(third), true),
                      IOLINK_DEVICE_PD_OK);
     assert_int_equal(test_dll(&dev.ctx)->pd_in_skips, 1U);
-    assert_memory_equal(&shared->m_pd_in[test_pd_active(test_dll(&dev.ctx))][shared->c_od_width],
-                        third, sizeof(third));
+    assert_memory_equal(test_pd_in_buf_const(dll, test_pd_active(dll)) + test_od_width(dll), third,
+                        sizeof(third));
 }
 
 int main(void)

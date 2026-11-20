@@ -1781,19 +1781,20 @@ static void test_dll_main_pump_type1_2_reply(void** state)
                         IOLINK_MSEQ_TYPE_2, 0x00U, 0x00U};
     frame[1] = (uint8_t) (IOLINK_MSEQ_TYPE_2 | test_expected_checksum6(frame, sizeof(frame)));
 
-    iolink_dll_shared_t* shared = test_dll_shared(&dev.ctx);
-    shared->c_pd_in_len = 2U;
-    const uint8_t active = test_pd_active(test_dll(&dev.ctx));
-    shared->m_pd_in[active][shared->c_od_width] = 0xAAU;
-    shared->m_pd_in[active][shared->c_od_width + 1U] = 0x55U;
+    iolink_dll_main_t* dll_main = test_dll(&dev.ctx);
+    test_set_pd_in_len(dll_main, 2U);
+    const uint8_t active = test_pd_active(dll_main);
+    const uint8_t od_width = test_od_width(dll_main);
+    test_pd_in_buf(dll_main, active)[od_width] = 0xAAU;
+    test_pd_in_buf(dll_main, active)[od_width + 1U] = 0x55U;
 
     /* 把该请求发布到邮箱环形缓冲区（即数据 ISR 所做的工作）。 */
-    iolink_frame_rec_t* rec = (iolink_frame_rec_t*) iolink_ring_claim(&shared->i_isr_frame_ring);
+    iolink_frame_rec_t* rec = (iolink_frame_rec_t*) iolink_ring_claim(test_in_frame_ring(dll_main));
     assert_non_null(rec);
     rec->len = (uint8_t) sizeof(frame);
     rec->eager = 0U; /* 无 ISR 应答：必须由主循环泵回复 */
     (void) memcpy(rec->data, frame, sizeof(frame));
-    iolink_ring_publish(&shared->i_isr_frame_ring);
+    iolink_ring_publish(test_in_frame_ring(dll_main));
 
     iolink_device_process(&dev.ctx);
     test_pump_tx_idle(&dev.ctx);

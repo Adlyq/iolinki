@@ -9,8 +9,10 @@
 # change to how a device context embeds the DLL touches one file.
 #
 # Tests whose subject is the DLL internals declare `iolink_dll_ctx_t` or
-# `iolink_dll_main_t` themselves and keep using `ctx.main...`; that form is not
-# matched here and stays allowed.
+# `iolink_dll_main_t` themselves; the handle itself is still allowed, but the
+# shared region and its fields are not: naming `shared` in a test file couples
+# it to the layout the same way `ctx->dll` does. Every field reach goes through
+# an accessor in `tests/dll_access.h`.
 #
 # Run `--selftest` to exercise the matchers and the source scanner against
 # known-good and known-bad samples.
@@ -27,6 +29,16 @@ ACCESSOR="tests/dll_access.h"
 # A bare field named `dll` on an unrelated struct would also match; no test
 # does that, and rewording is cheaper than a parser here.
 ACCESS_RE='(\.|->)[[:space:]]*dll([^[:alnum:]_]|$)|offsetof\([^,]*,[[:space:]]*dll[[:space:]]*\)'
+
+# `shared.b_state`, `main->shared` and `&ctx.main.shared` are the second way a
+# test couples to the layout: the accessors in `tests/dll_access.h` exist so a
+# field rename touches one file. `test_dll_shared()` is banned for the same
+# reason - it hands out the writeable region from a device context. Holding the
+# region pointer is still allowed when it comes from `test_dll_main_shared()`,
+# because the ISR entry points take exactly that pointer and a test needs one
+# explicit conversion point. Comments and string literals are stripped before
+# this matches, so prose about `shared.b_isdu` stays legal.
+SHARED_RE='(\.|->)[[:space:]]*shared([^[:alnum:]_]|$)|(^|[^[:alnum:]_])shared[[:space:]]*(->|\.)|test_dll_shared[[:space:]]*\('
 
 # The context-layout headers are the ones a test must not name. The state
 # machine table and the ring are modules with their own unit tests, so those
@@ -126,6 +138,11 @@ matches_access() {
     printf '%s\n' "$text" | grep -qE "$ACCESS_RE"
 }
 
+matches_shared() {
+    local text="$1"
+    printf '%s\n' "$text" | grep -qE "$SHARED_RE"
+}
+
 matches_include() {
     local text="$1"
     printf '%s\n' "$text" | grep -qE "$INCLUDE_RE"
@@ -169,6 +186,26 @@ selftest() {
         'const char* multi = "line one \\
  line two";'
     )
+    local bad_shared=(
+        'ctx.main.shared.b_state = 0;'
+        'main->shared.b_isr_tx_active'
+        'const iolink_dll_shared_t* s = &dev.ctx->dll.main.shared;'
+        'iolink_dll_process_isr(&s_dll.main.shared);'
+        'shared->b_state = 0;'
+        'const iolink_dll_shared_t* s = test_dll_shared(&ctx); (void) s;'
+        'uint8_t w = test_dll_shared(&ctx)->c_od_width;'
+    )
+    local good_shared=(
+        'iolink_dll_main_t* main = test_dll_main(&s_dll);'
+        'test_dll_state(test_dll(&dev.ctx))'
+        '/* shared.b_isdu is reached through test_isdu_ctx() */'
+        'int x = 0; // shared.c_od_width would be direct'
+        'const char* s = "ctx.main.shared.b_state";'
+        'iolink_dll_main_t* const main = test_dll(&dev.ctx);'
+        'uint8_t w = test_od_width(test_dll_main_const(&s_dll));'
+        'iolink_dll_shared_t* s = test_dll_main_shared(test_dll_main(&s_dll));'
+        'iolink_dll_process_isr(test_dll_main_shared(main));'
+    )
     local bad_include=(
         '#include "iolinki/internal/dll_ctx.h"'
         '   #include <iolinki/internal/dll_main.h>'
@@ -197,6 +234,20 @@ selftest() {
         scanned="$(scan_source 0 <<< "$sample")" || { echo "SELFTEST FAIL: scanner error" >&2; return 1; }
         if matches_access "$scanned"; then
             echo "SELFTEST FAIL: access rule false positive: $sample" >&2
+            rc=1
+        fi
+    done
+    for sample in "${bad_shared[@]}"; do
+        scanned="$(scan_source 0 <<< "$sample")" || { echo "SELFTEST FAIL: scanner error" >&2; return 1; }
+        if ! matches_shared "$scanned"; then
+            echo "SELFTEST FAIL: shared rule misses: $sample" >&2
+            rc=1
+        fi
+    done
+    for sample in "${good_shared[@]}"; do
+        scanned="$(scan_source 0 <<< "$sample")" || { echo "SELFTEST FAIL: scanner error" >&2; return 1; }
+        if matches_shared "$scanned"; then
+            echo "SELFTEST FAIL: shared rule false positive: $sample" >&2
             rc=1
         fi
     done
@@ -273,10 +324,28 @@ check_access() {
     return 0
 }
 
+check_shared() {
+    local file scanned line
+    while IFS= read -r file; do
+        [ -z "$file" ] && continue
+        [ "$file" = "$ACCESSOR" ] && continue
+        # shellcheck disable=SC2218  # defined above; shellcheck 0.11 mis-tracks it
+        scanned="$(scan_source 0 < "$file")" ||
+            { echo "FAIL: cannot scan $file" >&2; exit 1; }
+        while IFS=: read -r line _; do
+            [ -z "$line" ] && continue
+            echo "FAIL: $file:$line names the DLL shared region directly; use an accessor from tests/dll_access.h" >&2
+            failed=1
+        done <<< "$(printf '%s\n' "$scanned" | grep -nE "$SHARED_RE" || true)"
+    done <<< "$(grep -rlE "$SHARED_RE" tests/ 2>/dev/null || true)"
+    return 0
+}
+
 check_includes
 check_access
+check_shared
 
 if [ "$failed" -eq 0 ]; then
-    echo "white-box access: OK (DLL layout reached only through tests/dll_access.h)"
+    echo "white-box access: OK (DLL layout and shared fields reached only through tests/dll_access.h)"
 fi
 exit "$failed"

@@ -680,6 +680,22 @@ static inline uint32_t* test_isr_mailbox_drops_slot(iolink_dll_main_t* dll)
 }
 
 /* =====================================================================
+ * 日志汇点（c_log）
+ * ===================================================================== */
+
+/** @brief 内嵌的日志汇点（可写：测试要验证设备层在 init 时的绑定）。 */
+static inline iolink_log_sink_t* test_log_cfg(iolink_dll_main_t* dll)
+{
+    return &dll->shared.c_log;
+}
+
+/** @brief 只读版本的 @ref test_log_cfg。 */
+static inline const iolink_log_sink_t* test_log_cfg_const(const iolink_dll_main_t* dll)
+{
+    return &dll->shared.c_log;
+}
+
+/* =====================================================================
  * 布局容量（sizeof 探针）
  *
  * 这些断言测的是"覆盖值是否真正进入结构体布局"，因此必须对结构体本身取

@@ -369,10 +369,11 @@ static void test_device_pd_input_bounds(void** state)
     const uint8_t pd[2] = {0x11U, 0x22U};
     assert_int_equal(iolink_device_pd_input_update(&dev.ctx, pd, sizeof(pd), true),
                      IOLINK_DEVICE_PD_OK);
-    assert_int_equal(test_dll_shared(&dev.ctx)->c_pd_in_len, 2U);
-    const iolink_dll_shared_t* shared = test_dll_shared(&dev.ctx);
-    assert_memory_equal(&shared->m_pd_in[test_pd_active(test_dll(&dev.ctx))][shared->c_od_width],
-                        pd, sizeof(pd));
+    assert_int_equal(test_pd_in_len(test_dll(&dev.ctx)), 2U);
+    assert_memory_equal(
+        test_pd_in_buf_const(test_dll(&dev.ctx), test_pd_active(test_dll(&dev.ctx))) +
+            test_od_width(test_dll(&dev.ctx)),
+        pd, sizeof(pd));
 }
 
 static void test_device_pd_valid_flag(void** state)
