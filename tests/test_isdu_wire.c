@@ -25,6 +25,7 @@
 #include "iolinki/isdu.h"
 #include "iolinki/device_info.h"
 #include "iolinki/protocol.h"
+#include "isdu_internal.h"
 #include "test_helpers.h"
 
 static iolink_test_env_t g_test_env;
@@ -361,9 +362,9 @@ static void test_isdu_wire_repeated_flowctrl(void** state)
     assert_int_equal(resp[3], 0xF2U);
 }
 
-/* 过早的 FlowCTRL（跳过 COUNT）不再报分段错误，而是被忽略；
- * 请求保持未收齐，主站补齐缺失段后自愈。 */
-static void test_isdu_wire_flowctrl_out_of_order_self_heals(void** state)
+/* FlowCTRL 缺口（跳过 COUNT）即 ISDU 结构违规（7.3.6.2）：设备按
+ * Table 54 的 [ISDUError]/T15 中止整个服务，而不是"ACK 后静默丢弃"。 */
+static void test_isdu_wire_flowctrl_gap_aborts_service(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
@@ -372,25 +373,38 @@ static void test_isdu_wire_flowctrl_out_of_order_self_heals(void** state)
     iolink_isdu_init(&ctx);
     test_isdu_bind_params(&ctx, &g_test_env);
 
-    /* 跳过 COUNT1/2 直接发 COUNT3：被忽略，请求保持未收齐。 */
+    /* 7.3.6.2：FlowCTRL 既不是「+1」也不是「重复」即 ISDU 结构违规；
+     * Table 54 的 [ISDUError]/T15 要求中止整个服务（回 Idle_1）。 */
     iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, (const uint8_t[]){0x93U}, 1U);
-    iolink_isdu_od_write(&ctx, 3U, (const uint8_t[]){0x10U}, 1U);
-    iolink_isdu_process(&ctx);
+    assert_true(isdu_write_in_progress(&ctx));
+    iolink_isdu_od_write(&ctx, 3U, (const uint8_t[]){0x10U}, 1U); /* 缺口：中止 */
+    iolink_isdu_process(&ctx);                                    /* 主泵 ack 撤回的一代 */
+
+    assert_false(isdu_write_in_progress(&ctx));
+    assert_int_equal(ctx.stage_state, IOLINK_ISDU_STAGE_IDLE);
+    assert_int_equal(ctx.req_idx, 0U);
 
     uint8_t resp[4];
     size_t n = wire_read_response(&ctx, resp, sizeof(resp));
     assert_int_equal(n, 1U);
     assert_int_equal(resp[0], 0x00U);
 
-    /* 独立上下文重放自愈场景，避免上一段读路径改写 last_flowctrl。 */
-    iolink_isdu_init(&ctx);
-    test_isdu_bind_params(&ctx, &g_test_env);
-    iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, (const uint8_t[]){0x93U}, 1U);
-    iolink_isdu_od_write(&ctx, 3U, (const uint8_t[]){0x10U}, 1U); /* 过早：忽略 */
+    /* 已作废事务的补发段不得让请求复活：仍停在 Idle、写入口不重新占用。 */
     iolink_isdu_od_write(&ctx, 1U, (const uint8_t[]){0x10U}, 1U);
     iolink_isdu_od_write(&ctx, 2U, (const uint8_t[]){0x83U}, 1U);
     iolink_isdu_process(&ctx);
+    assert_false(isdu_write_in_progress(&ctx));
+    assert_int_equal(ctx.stage_state, IOLINK_ISDU_STAGE_IDLE);
+    assert_int_equal(ctx.req_idx, 0U);
+    n = wire_read_response(&ctx, resp, sizeof(resp));
+    assert_int_equal(n, 1U);
+    assert_int_equal(resp[0], 0x00U);
 
+    /* 新的完整事务照常工作。 */
+    iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, (const uint8_t[]){0x93U}, 1U);
+    iolink_isdu_od_write(&ctx, 1U, (const uint8_t[]){0x10U}, 1U);
+    iolink_isdu_od_write(&ctx, 2U, (const uint8_t[]){0x83U}, 1U);
+    iolink_isdu_process(&ctx);
     n = wire_read_response(&ctx, resp, sizeof(resp));
     assert_int_equal(n, 4U);
     const uint8_t expected[4] = {0xD4U, 0x12U, 0x34U, 0xF2U};
@@ -609,7 +623,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_isdu_wire_16bit_index_read, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_isdu_wire_repeated_flowctrl, test_setup,
                                         test_teardown),
-        cmocka_unit_test_setup_teardown(test_isdu_wire_flowctrl_out_of_order_self_heals, test_setup,
+        cmocka_unit_test_setup_teardown(test_isdu_wire_flowctrl_gap_aborts_service, test_setup,
                                         test_teardown),
         cmocka_unit_test_setup_teardown(test_isdu_wire_chkpdu_corrupt, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_isdu_wire_unsupported_system_command, test_setup,

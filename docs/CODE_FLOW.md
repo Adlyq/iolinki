@@ -324,8 +324,10 @@ FRAME 下再调 `dll_isr_release_pd_lease()` 按 `tx_busy()` 释放上一次应�
   水位、`stage_state`、发布字 `req_pub`）整体归数据 ISR；主泵只读发布字，认领发布字
   指向的槽（`req_busy_sel`）后在**锁外**校验 CHKPDU、解析与执行，完成后写
   `req_ack_gen` 并放开槽。主泵从不改写累计相位，因此接管不需要临界区。
-- **ISDU 写按 FlowCTRL 位置去重**：只有"下一个期望段"推进位置，重发与过早的乱序段
-  照常 ACK 但不修改缓冲。每接受一个 START/ABORT 自增 `i_isr_isdu_write_gen`；在它
+- **ISDU 写按 FlowCTRL 位置推进**：只有"下一个期望段"写入；与上一段相同的重复段
+  照常 ACK 但不修改缓冲；其余取值是 ISDU 结构违规（7.3.6.2），按 Table 54 的
+  `ISDUError`/T15 中止服务（`isdu_write_abort()`），并计入 `isdu_flowctrl_aborts`。
+  每接受一个 START/ABORT 自增 `i_isr_isdu_write_gen`；在它
   与 `m_isdu_write_gen_applied` 不等期间主泵发布 `len=0`、ISR 读路径回 `0x00`，因此
   "写后立刻读"不会读到旧值。
 - **64 位截止时间只由主上下文写**。ISR 只置一次性标志（`i_isr_dsio_clear`、

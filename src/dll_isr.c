@@ -15,6 +15,7 @@
 #include "dll_shared_internal.h"
 #include <string.h>
 #include "dll_isr_internal.h"
+#include "isdu_internal.h"
 
 /**
  * @file dll_isr.c
@@ -231,6 +232,12 @@ static void dll_isr_isdu_od(iolink_dll_shared_t* ctx, uint8_t flowctrl, uint8_t*
         ctx->c_isr->isr_isdu_last_flowctrl = 0xFFU;
         ctx->c_isr->isr_isdu_idx = 0U;
         ctx->c_isr->isr_isdu_seg_idx = 0U;
+        /* Table 52：ABORT 中止整个服务，与方向无关。主站按 Table 53 T11
+         * 发的正是读方向 ABORT；只复位读传输层会让半截写请求一直占着
+         * 写入口（写入口是数据 ISR 独占的字段，因此在这里丢弃）。 */
+        if (flowctrl == IOLINK_FLOWCTRL_ABORT) {
+            isdu_write_abort(&ctx->b_isdu);
+        }
         return;
     }
 

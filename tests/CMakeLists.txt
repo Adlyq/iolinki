@@ -288,7 +288,7 @@ if(IOLINK_PLATFORM STREQUAL "LINUX")
 endif()
 iolink_test(NAME test_dll SOURCES test_dll.c CMOCKA)
 iolink_test(NAME test_isdu SOURCES test_isdu.c CMOCKA)
-iolink_test(NAME test_isdu_wire SOURCES test_isdu_wire.c CMOCKA)
+iolink_test(NAME test_isdu_wire SOURCES test_isdu_wire.c INCLUDES ${CMAKE_SOURCE_DIR}/src CMOCKA)
 # 安全网：表驱动重构前钉死强制索引/Direct Parameter/标签的线上行为。
 iolink_test(NAME test_od_characterization SOURCES test_od_characterization.c CMOCKA)
 # 对象字典：一行表项新增参数 + switching_sensor 迁移 + DS 成员契约。

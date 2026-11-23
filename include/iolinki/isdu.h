@@ -302,10 +302,11 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
  * 收齐后把 `{len, sel, gen}` 发布到 `req_pub`，由主泵在
  * @ref iolink_isdu_process 中锁外完成。
  *
- * 去重是**按位置**的（借鉴 ST ministack）：仅当 FlowCTRL 等于
- * `(last + 1) & 0x0F` 时推进写位置；重复段与过早的乱序段被忽略
- * （载荷丢弃，已累计字节不受影响），因此主站重发风暴不会消耗新缓冲，
- * 也不会破坏已收齐的请求。
+ * 分段按 FlowCTRL 位置推进：仅当 FlowCTRL 等于 `(last + 1) & 0x0F` 时
+ * 接受该段；与上一段相同的重复段只确认、不写载荷（主站重发不会消耗新
+ * 位置）；其余取值是 ISDU 结构违规（7.3.6.2），按 Table 54 的
+ * `ISDUError`/T15 中止整个服务（累计相位清零、未接管的请求撤回），
+ * 绝不"ACK 后静默丢弃"。
  *
  * 选槽规则（ISR 单写）：START 先避开主泵正在解析的槽（`req_busy_sel`）；
  * 另一个槽若持有"已发布未 ack"的请求，则由新请求取代并计数。然后发布

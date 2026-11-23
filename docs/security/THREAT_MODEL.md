@@ -95,9 +95,11 @@ or hostile traffic is *rejected safely* rather than corrupting the device.
     `include/iolinki/workspace.h`); reads are clamped to buffer size
     (`iolink_isdu_od_read()`, `isdu_frame_response()`, `isdu_copy_payload()`);
     segmented write transfers are de-duplicated by FlowCTRL position
-    (`iolink_isdu_od_write()`): duplicate or out-of-order segments are
-    acknowledged but ignored, and a request executes only after CHKPDU
-    validation (`iolink_isdu_process()`). Header/index parsing remains in
+    (`iolink_isdu_od_write()`): a repeated segment is acknowledged without
+    consuming a new position, any other FlowCTRL is an ISDU structure
+    violation (7.3.6.2) that aborts the transfer (Table 54 `ISDUError`), and
+    a request executes only after CHKPDU validation
+    (`iolink_isdu_process()`). Header/index parsing remains in
     `isdu_decode_service()` / `isdu_parse_index()`.
   - Stored parameterization is integrity-checked: the Data Storage image
     carries a Fletcher-32 checksum (`iolink_ds_calc_checksum()`, accumulated

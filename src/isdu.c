@@ -564,6 +564,33 @@ static void isdu_req_publish_withdrawn(iolink_isdu_ctx_t* ctx)
 }
 
 /**
+ * @brief 中止整个 ISDU 服务：撤回未接管的请求并丢弃累计相位。
+ *
+ * 两条路径共用（Table 52 的 ABORT，以及 Table 54 的 `ISDUError`/T15：
+ * "ISDU structure is incorrect or FlowCTRL error detected" → 回 Idle_1 并
+ * `DL_ISDUAbort`）：写入口归本上下文独占，因此主泵从不需要清它。
+ *
+ * 撤回的一代需要主泵 ack 才会让 `isdu_write_in_progress()` 归假；主泵在
+ * 同轮 `iolink_isdu_process()` 里完成这一步，读视图随即恢复为"无服务"。
+ */
+static void isdu_service_abort(iolink_isdu_ctx_t* ctx)
+{
+    isdu_req_publish_withdrawn(ctx);
+    isdu_stage_release(ctx);
+    if (ctx->dll_ctx != NULL) {
+        ctx->dll_ctx->shared.i_isr_isdu_read_reset = 1U;
+    }
+}
+
+void isdu_write_abort(iolink_isdu_ctx_t* ctx)
+{
+    if ((ctx == NULL) || (ctx->buffer == NULL)) {
+        return;
+    }
+    isdu_service_abort(ctx);
+}
+
+/**
  * @brief 为一条新写请求挑选槽，并发布"正在累计"的一代。
  *
  * 槽选择的第一原则是**绝不写主泵正在解析的槽**（`req_busy_sel`），其次才
@@ -608,11 +635,7 @@ void iolink_isdu_od_write(iolink_isdu_ctx_t* ctx, uint8_t flowctrl, const uint8_
        标志交给主泵（与读 IDLE/ABORT 同一条路径），主泵因此仍是读字段的
        唯一写者。IDLE/IDLE2 及保留值 0x13..0x1E 不是写操作，由读路径处理。 */
     if (flowctrl == IOLINK_FLOWCTRL_ABORT) {
-        isdu_req_publish_withdrawn(ctx);
-        isdu_stage_release(ctx);
-        if (ctx->dll_ctx != NULL) {
-            ctx->dll_ctx->shared.i_isr_isdu_read_reset = 1U;
-        }
+        isdu_service_abort(ctx);
         return;
     }
     if (flowctrl >= IOLINK_FLOWCTRL_IDLE) {
@@ -632,15 +655,26 @@ void iolink_isdu_od_write(iolink_isdu_ctx_t* ctx, uint8_t flowctrl, const uint8_
         ctx->last_flowctrl = flowctrl;
     }
     else {
-        /* COUNT（0x00..0x0F）：只在写请求进行中、且是「下一个期望段」时
-           才接受。重复段（重发）与过早的乱序段都照常 ACK，但不修改
-           缓冲——重发不会消耗新位置，乱序也不会破坏已累计的请求；
-           主站补齐缺失段后自然恢复。 */
+        /* COUNT（0x00..0x0F）。7.3.6.2：未受扰动的通信里，接收者期望
+           FlowCTRL + 1；FlowCTRL 不变表示重发上一条；"其他情况即 ISDU
+           结构违规"。因此这里只接受三种输入：
+            - 期望的下一段：写入；
+            - 与上一段相同的重复段：只确认（主站重发），不消耗位置；
+            - 其余（缺口）：按 Table 54 的 `ISDUError`/T15 中止整个服务，
+              绝不"ACK 后静默丢弃"——那会让主站以为段已被接受，
+              本次事务再无恢复可能。 */
         if ((ctx->stage_state != IOLINK_ISDU_STAGE_RECEPTION) || !ctx->flowctrl_seen) {
             return;
         }
+        if (flowctrl == ctx->last_flowctrl) {
+            return; /* 重发的上一段：确认但不写入 */
+        }
         const uint8_t expected = (uint8_t) ((ctx->last_flowctrl + 1U) & IOLINK_FLOWCTRL_COUNT_MASK);
         if (flowctrl != expected) {
+            if (ctx->dll_ctx != NULL) {
+                ctx->dll_ctx->shared.i_isdu_flowctrl_aborts++;
+            }
+            isdu_service_abort(ctx);
             return;
         }
         ctx->last_flowctrl = flowctrl;

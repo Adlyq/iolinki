@@ -292,6 +292,12 @@ void dll_set_state_shared(iolink_dll_shared_t* shared, iolink_dll_state_t new_st
 #endif
         shared->i_startup_notification_pending = 1U;
         shared->i_isdu_restart_pending = 1U;
+        /* 半截写请求随重启作废：否则恢复后的分段继续拿旧的
+         * `last_flowctrl` 比较，会把每一段都判成乱序。已收齐但主泵尚未
+         * 认领的那条不动——它仍由同轮 `iolink_isdu_process()` 执行。 */
+        if (!isdu_request_pending(&shared->b_isdu)) {
+            isdu_write_abort(&shared->b_isdu);
+        }
     }
 }
 

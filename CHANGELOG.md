@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (DLL stats: request-length gate and ISDU aborts)
+- `iolink_dll_stats_t` gains `len_gate_rejects`, `last_rx_len`,
+  `last_rx_expected_len` and `isdu_flowctrl_aborts`, backed by the new
+  `i_isr_len_gate_rejects` / `i_isr_len_gate_last` (packed `{len, expected}`
+  sample, written by the data ISR and read by the main context) and
+  `i_isdu_flowctrl_aborts` fields. The request-length gate drops a whole frame
+  — including its ISDU octet — before staging and used to be observable only
+  as a `framing_errors` total; the sample names the offending length and the
+  count names the gate, so a lost ISDU segment can no longer be attributed to
+  the wrong layer.
+- `docs/PORTING.md` memory budget and `tests/test_ctx_sizes.c` move by 8 bytes
+  in SHARED stats mode and 16 bytes in SPLIT (`iolink_dll_ctx_t` 4936 → 4944 /
+  4944 → 4960, `iolink_device_ctx_t` 5120 → 5128 / 5128 → 5144).
+
+### Fixed (ISDU write: FlowCTRL gap, read ABORT, restart)
+- `iolink_isdu_od_write()` treats a FlowCTRL that is neither the expected next
+  segment nor a repeat of the previous one as an ISDU structure violation
+  (7.3.6.2): the transfer is aborted (Table 54 `ISDUError`/T15) instead of
+  being silently acknowledged and dropped, which previously left the transfer
+  waiting forever for a segment the master never resends. A repeated segment
+  is still acknowledged without consuming a position.
+- A read-direction `ABORT` and a restart to STARTUP now also abort a
+  half-received write request (Table 52 "abort entire service"). The master
+  sends its abort as a read (Table 53 T11), so only the read transport used to
+  be reset while the write entry stayed occupied. A restart keeps a request
+  that was already received completely but not yet claimed by the main pump;
+  an `ABORT` discards it, because it terminates the service itself.
+
 ### Removed
 - The Python virtual master (`tools/virtual_master/`, 38 files) and its
   `tools/fix_imports.py` helper. Its host-side suites drove

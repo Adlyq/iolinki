@@ -54,6 +54,13 @@ bool isdu_request_pending(const iolink_isdu_ctx_t* ctx);
  */
 bool isdu_write_in_progress(const iolink_isdu_ctx_t* ctx);
 void isdu_abandon_write(iolink_isdu_ctx_t* ctx);
+/**
+ * @brief 中止整个 ISDU 服务（Table 52 的 ABORT、Table 54 的 `ISDUError`/T15）。
+ *
+ * 撤回未接管的请求、丢弃累计相位并请求主泵复位读传输层。写入口归数据 ISR
+ * 独占，因此本函数只在该上下文（或单上下文集成里的同一调用栈）中调用。
+ */
+void isdu_write_abort(iolink_isdu_ctx_t* ctx);
 void isdu_factory_reset(iolink_isdu_ctx_t* ctx);
 /** @} */
 
