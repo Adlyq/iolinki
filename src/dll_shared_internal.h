@@ -58,6 +58,17 @@ static inline uint32_t dll_time_ms(const iolink_dll_shared_t* shared)
 }
 /** @} */
 
+/** @name 长度门拒绝样本
+ *  @ref iolink_dll_shared_t::i_isr_len_gate_last 的打包格式：低字节是实际
+ *  长度，次低字节是期望长度。两个值必须同一代读出，因此打包成一个
+ *  自然原子字而不是两个字段。
+ *  @{
+ */
+#define IOLINK_RX_LEN_SAMPLE(len, expected) ((uint32_t) (len) | ((uint32_t) (expected) << 8))
+#define IOLINK_RX_LEN_SAMPLE_LEN(word) ((uint32_t) ((word) & 0xFFU))
+#define IOLINK_RX_LEN_SAMPLE_EXPECTED(word) ((uint32_t) (((word) >> 8) & 0xFFU))
+/** @} */
+
 /**
  * @brief 请求校验和八位组：CKT 的低 6 位（A.1.6）。
  *

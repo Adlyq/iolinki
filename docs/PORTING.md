@@ -485,15 +485,15 @@ together.
 
 | Component | Bytes | Contents |
 | :--- | ---: | :--- |
-| `iolink_device_ctx_t` | 5120 | the object the application allocates (everything below included) |
-| `iolink_dll_ctx_t` | 4936 | DLL state, timers, reply-plan table (48 × 24 B, four state slices), frame mailbox |
+| `iolink_device_ctx_t` | 5128 | the object the application allocates (everything below included) |
+| `iolink_dll_ctx_t` | 4944 | DLL state, timers, reply-plan table (48 × 24 B, four state slices), frame mailbox |
 | `iolink_isdu_ctx_t` | 1616 | transport state, two request-slot publication words, DPP1 image, embedded ISDU scratch (1295 B) |
 | `iolink_events_ctx_t` | 504 | event queue, lifecycle records, double event-memory image, ISR reset handshake |
 | `iolink_ds_ctx_t` | 352 | DS state, buffer pointers, OD set, embedded download stage |
 | `iolink_phy_api_t` | 112 (`.rodata`) | driver vtable; only its pointer in the config costs RAM |
 
-`IOLINK_STATS_MODE=IOLINK_STATS_SPLIT` adds 8 bytes (5128 on the host, 4288 →
-4304 B with arm-none-eabi-gcc on Cortex-M0+). The FRAME/FRAME profile without
+`IOLINK_STATS_MODE=IOLINK_STATS_SPLIT` adds 8 bytes (5136 on the host, 4296 →
+4312 B with arm-none-eabi-gcc on Cortex-M0+). The FRAME/FRAME profile without
 `tx_busy()` uses three PD-in buffers instead of two; its sizes are the ones pinned
 in `tests/test_ctx_sizes.c`. DLL state is owned by two siblings inside
 `iolink_dll_ctx_t` (`iolink_dll_main_t` with the shared region, and

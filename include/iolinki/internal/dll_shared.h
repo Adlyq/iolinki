@@ -242,6 +242,27 @@ struct iolink_dll_shared
 
     uint32_t i_isr_frames_handoff; /**< 成功投递邮箱交给主泵的帧 */
 
+    /**
+     * @brief 长度门整帧丢弃的次数（RX FRAME 的请求长度门 + RX BYTE 的截断帧）。
+     *
+     * 与 @ref i_isr_len_gate_last 一起回答"这一帧是不是因为长度不对被丢"：
+     * `framing_errors` 还会被 CRC/类型错误与启动期拒绝抬高，只有这里能
+     * 区分"整帧长度不合配置"。主上下文只经 `iolink_dll_get_stats()` 读取。
+     */
+    uint32_t i_isr_len_gate_rejects;
+
+    /** @brief 最近一次长度门拒绝的 `{len, expected}` 打包样本（ISR 写、主泵读）。 */
+    uint32_t i_isr_len_gate_last;
+
+    /**
+     * @brief ISDU 写请求因 FlowCTRL 缺口被中止的次数（Table 54 `ISDUError`/T15）。
+     *
+     * 主站跳过了一段（例如主站 DL 停摆后继续发下一段）时加一：本次 ISDU
+     * 事务因此作废，主站读到的（或读不到的）应答不会详细说明原因，本计数
+     * 是唯一能区分"偶发丢段"与"链路/主站问题"的观察点。
+     */
+    uint32_t i_isdu_flowctrl_aborts;
+
 #if IOLINK_STATS_MODE == IOLINK_STATS_SPLIT
     /* SPLIT 专用：ISR 自增、主泵读取/清零，因此按 b_ 归类。 */
     iolink_dll_isr_stats_t b_isr_stat;

@@ -147,6 +147,14 @@ void iolink_dll_get_stats(const iolink_dll_main_t* ctx, iolink_dll_stats_t* out_
     out_stats->t_pd_discards = ctx->t_pd_discards;
     out_stats->reply_plan_overflows = ctx->reply_plan_overflows;
     out_stats->pd_in_skips = ctx->pd_in_skips;
+    /* 样本与计数的读法：先读计数，再读打包样本。计数变化而样本尚未更新时
+     * 读者最多看到上一代样本，绝不会看到半新半旧的两个长度值。 */
+    out_stats->len_gate_rejects = ctx->shared.i_isr_len_gate_rejects;
+    IOLINK_FENCE();
+    const uint32_t len_gate_word = ctx->shared.i_isr_len_gate_last;
+    out_stats->last_rx_len = IOLINK_RX_LEN_SAMPLE_LEN(len_gate_word);
+    out_stats->last_rx_expected_len = IOLINK_RX_LEN_SAMPLE_EXPECTED(len_gate_word);
+    out_stats->isdu_flowctrl_aborts = ctx->shared.i_isdu_flowctrl_aborts;
 }
 
 void iolink_dll_reset_error_counters(iolink_dll_main_t* ctx)

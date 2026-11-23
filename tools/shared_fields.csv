@@ -56,5 +56,8 @@ iolink_dll_shared_t,b_isdu,b_,both,both,ISDU 引擎；ISR 走写入口与读范�
 iolink_dll_shared_t,b_framing_errors,b_,both,main,ISR 经统计宏自增；主泵复位并读取
 iolink_dll_shared_t,b_timeout_errors,b_,both,main,ISR 经统计宏自增；主泵复位并读取
 iolink_dll_shared_t,c_log,c_,init,both,日志汇点；init 绑定后两个上下文只读
+iolink_dll_shared_t,i_isr_len_gate_rejects,i_,isr,main,因请求长度与当前配置不符被整帧丢弃的次数（RX FRAME 长度门 / RX BYTE 截断帧）
+iolink_dll_shared_t,i_isr_len_gate_last,i_,isr,main,最近一次长度门拒绝的 {len/expected} 打包样本
+iolink_dll_shared_t,i_isdu_flowctrl_aborts,i_,isr,main,ISDU 写因 FlowCTRL 缺口被中止的次数（Table 54 ISDUError）
 iolink_dll_isr_t,stack_tick_pending,i_,isr,main,Timer B 授权标志；ISR 置位，主上下文在服务窗口消费并清除
 iolink_dll_isr_t,isr_isdu_last_flowctrl,i_,isr,isr,ISR 单写单读的 FlowCTRL 记忆；dll_isr_reset() 复位为 0xFF

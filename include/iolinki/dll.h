@@ -292,6 +292,13 @@ typedef struct
     uint32_t reply_plan_overflows; /**< 当前计划表中因槽位耗尽而未发布的条目数 */
     uint32_t pd_in_skips;          /**< 全部 PD-in 缓冲区都被数据 ISR 租用时跳过的发布
                                         次数（回调与轮询路径共用该计数，下一周期重试） */
+    uint32_t len_gate_rejects;     /**< 因请求长度与当前配置不符被整帧丢弃的次数
+                                        （RX FRAME 的请求长度门与 RX BYTE 的截断帧）。
+                                        整帧丢弃发生在 ISDU 暂存之前，见下面两个样本字段 */
+    uint32_t last_rx_len;          /**< 最近一次被长度门拒绝的帧长度；没有拒绝时为 0 */
+    uint32_t last_rx_expected_len; /**< 该帧按当前配置推导的期望长度 */
+    uint32_t isdu_flowctrl_aborts; /**< ISDU 写因 FlowCTRL 缺口被中止的次数
+                                        （Table 54 `ISDUError`/T15） */
 } iolink_dll_stats_t;
 
 /**

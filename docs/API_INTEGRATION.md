@@ -432,6 +432,10 @@ COM 切换，因此不接收上下文参数。
 | `t_pd_discards` | `uint32_t` | 在 t_PD 保护窗口内丢弃的邮箱帧 |
 | `reply_plan_overflows` | `uint32_t` | 当前计划表中因槽位耗尽而未发布的条目数 |
 | `pd_in_skips` | `uint32_t` | 全部 PD-in 缓冲区都被数据 ISR 租用时跳过的发布次数（回调与轮询路径共用该计数，下一周期重试） |
+| `len_gate_rejects` | `uint32_t` | 因请求长度与当前配置不符被整帧丢弃的次数（RX FRAME 的请求长度门与 RX BYTE 的截断帧）。整帧丢弃发生在 ISDU 暂存之前，见下面两个样本字段 |
+| `last_rx_len` | `uint32_t` | 最近一次被长度门拒绝的帧长度；没有拒绝时为 0 |
+| `last_rx_expected_len` | `uint32_t` | 该帧按当前配置推导的期望长度 |
+| `isdu_flowctrl_aborts` | `uint32_t` | ISDU 写因 FlowCTRL 缺口被中止的次数（Table 54 `ISDUError`/T15） |
 <!-- END GENERATED -->
 
 `invalid_frames` 不是重传计数：CRC 校验失败时它与 `crc_errors` 同步自增

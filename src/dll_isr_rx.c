@@ -28,6 +28,18 @@ static bool dll_isr_type_ok(const iolink_dll_shared_t* ctx, const uint8_t* frame
     return dll_type_allowed(ctx, frame);
 }
 
+/**
+ * @brief 记录一次"整帧长度不合配置"的丢弃（ISR 安全：只写共享区字段）。
+ *
+ * @p len 是实际长度，@p expected 是按当前配置推导的期望长度（无法推导时
+ * 传 0）。两者打成一个字写入，主泵经 `iolink_dll_get_stats()` 读出同一代样本。
+ */
+static inline void dll_isr_note_len_reject(iolink_dll_shared_t* ctx, uint8_t len, uint8_t expected)
+{
+    ctx->i_isr_len_gate_rejects++;
+    ctx->i_isr_len_gate_last = IOLINK_RX_LEN_SAMPLE(len, expected);
+}
+
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
 /* 通过重新扫描帧来校验请求校验和（用于 FRAME 路径，
  * 该路径下 PHY 交出整个缓冲区）。 */
@@ -205,6 +217,7 @@ static bool dll_isr_frame_len_ok(iolink_dll_shared_t* ctx, const uint8_t* frame,
 {
     if ((len < 2U) || (len > IOLINK_M_SEQ_MAX_LEN)) {
         IOLINK_STAT_ISR(ctx, b_framing_errors, framing_errors)++;
+        dll_isr_note_len_reject(ctx, len, 0U);
         DLL_DIAG_PULSE_ISR(&ctx->b_events, IOLINK_DIAG_SRC_COMM_FRAMING);
         return false;
     }
@@ -216,6 +229,7 @@ static bool dll_isr_frame_len_ok(iolink_dll_shared_t* ctx, const uint8_t* frame,
         IOLINK_LOG_ISR_DEBUG(&ctx->c_log, "frame length reject: len=%u expected=%u", (unsigned) len,
                              (unsigned) expected_len);
         IOLINK_STAT_ISR(ctx, b_framing_errors, framing_errors)++;
+        dll_isr_note_len_reject(ctx, len, expected_len);
         DLL_DIAG_PULSE_ISR(&ctx->b_events, IOLINK_DIAG_SRC_COMM_FRAMING);
         return false;
     }
@@ -283,6 +297,8 @@ static void dll_isr_rx_byte_gap(iolink_dll_shared_t* ctx)
                              (unsigned) ctx->c_isr->isr_rx_cnt,
                              (unsigned) ctx->c_isr->isr_rx_expect);
         IOLINK_STAT_ISR(ctx, b_framing_errors, framing_errors)++;
+        dll_isr_note_len_reject(ctx, (uint8_t) ctx->c_isr->isr_rx_cnt,
+                                (uint8_t) ctx->c_isr->isr_rx_expect);
         DLL_DIAG_PULSE_ISR(&ctx->b_events, IOLINK_DIAG_SRC_COMM_FRAMING);
     }
     dll_isr_rx_byte_reset(ctx);
