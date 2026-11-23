@@ -1506,6 +1506,287 @@ IOLINK_TEST_RC(test_page_read_without_identity_is_dropped)
 IOLINK_TEST_RC(test_operate_page_read_uses_identity)
 IOLINK_TEST_RC(test_plan_hit_without_tx_is_deferred)
 
+/* 7.3.6.2 / Table 54 [ISDUError]/T15：FlowCTRL 缺口即 ISDU 结构违规，
+ * 服务被中止；该 M-sequence 本身仍要确认，计数在公共统计里可查。 */
+static int test_isdu_flowctrl_gap_aborts_and_counts(void)
+{
+    init_operate();
+    static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
+    uint8_t wr[3];
+
+    make_isdu_write_segment(wr, (uint8_t) IOLINK_FLOWCTRL_START, octets[0]);
+    tx_reset();
+    feed(wr, sizeof(wr), 0U);
+    test_isr_pump(s_main());
+    drain_tx();
+    if (tx_observed_len() != 2U) {
+        return 1;
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_RECEPTION) {
+        return 2;
+    }
+
+    /* 跳过 COUNT1 直发 COUNT2：帧仍被确认，但服务作废、累计相位清零。 */
+    make_isdu_write_segment(wr, 2U, octets[2]);
+    tx_reset();
+    feed(wr, sizeof(wr), 0U);
+    test_isr_pump(s_main());
+    drain_tx();
+    if (tx_observed_len() != 2U) {
+        return 3;
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_IDLE) {
+        return 4;
+    }
+    if (test_isdu_ctx_const(s_main())->req_idx != 0U) {
+        return 5;
+    }
+
+    iolink_dll_stats_t stats = {0};
+    iolink_dll_get_stats(&s_dll.main, &stats);
+    if (stats.isdu_flowctrl_aborts != 1U) {
+        return 6;
+    }
+    return 0;
+}
+IOLINK_TEST_RC(test_isdu_flowctrl_gap_aborts_and_counts)
+
+/* Table 52：ABORT 中止整个服务，与方向无关。主站按 Table 53 T11 发的是
+ * 读方向 ABORT，它必须一并丢弃半截写请求。 */
+static int test_read_abort_clears_write_entry(void)
+{
+    init_operate();
+    static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
+    uint8_t wr[3];
+
+    make_isdu_write_segment(wr, (uint8_t) IOLINK_FLOWCTRL_START, octets[0]);
+    tx_reset();
+    feed(wr, sizeof(wr), 0U);
+    test_isr_pump(s_main());
+    drain_tx();
+    if (tx_observed_len() != 2U) {
+        return 1;
+    }
+
+    uint8_t rd[2];
+    make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_ABORT),
+               IOLINK_MSEQ_TYPE_2, rd, sizeof(rd));
+    tx_reset();
+    feed(rd, sizeof(rd), 0U);
+    test_isr_pump(s_main());
+    drain_tx();
+    if ((tx_observed_len() != 3U) || (s_tx_q[0] != 0x00U)) {
+        return 2;
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_IDLE) {
+        return 3;
+    }
+    if (test_isdu_ctx_const(s_main())->req_idx != 0U) {
+        return 4;
+    }
+
+    /* 主泵 ack 撤回的那一代之后，读视图回到"无服务"。 */
+    iolink_dll_process(&s_dll.main);
+    drain_tx();
+    if (IOLINK_ISDU_PUB_LEN(test_isdu_published(s_main_const())) != 0U) {
+        return 5;
+    }
+
+    /* 新的完整写请求照常工作。 */
+    for (uint8_t i = 0U; i < 4U; i++) {
+        make_isdu_write_segment(wr, (i == 0U) ? (uint8_t) IOLINK_FLOWCTRL_START : i, octets[i]);
+        tx_reset();
+        feed(wr, sizeof(wr), 0U);
+        test_isr_pump(s_main());
+        drain_tx();
+        if (tx_observed_len() != 2U) {
+            return 6;
+        }
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_COMPLETE) {
+        return 7;
+    }
+    return 0;
+}
+IOLINK_TEST_RC(test_read_abort_clears_write_entry)
+
+/* 长度门整帧丢弃：帧长与当前配置不符时整帧（含 ISDU 字节）被丢在暂存
+ * 之前，只有计数与 {len, expected} 样本可查。FRAME 传输下 2 字节就是整个
+ * 交付帧；BYTE 传输下由 `chk` 结束这个不完整的 M-sequence。 */
+static int test_len_gate_reports_dropped_frame(void)
+{
+    init_operate(); /* pd_out 0、od 1 ⇒ 写帧期望 3 */
+    const uint8_t wr[2] = {(uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_START), 0x10U};
+
+    tx_reset();
+    feed(wr, sizeof(wr), 1U); /* 比期望少一个八位组 */
+    test_isr_pump(s_main());
+    drain_tx();
+    if (tx_observed_len() != 0U) {
+        return 1; /* 被拒帧不应答 */
+    }
+    if (test_isdu_ctx_const(s_main())->req_idx != 0U) {
+        return 2; /* 承载 ISDU 字节的帧整体丢弃 */
+    }
+
+    iolink_dll_stats_t stats = {0};
+    iolink_dll_get_stats(&s_dll.main, &stats);
+    if (stats.len_gate_rejects != 1U) {
+        return 3;
+    }
+    if (stats.last_rx_len != 2U) {
+        return 4;
+    }
+    if (stats.last_rx_expected_len != 3U) {
+        return 5;
+    }
+    return 0;
+}
+IOLINK_TEST_RC(test_len_gate_reports_dropped_frame)
+
+/* 复位请求（OPERATE 的 Type-0 页读，未启用兼容模式）按规范不应答，只回
+ * STARTUP；它必须同时作废半截写请求，否则恢复后的分段会继续拿旧的
+ * `last_flowctrl` 比较、全部被判乱序。 */
+static int test_restart_clears_half_written_request(void)
+{
+    init_operate();
+    static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
+    uint8_t wr[3];
+
+    make_isdu_write_segment(wr, (uint8_t) IOLINK_FLOWCTRL_START, octets[0]);
+    tx_reset();
+    feed(wr, sizeof(wr), 0U);
+    test_isr_pump(s_main());
+    drain_tx();
+    if (tx_observed_len() != 2U) {
+        return 1;
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_RECEPTION) {
+        return 2;
+    }
+
+    uint8_t rd[2];
+    make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_PAGE), IOLINK_MSEQ_TYPE_0, rd,
+               sizeof(rd));
+    tx_reset();
+    feed(rd, sizeof(rd), 0U);
+    test_isr_pump(s_main());
+    drain_tx();
+    if (tx_observed_len() != 0U) {
+        return 3; /* 复位请求按规范不应答 */
+    }
+    if (test_dll_state(s_main()) != IOLINK_DLL_STATE_STARTUP) {
+        return 4;
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_IDLE) {
+        return 5;
+    }
+    if (test_isdu_ctx_const(s_main())->req_idx != 0U) {
+        return 6;
+    }
+    return 0;
+}
+IOLINK_TEST_RC(test_restart_clears_half_written_request)
+
+/* 同一处守卫的另一半：已收齐、主泵尚未认领的写请求必须跨重启保留，
+ * 否则主站逐段 ACK 过的请求会被静默吃掉（Table 54 下它是已确认的请求）。 */
+static int test_restart_keeps_completed_request(void)
+{
+    init_operate();
+    static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
+    uint8_t wr[3];
+
+    for (uint8_t i = 0U; i < 4U; i++) {
+        make_isdu_write_segment(wr, (i == 0U) ? (uint8_t) IOLINK_FLOWCTRL_START : i, octets[i]);
+        tx_reset();
+        feed(wr, sizeof(wr), 0U);
+        test_isr_pump(s_main());
+        drain_tx();
+        if (tx_observed_len() != 2U) {
+            return 1;
+        }
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_COMPLETE) {
+        return 2;
+    }
+
+    uint8_t rd[2];
+    make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_PAGE), IOLINK_MSEQ_TYPE_0, rd,
+               sizeof(rd));
+    tx_reset();
+    feed(rd, sizeof(rd), 0U);
+    test_isr_pump(s_main());
+    drain_tx();
+    if (tx_observed_len() != 0U) {
+        return 3;
+    }
+    if (test_dll_state(s_main()) != IOLINK_DLL_STATE_STARTUP) {
+        return 4;
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_COMPLETE) {
+        return 5; /* 已收齐的请求不得被重启清掉 */
+    }
+
+    /* 主泵随后执行它：应答必须被发布。 */
+    iolink_dll_process(&s_dll.main);
+    drain_tx();
+    if (IOLINK_ISDU_PUB_LEN(test_isdu_published(s_main_const())) == 0U) {
+        return 6;
+    }
+    return 0;
+}
+IOLINK_TEST_RC(test_restart_keeps_completed_request)
+
+/* 与重启守卫的不对称是有意的：Table 52 的 ABORT 是"中止整个服务"，
+ * 因此即使请求已收齐、主泵尚未认领，也要连同它一起作废（重启是链路事件，
+ * 已收齐的请求仍要执行）。 */
+static int test_read_abort_discards_completed_request(void)
+{
+    init_operate();
+    static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
+    uint8_t wr[3];
+
+    for (uint8_t i = 0U; i < 4U; i++) {
+        make_isdu_write_segment(wr, (i == 0U) ? (uint8_t) IOLINK_FLOWCTRL_START : i, octets[i]);
+        tx_reset();
+        feed(wr, sizeof(wr), 0U);
+        test_isr_pump(s_main());
+        drain_tx();
+        if (tx_observed_len() != 2U) {
+            return 1;
+        }
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_COMPLETE) {
+        return 2;
+    }
+
+    uint8_t rd[2];
+    make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_ABORT),
+               IOLINK_MSEQ_TYPE_2, rd, sizeof(rd));
+    tx_reset();
+    feed(rd, sizeof(rd), 0U);
+    test_isr_pump(s_main());
+    drain_tx();
+    if ((tx_observed_len() != 3U) || (s_tx_q[0] != 0x00U)) {
+        return 3;
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_IDLE) {
+        return 4;
+    }
+    if (test_isdu_ctx_const(s_main())->req_idx != 0U) {
+        return 5;
+    }
+
+    /* 被中止的请求不得被执行：读视图停在"无服务"。 */
+    iolink_dll_process(&s_dll.main);
+    drain_tx();
+    if (IOLINK_ISDU_PUB_LEN(test_isdu_published(s_main_const())) != 0U) {
+        return 6;
+    }
+    return 0;
+}
+IOLINK_TEST_RC(test_read_abort_discards_completed_request)
+
 static int group_teardown(void** state)
 {
     (void) state;
@@ -1548,6 +1829,12 @@ int main(void)
         cmocka_unit_test(iolink_case_test_page_read_without_identity_is_dropped),
         cmocka_unit_test(iolink_case_test_operate_page_read_uses_identity),
         cmocka_unit_test(iolink_case_test_plan_hit_without_tx_is_deferred),
+        cmocka_unit_test(iolink_case_test_isdu_flowctrl_gap_aborts_and_counts),
+        cmocka_unit_test(iolink_case_test_read_abort_clears_write_entry),
+        cmocka_unit_test(iolink_case_test_len_gate_reports_dropped_frame),
+        cmocka_unit_test(iolink_case_test_restart_clears_half_written_request),
+        cmocka_unit_test(iolink_case_test_restart_keeps_completed_request),
+        cmocka_unit_test(iolink_case_test_read_abort_discards_completed_request),
     };
     return cmocka_run_group_tests(tests, NULL, group_teardown);
 }
