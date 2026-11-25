@@ -687,11 +687,80 @@ static void test_application_reset_restores_delivery_lock_and_holds_event(void**
 }
 
 /* Table 101：0x82/0x83 在复位前丢弃活动块上传，不残留 UPLOAD_REQ/UPLOADING；
- * 同时清除 DS 标志/事件并把 Access locks 恢复为交付值，后续参数写恢复。 */
+ * 同时清除 DS 标志/已排队事件并把 Access locks 恢复为交付值，后续参数写恢复。 */
 static void test_factory_reset_discards_active_upload(void** state)
 {
     (void) state;
     const uint8_t commands[] = {IOLINK_CMD_RESTORE_FACTORY_SETTINGS, IOLINK_CMD_BACK_TO_BOX};
+    static const uint8_t lock_value[2] = {0x00U, (uint8_t) (IOLINK_LOCK_DS | IOLINK_LOCK_PARAM)};
+    uint8_t resp[2] = {0U};
+
+    setup_mock_phy();
+    for (size_t i = 0U; i < sizeof(commands); i++) {
+        iolink_test_device_t dev;
+        will_return(mock_phy_init, 0);
+        assert_int_equal(iolink_test_device_init(&dev, NULL, NULL), 0);
+
+        iolink_isdu_ctx_t* isdu = test_dll_isdu(&dev.ctx);
+        iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+        iolink_events_ctx_t* events = iolink_device_get_events_ctx(&dev.ctx);
+        assert_non_null(ds);
+        assert_non_null(events);
+
+        /* 活动上传：休眠在 UPLOAD_REQ。 */
+        assert_int_equal(send_system_command(isdu, IOLINK_CMD_PARAM_UPLOAD_START), 1);
+        iolink_isdu_process(isdu);
+        assert_int_equal(isdu_collect_response(isdu, resp, sizeof(resp)), 0);
+        assert_int_equal(ds->state, IOLINK_DS_STATE_UPLOAD_REQ);
+
+        /* 解锁态先制造真实 DS_UPLOAD_FLAG 与待发布事件。 */
+        iolink_ds_request_upload(ds);
+        assert_true(ds->ds_upload_flag);
+        assert_true(ds->upload_event_pending);
+
+        /* 上传期间加锁：待发布事件必须转回 upload_held。 */
+        assert_int_equal(isdu_send_write_request(isdu, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U,
+                                                 lock_value, sizeof(lock_value)),
+                         1);
+        iolink_isdu_process(isdu);
+        assert_int_equal(isdu_collect_response(isdu, resp, sizeof(resp)), 0);
+        iolink_isdu_od_read(isdu, IOLINK_FLOWCTRL_IDLE, NULL, 0U);
+        assert_false(ds->upload_event_pending);
+        assert_true(ds->upload_held);
+        assert_int_equal(iolink_ds_state_property(ds), 0x86U);
+
+        assert_int_equal(send_system_command(isdu, commands[i]), 1);
+        iolink_isdu_process(isdu);
+        assert_int_equal(isdu_collect_response(isdu, resp, sizeof(resp)), 0);
+        iolink_isdu_od_read(isdu, IOLINK_FLOWCTRL_IDLE, NULL, 0U);
+
+        assert_int_equal(ds->state, IOLINK_DS_STATE_IDLE);
+        assert_int_equal(iolink_ds_state_property(ds), 0x00U);
+        assert_false(ds->ds_upload_flag);
+        assert_false(ds->upload_held);
+        assert_false(ds->upload_event_pending);
+        assert_int_equal(iolink_device_info_ctx_get_access_locks(&dev.ctx.device_info), 0U);
+
+        /* 复位后设备泵不得再补发被丢弃的 DS_UPLOAD_REQ。 */
+        iolink_device_process(&dev.ctx);
+        assert_false(iolink_events_pending(events));
+
+        /* 锁已回到交付值：普通参数写不再被 0x8023 拒绝。 */
+        assert_int_equal(isdu_send_write_request(isdu, IOLINK_IDX_APPLICATION_TAG, 0U,
+                                                 (const uint8_t*) "OK", 2U),
+                         1);
+        iolink_isdu_process(isdu);
+        assert_int_equal(isdu_collect_response(isdu, resp, sizeof(resp)), 0);
+    }
+}
+
+/* Table 101：0x82/0x83 也丢弃活动下载：DOWNLOAD_REQ 与带暂存的
+ * DOWNLOADING 都回到 IDLE，暂存长度被丢弃。 */
+static void test_factory_reset_discards_active_download(void** state)
+{
+    (void) state;
+    const uint8_t commands[] = {IOLINK_CMD_RESTORE_FACTORY_SETTINGS, IOLINK_CMD_BACK_TO_BOX};
+    static const uint8_t staged[] = {'X'};
     uint8_t resp[2] = {0U};
 
     for (size_t i = 0U; i < sizeof(commands); i++) {
@@ -699,25 +768,13 @@ static void test_factory_reset_discards_active_upload(void** state)
         iolink_ds_ctx_t ds;
         iolink_events_ctx_t events;
 
+        /* DOWNLOAD_REQ：主站校验和不匹配触发。 */
         iolink_ds_init(&ds);
         iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
         iolink_events_init(&events);
-        iolink_isdu_init(&ctx);
-        test_isdu_bind_params(&ctx, &g_test_env);
-        ctx.ds_ctx = &ds;
-        ctx.event_ctx = &events;
-
-        /* 活动上传：休眠在 UPLOAD_REQ。 */
-        assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_START), 1);
-        iolink_isdu_process(&ctx);
-        assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
-        assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOAD_REQ);
-
-        /* 上传期间加锁，确认复位还负责恢复 Access locks。 */
-        iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env),
-                                                IOLINK_LOCK_DS | IOLINK_LOCK_PARAM);
-        iolink_ds_apply_access_locks(&ds, IOLINK_LOCK_DS | IOLINK_LOCK_PARAM);
-        assert_int_equal(iolink_ds_state_property(&ds), 0x06U);
+        iolink_ds_refresh(&ds);
+        iolink_ds_check(&ds, ds.current_checksum ^ 0xFFFFFFFFU);
+        assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOAD_REQ);
 
         iolink_isdu_init(&ctx);
         test_isdu_bind_params(&ctx, &g_test_env);
@@ -726,25 +783,31 @@ static void test_factory_reset_discards_active_upload(void** state)
         assert_int_equal(send_system_command(&ctx, commands[i]), 1);
         iolink_isdu_process(&ctx);
         assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
-
         assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
-        assert_int_equal(iolink_ds_state_property(&ds), 0x00U);
-        assert_false(ds.ds_upload_flag);
-        assert_false(ds.upload_held);
-        assert_false(ds.upload_event_pending);
-        assert_false(iolink_events_pending(&events));
-        assert_int_equal(iolink_device_info_ctx_get_access_locks(test_env_info(&g_test_env)), 0U);
 
-        /* 锁已回到交付值：普通参数写不再被 0x8023 拒绝。 */
+        /* DOWNLOADING + 暂存记录。 */
+        iolink_ds_init(&ds);
+        iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+        assert_int_equal(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0U),
+                         0);
+        assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
+        assert_int_equal(
+            iolink_ds_stage_param(&ds, IOLINK_IDX_APPLICATION_TAG, 0U, staged, sizeof(staged)).code,
+            0);
+        assert_true(ds.image_len > 0U);
+
         iolink_isdu_init(&ctx);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         ctx.event_ctx = &events;
-        assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U,
-                                                 (const uint8_t*) "OK", 2U),
-                         1);
+        assert_int_equal(send_system_command(&ctx, commands[i]), 1);
         iolink_isdu_process(&ctx);
         assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
+        assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+        assert_int_equal(ds.image_len, 0U);
+        assert_false(ds.ds_upload_flag);
+        assert_false(ds.upload_event_pending);
+        assert_false(iolink_events_pending(&events));
     }
 }
 
@@ -1856,6 +1919,8 @@ int main(void)
             test_application_reset_restores_delivery_lock_and_holds_event, test_setup,
             test_teardown),
         cmocka_unit_test_setup_teardown(test_factory_reset_discards_active_upload, test_setup,
+                                        test_teardown),
+        cmocka_unit_test_setup_teardown(test_factory_reset_discards_active_download, test_setup,
                                         test_teardown),
         cmocka_unit_test_setup_teardown(
             test_restore_factory_settings_failure_returns_temp_unavailable, test_setup,

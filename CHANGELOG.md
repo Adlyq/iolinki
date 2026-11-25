@@ -53,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DS_Command` (0x01-0x06, Break included) answers `0x8023`
   (`WRITE_PROTECTED`), and `DS_UPLOAD_REQ` is withheld while
   `DS_UPLOAD_FLAG` still sets; the held event fires when the lock clears.
+  The legacy subindex-00 image write (`IOLINK_CAP_DS_LEGACY_SUB0`) answers
+  `0x8023` too, and a `DS_UPLOAD_REQ` already queued when the lock is applied
+  is moved back to `upload_held`.
 - SystemCommand 0x80-0x83 discard an active block transfer before the response
   (Table 101).
 - `iolink_ds_factory_reset()` restores only `IOLINK_OD_BACKEND_STORAGE`

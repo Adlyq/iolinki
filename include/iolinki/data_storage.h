@@ -111,10 +111,11 @@ typedef struct iolink_ds_ctx
  * - 解除锁定时，被扣住的事件在本次调用中转为待发布（`upload_event_pending`），
  *   由设备泵在 ISDU 空闲后发布。
  *
- * @param ctx DS 上下文（非 NULL）
+ * @param ctx DS 上下文；为 NULL 时本函数无操作
  * @param access_locks 当前 DeviceAccessLocks 值
  */
-static inline void iolink_ds_apply_access_locks(iolink_ds_ctx_t* ctx, uint16_t access_locks)
+static inline void iolink_ds_apply_access_locks(iolink_ds_ctx_t* IOLINK_NULLABLE ctx,
+                                                uint16_t access_locks)
 {
     if (ctx == NULL) {
         return;

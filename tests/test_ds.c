@@ -199,6 +199,9 @@ static void test_ds_lock_holds_pending_upload_event(void** state)
     assert_non_null(ds);
     assert_non_null(events);
 
+    /* NULL 上下文是文档化的无操作。 */
+    iolink_ds_apply_access_locks(NULL, IOLINK_LOCK_DS);
+
     iolink_ds_request_upload(ds);
     assert_true(ds->upload_event_pending);
     assert_false(ds->upload_held);
@@ -1061,13 +1064,24 @@ static void test_ds_legacy_sub0_is_runtime_compat(void** state)
                                                      (uint8_t) f.ds.image_len, ack, sizeof(ack)),
                      0);
 
-    /* Table 100：DS 锁同样拒绝旧式整镜像恢复。 */
+    /* Table 100：DS 锁同样拒绝旧式整镜像恢复，且不会部分覆盖参数。 */
+    uint8_t tampered[256];
+    assert_true(f.ds.image_len <= sizeof(tampered));
+    (void) memcpy(tampered, f.ds.image, f.ds.image_len);
+    const uint8_t* tag_rec = NULL;
+    size_t tag_rec_len = 0U;
+    assert_true(ds_image_find(tampered, f.ds.image_len, IOLINK_IDX_APPLICATION_TAG, 0U, &tag_rec,
+                              &tag_rec_len));
+    assert_true(tag_rec_len > 0U);
+    ((uint8_t*) tag_rec)[0] = 'Z';
+
     iolink_device_info_ctx_set_access_locks(&f.info, IOLINK_LOCK_DS);
     const int locked_len = ds_fixture_write_sub0_with_caps(
-        &f, &legacy, f.ds.image, (uint8_t) f.ds.image_len, ack, sizeof(ack));
+        &f, &legacy, tampered, (uint8_t) f.ds.image_len, ack, sizeof(ack));
     assert_int_equal(locked_len, 2);
     assert_int_equal(ack[0], 0x80U);
     assert_int_equal(ack[1], IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+    ds_fixture_assert_tag(&f, IOLINK_IDX_APPLICATION_TAG, "APP1");
 }
 
 /* 0077：通过 Data Storage Index（Index_List）完成完整上传，校验

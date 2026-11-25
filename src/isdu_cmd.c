@@ -344,8 +344,9 @@ static bool isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
                并重新下载，因此此处不请求上传。Table 101 的
                "Clear"：ErrorCount 被复位，且每个活动的 Error/Warning
                都以 "event disappears" 撤销，使主站可将其
-               从诊断中移除。失败时只回否定应答：已生效的表项保持复位值，
-               其余状态不改，也不置位 factory_reset_pending（不通知应用）。 */
+               从诊断中移除。失败时只回否定应答：已按 Table 101 丢弃的块传输
+               与已生效表项不回滚；locks/DS_UPLOAD_FLAG 不变，也不置位
+               factory_reset_pending（不通知应用）。 */
             /* Table 101：Block Parameter transfer = Discard，上传/下载
                都要丢弃，不能只处理 downloading。 */
             isdu_ds_abort_active(ctx);

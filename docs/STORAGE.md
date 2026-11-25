@@ -224,8 +224,12 @@ DeviceAccessLocks（索引 0x000C）置位 `IOLINK_LOCK_DS`（位 1）时，DS �
   locked）；位 7 的 `DS_UPLOAD_FLAG` 仍如实上报。
 - 所有 `DS_Command`（0x0003 子索引 01，0x01-0x06，含 Upload/Download/Store/Break）
   都以 `WRITE_PROTECTED`（`0x8023`）拒绝；锁状态同时同步给 DS 引擎。
+  兼容位 `IOLINK_CAP_DS_LEGACY_SUB0` 下的旧式整镜像写（子索引 00）同样以
+  `0x8023` 拒绝，不会绕过 DS 锁。
 - `iolink_ds_request_upload()` 仍置位 `DS_UPLOAD_FLAG`，但不发布 `DS_UPLOAD_REQ`
   事件；解除锁定时，被扣住的事件转为待发布，由设备泵在 ISDU 空闲后发出。
+  如果事件已经排队、随后才加上 DS 锁，`iolink_ds_apply_access_locks()` 会把它
+  转回 `upload_held`，保证锁下不会发布 `DS_UPLOAD_REQ`。
 
 锁只作用于 DS 对象本身；其他参数对象的 ISDU 访问仍受各自的访问锁位约束。
 
