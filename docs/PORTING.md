@@ -345,8 +345,8 @@ NVM。`DS_UPLOAD_FLAG` 的掉电保存由 `iolink_device_config_t::ds_flag_persi
 交给应用，传 NULL 表示该标志只存 RAM。三个标签 0x0018-0x001A 也由应用以
 `IOLINK_OD_BYTES_STORAGE[_EX]` 表项提供。
 
-`on_change` 的返回值、标量回滚规则、DS 下载的两阶段语义和 flag 钩子的触发时机
-见 [STORAGE.md](STORAGE.md)。
+`on_change` 是提交后通知，不能否决写入；需要拒绝时使用 `validate`。DS 下载的两阶段
+语义和 flag 钩子的触发时机见 [STORAGE.md](STORAGE.md)。
 
 ## CMake Integration
 
@@ -485,19 +485,30 @@ together.
 
 | Component | Bytes | Contents |
 | :--- | ---: | :--- |
-| `iolink_device_ctx_t` | 5128 | the object the application allocates (everything below included) |
-| `iolink_dll_ctx_t` | 4944 | DLL state, timers, reply-plan table (48 × 24 B, four state slices), frame mailbox |
+| `iolink_device_ctx_t` | 5216 | the object the application allocates (everything below included) |
+| `iolink_dll_ctx_t` | 5032 | DLL state, timers, reply-plan table (48 × 24 B, four state slices), frame mailbox |
 | `iolink_isdu_ctx_t` | 1616 | transport state, two request-slot publication words, DPP1 image, embedded ISDU scratch (1295 B) |
 | `iolink_events_ctx_t` | 504 | event queue, lifecycle records, double event-memory image, ISR reset handshake |
 | `iolink_ds_ctx_t` | 352 | DS state, buffer pointers, OD set, embedded download stage |
 | `iolink_phy_api_t` | 112 (`.rodata`) | driver vtable; only its pointer in the config costs RAM |
 
-`IOLINK_STATS_MODE=IOLINK_STATS_SPLIT` adds 8 bytes (5136 on the host, 4296 →
-4312 B with arm-none-eabi-gcc on Cortex-M0+). The FRAME/FRAME profile without
-`tx_busy()` uses three PD-in buffers instead of two; its sizes are the ones pinned
-in `tests/test_ctx_sizes.c`. DLL state is owned by two siblings inside
-`iolink_dll_ctx_t` (`iolink_dll_main_t` with the shared region, and
-`iolink_dll_isr_t`); both live in the same allocation, and
+The values above are the default profile (RX/TX BYTE, `IOLINK_STATS_SHARED`,
+two PD-in buffers). `tests/test_ctx_sizes.c` pins all eight host combinations:
+
+| RX / TX | PD-in buffers | SHARED dll / device | SPLIT dll / device |
+| :--- | ---: | ---: | ---: |
+| BYTE / BYTE | 2 | 5032 / 5216 | 5048 / 5232 |
+| BYTE / FRAME | 3 | 5096 / 5280 | 5112 / 5296 |
+| FRAME / BYTE | 2 | 4968 / 5152 | 4984 / 5168 |
+| FRAME / FRAME | 3 | 5032 / 5216 | 5048 / 5232 |
+
+`IOLINK_STATS_MODE=IOLINK_STATS_SPLIT` therefore adds 16 bytes at these
+profiles; `IOLINK_PD_IN_BUFFERS` is three only for TX FRAME without a
+`tx_busy()` hook (the third buffer absorbs the lease held across a DMA transfer).
+
+DLL state is owned by two siblings inside `iolink_dll_ctx_t`
+(`iolink_dll_main_t` with the shared region, and `iolink_dll_isr_t`); both live
+in the same allocation, and
 `tools/check_ownership.sh` fails the build if the main-context translation unit
 can reference ISR-exclusive fields.
 
@@ -520,20 +531,19 @@ iolink_device_init(&ctx, &cfg);
 context then carries its own fallback buffers and `iolink_device_get_workspace()`
 returns `NULL`. With `IOLINK_WORKSPACE_EMBEDDED=0` there is no fallback: the
 context keeps only pointers and `iolink_device_init()` rejects a missing workspace
-with `IOLINK_DEVICE_INIT_ERR_WORKSPACE`. That is the small-MCU path — the context
-drops from 5120 to **3568 B** (Cortex-M0+: 4288 → 2736 B with arm-none-eabi-gcc,
-4416 → 2864 B with clang) and the workspace moves to DTCM/CCM as a separate
-1551 B object. Shrinking the buffers on top of that
-(`IOLINK_ISDU_BUFFER_SIZE=64`, `IOLINK_DS_IMAGE_MAX=64`) gives 3968 B embedded /
-3568 B with a 399-byte workspace; the matrix compiles that configuration but
-`test_ctx_sizes.c` does not pin it.
+with `IOLINK_DEVICE_INIT_ERR_WORKSPACE`. That is the small-MCU path — on the same
+64-bit host the default context drops from 5216 to **3664 B** and the workspace
+moves to DTCM/CCM as a separate 1551 B object. Shrinking the buffers on top of
+that (`IOLINK_ISDU_BUFFER_SIZE=64`, `IOLINK_DS_IMAGE_MAX=64`) gives 4064 B
+embedded / 3664 B with a 399-byte workspace; the matrix compiles that
+configuration but `test_ctx_sizes.c` does not pin it.
 
 What each default costs, with macro values and CMake options in
 [feature-trimming](feature-trimming.md): `IOLINK_ISDU_BUFFER_SIZE` 1295 B
 (request 2 × 262 + payload 256 + response 256 + frame 259);
 `IOLINK_PD_IN_MAX_SIZE` 130 B (2 reply buffers of 65 B; 195 B with three),
 `IOLINK_PD_OUT_MAX_SIZE` 32 B, which also sizes the ISR payload/RX buffers and
-the mailbox records; `IOLINK_MBX_SLOTS` 272 B (4 × 68 B);
+the mailbox records; `IOLINK_MBX_SLOTS` 280 B (4 × 70 B);
 `IOLINK_REPLY_PLAN_SLOTS` 1152 B (48 × 24 B); `IOLINK_DS_IMAGE_MAX` 256 B;
 `IOLINK_EVENT_QUEUE_SIZE` scales with the queue plus the pending records and two
 19-byte Table 58 images.
@@ -605,7 +615,7 @@ on where the transport scratch lives. Use the measured tables instead of a
 headline figure.
 
 - **CPU**: 16 MHz+ ARM Cortex-M0 or equivalent
-- **RAM**: one `iolink_device_ctx_t` (5120 bytes on a 64-bit host with the
+- **RAM**: one `iolink_device_ctx_t` (5216 bytes on a 64-bit host with the
   default buffers) plus the application's own buffers and task stack; the
   external-workspace build moves the 1551-byte scratch out of the context. See
   [Memory budget](#memory-budget).

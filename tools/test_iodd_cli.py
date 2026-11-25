@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -100,10 +101,19 @@ class IoddCLI(unittest.TestCase):
 
     def test_pack_rejects_resource_path_traversal(self):
         self.generate()
-        data = self.xml.read_bytes().replace(b'<DeviceName ', b'<VendorLogo name="../outside.png" /><DeviceName ', 1)
+        # The reference resolves to a real file inside the base directory, so
+        # only the plain-filename rule can reject it: '../' segments are refused
+        # even when the target exists and stays inside the package root.
+        resource = Path(self.tmp.name) / 'logo.png'
+        resource.write_bytes(b'\x89PNG\r\n\x1a\n')
+        name = 'assets/../logo.png'
+        data = self.xml.read_bytes().replace(
+            b'<DeviceName ', f'<VendorLogo name="{name}" /><DeviceName '.encode(), 1)
         self.xml.write_bytes(data)
         subprocess.run(['node', str(ROOT / 'tools/iodd_stamp.mjs'), 'write', str(self.xml)], check=True, capture_output=True)
-        self.run_cli('pack', self.xml, '-o', Path(self.tmp.name) / 'bad.zip', success=False)
+        result = self.run_cli('pack', self.xml, '-o', Path(self.tmp.name) / 'bad.zip', success=False)
+        self.assertIn('Resource must be a plain filename', result.stderr)
+        self.assertFalse((Path(self.tmp.name) / 'bad.zip').exists())
 
     def test_generator_keeps_output_on_invalid_input(self):
         self.generate()
@@ -115,12 +125,19 @@ class IoddCLI(unittest.TestCase):
 
     def test_wrong_datatype_reference_rejected(self):
         self.generate()
-        tree = ET.parse(self.xml)
-        variable = tree.find('.//i:Variable', NS)
-        variable.remove(variable.find('i:Datatype', NS))
-        variable.insert(0, ET.Element('{'+NS['i']+'}DatatypeRef', {'datatypeId': 'D_missing'}))
-        tree.write(self.xml, encoding='utf-8', xml_declaration=True)
-        self.run_cli('validate', self.xml, success=False)
+        data = self.xml.read_bytes()
+        # Byte-level edit keeps the rest of the document intact, and the CRC is
+        # restamped below so the rejection can only come from the reference check.
+        mutated = re.sub(rb'<Datatype xsi:type="UIntegerT" bitLength="16">.*?</Datatype>',
+                         b'<DatatypeRef datatypeId="D_missing" />', data, count=1, flags=re.S)
+        self.assertNotEqual(mutated, data, 'no datatype element matched the byte pattern')
+        self.xml.write_bytes(mutated)
+        subprocess.run(['node', str(ROOT / 'tools/iodd_stamp.mjs'), 'write', str(self.xml)], check=True, capture_output=True)
+        verified = subprocess.run(['node', str(ROOT / 'tools/iodd_stamp.mjs'), 'verify', str(self.xml)],
+                                  capture_output=True, text=True)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        result = self.run_cli('validate', self.xml, success=False)
+        self.assertIn('Unresolved datatypeId: D_missing', result.stderr)
 
     def test_example_maps_and_boolean_fields(self):
         for name, device_id, output_bits in [('reference_device',5678,8), ('switching_sensor',5679,0)]:

@@ -57,16 +57,18 @@ EXPECTED_EVENTS = [
     "DLL_EV_PD_EXCHANGE",
 ]
 
+C_STRING = r'"((?:[^"\\]|\\.)*)"'
 ROW_RE = re.compile(
     r"X\(\s*(IOLINK_DLL_STATE_[A-Z_]+)\s*,\s*(DLL_EV_[A-Z0-9_]+)\s*,\s*"
     r"(dll_sm_[A-Za-z0-9_]+)\s*,\s*"
-    r"(IOLINK_DLL_STATE_[A-Z_]+|DLL_SM_STATE_KEEP)\s*,\s*"
-    r'"([^"]*)"\s*\)',
+    r"(IOLINK_DLL_STATE_[A-Z_]+|DLL_SM_STATE_KEEP)\s*,\s*" + C_STRING + r"\s*\)",
     re.MULTILINE,
 )
 
 
-ADMIN_ROW_RE = re.compile(r'X\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\)')
+ADMIN_ROW_RE = re.compile(
+    r"X\(\s*" + C_STRING + r"\s*,\s*" + C_STRING + r"\s*,\s*" + C_STRING + r"\s*\)"
+)
 
 
 class Row:
@@ -78,28 +80,47 @@ class Row:
         self.clause = clause
 
 
-def parse_rows() -> list[Row]:
-    text = HEADER.read_text(encoding="utf-8")
-    # 宏行用反斜杠续行；先拼成一行，解析器就不必理解 C 续行。
-    text = text.replace("\\\n", " ")
-    rows = [Row(*m.groups()) for m in ROW_RE.finditer(text)]
-    return rows
+class RowError(Exception):
+    """A macro row block cannot be read; the message says why."""
 
 
-class AdminRowError(Exception):
+class AdminRowError(RowError):
     """DLL_SM_ADMIN_ROWS cannot be read; the message says why."""
 
 
-def parse_admin_rows() -> list[tuple[str, str, str]]:
-    """Rows of DLL_SM_ADMIN_ROWS: transitions the frame grid cannot express."""
-    text = HEADER.read_text(encoding="utf-8").replace("\\\n", " ")
-    start = text.find("#define DLL_SM_ADMIN_ROWS")
+def macro_block(text: str, name: str) -> str:
+    """The text between ``#define <name>`` and its closing clang-format off/on."""
+    start = text.find(f"#define {name}")
     if start < 0:
-        raise AdminRowError("DLL_SM_ADMIN_ROWS block not found")
+        raise RowError(f"{name} block not found")
     end = text.find("/* clang-format on */", start)
     if end < 0:
-        raise AdminRowError("DLL_SM_ADMIN_ROWS block is not closed with /* clang-format on */")
-    block = text[start:end]
+        raise RowError(f"{name} block is not closed with /* clang-format on */")
+    return text[start:end]
+
+
+def parse_rows_text(text: str) -> list[Row]:
+    """Parse the DLL_SM_ROWS macro block only, never the rest of the header."""
+    block = macro_block(text.replace("\\\n", " "), "DLL_SM_ROWS")
+    rows = [Row(*m.groups()) for m in ROW_RE.finditer(block)]
+    # Every X( in the block must parse. A malformed row would otherwise shrink
+    # the grid silently and let --check accept a table that is not 7x7.
+    unmatched = block.count("X(") - len(rows)
+    if unmatched:
+        raise RowError(
+            f"{unmatched} DLL_SM_ROWS row(s) do not match "
+            'X(state, event, action, enter, "clause")'
+        )
+    return rows
+
+
+def parse_rows() -> list[Row]:
+    return parse_rows_text(HEADER.read_text(encoding="utf-8"))
+
+
+def parse_admin_rows_text(text: str) -> list[tuple[str, str, str]]:
+    """Rows of DLL_SM_ADMIN_ROWS: transitions the frame grid cannot express."""
+    block = macro_block(text.replace("\\\n", " "), "DLL_SM_ADMIN_ROWS")
     rows = [tuple(m.groups()) for m in ADMIN_ROW_RE.finditer(block)]
     # Every X( line in the block must parse; a typo must not shrink the table.
     if block.count("X(") != len(rows):
@@ -108,6 +129,10 @@ def parse_admin_rows() -> list[tuple[str, str, str]]:
             'X("a", "b", "c")'
         )
     return rows
+
+
+def parse_admin_rows() -> list[tuple[str, str, str]]:
+    return parse_admin_rows_text(HEADER.read_text(encoding="utf-8"))
 
 
 def render_admin_table(rows: list[tuple[str, str, str]]) -> str:
@@ -287,16 +312,72 @@ def write_artifacts(rows: list[Row], out_dir: Path, update_test: bool) -> None:
         GENERATED_TEST.write_text(render_test(rows), encoding="utf-8")
 
 
+def selftest() -> int:
+    """Exercise block isolation, escaped quotes and the unmatched-row gate."""
+    failures: list[str] = []
+
+    def expect(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+
+    good = (
+        "#define DLL_SM_ROWS(X) \\\n"
+        "    X(IOLINK_DLL_STATE_STARTUP, DLL_EV_T0_SHORT, dll_sm_none, DLL_SM_STATE_KEEP, "
+        '"clause with \\"escaped quotes\\"") \\\n'
+        "/* clang-format on */\n"
+        "X(IOLINK_DLL_STATE_OPERATE, DLL_EV_T0_SHORT, dll_sm_none, DLL_SM_STATE_KEEP, "
+        '"outside the block")\n'
+    )
+    rows = parse_rows_text(good)
+    expect(len(rows) == 1, f"block isolation/escaped quote parsed {len(rows)} row(s), wanted 1")
+    expect(
+        len(rows) == 1 and '\\"escaped quotes\\"' in rows[0].clause,
+        "escaped quote clause was not preserved",
+    )
+
+    extra = (
+        "#define DLL_SM_ROWS(X) \\\n"
+        "    X(IOLINK_DLL_STATE_STARTUP, DLL_EV_T0_SHORT, dll_sm_none, DLL_SM_STATE_KEEP, "
+        '"ok") \\\n'
+        '    X("not", "a", "row") \\\n'
+        "/* clang-format on */\n"
+    )
+    try:
+        parse_rows_text(extra)
+        failures.append("an extra unparsed X( line was accepted")
+    except RowError as exc:
+        expect("do not match" in str(exc), f"unexpected extra-row error: {exc}")
+
+    admin = (
+        "#define DLL_SM_ADMIN_ROWS(X) \\\n"
+        '    X("a \\"quoted\\" transition", "b", "c") \\\n'
+        "/* clang-format on */\n"
+    )
+    admin_rows = parse_admin_rows_text(admin)
+    expect(len(admin_rows) == 1, f"admin escaped quote parsed {len(admin_rows)} row(s), wanted 1")
+
+    if failures:
+        for failure in failures:
+            print(f"statemachine selftest FAIL: {failure}", file=sys.stderr)
+        return 1
+    print("statemachine selftest: OK (block isolation, escaped quotes, unmatched rows)")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="validate only")
+    parser.add_argument("--selftest", action="store_true", help="run the parser self-tests")
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "statemachine")
     args = parser.parse_args()
 
-    rows = parse_rows()
+    if args.selftest:
+        return selftest()
+
     try:
+        rows = parse_rows()
         admin_rows = parse_admin_rows()
-    except AdminRowError as exc:
+    except RowError as exc:
         print(f"statemachine: {HEADER.relative_to(ROOT)}: {exc}", file=sys.stderr)
         return 1
     if not admin_rows:
@@ -311,6 +392,8 @@ def main() -> int:
 
     expected_test = render_test(rows)
     if args.check:
+        if selftest() != 0:
+            return 1
         if not GENERATED_TEST.exists():
             print(f"statemachine: missing {GENERATED_TEST}", file=sys.stderr)
             return 1

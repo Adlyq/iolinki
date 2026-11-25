@@ -125,31 +125,42 @@ def mask_source(text: str, mask_literals: bool) -> str:
 
 
 def mask_disabled_blocks(text: str) -> str:
-    """Blank `#if 0` regions: code inside them is not compiled."""
-    lines = text.splitlines(keepends=True)
-    depth = 0
-    in_disabled = False
+    """Blank branches that a literal `#if 0` removes from the build.
+
+    A branch stack is kept per conditional: `#elif`/`#else` close the previous
+    branch and open a new one, while a conditional nested inside a disabled
+    branch stays disabled. Conditions other than a literal `0` are not
+    evaluated (the checker is not a preprocessor), so their branches are
+    treated as compiled.
+    """
+    stack: list[bool] = []
     out: list[str] = []
-    for line in lines:
+
+    def disabled() -> bool:
+        return any(stack)
+
+    def push(kind_zero: bool) -> None:
+        parent = disabled()
+        stack.append(parent or kind_zero)
+
+    for line in text.splitlines(keepends=True):
         stripped = line.strip()
-        if re.match(r"#\s*if\s+0\s*$", stripped):
-            depth += 1
-            in_disabled = True
+        if re.match(r"#\s*(?:if|ifdef|ifndef)\b", stripped):
+            push(bool(re.match(r"#\s*if\s+0\s*$", stripped)))
             out.append("\n" if line.endswith("\n") else "")
             continue
-        if re.match(r"#\s*if(n?def)?\b", stripped) or re.match(r"#\s*else\b", stripped):
-            if in_disabled:
-                depth += 1
+        if re.match(r"#\s*(?:elif|else)\b", stripped):
+            parent = any(stack[:-1])
+            if stack:
+                stack[-1] = parent or bool(re.match(r"#\s*elif\s+0\s*$", stripped))
             out.append("\n" if line.endswith("\n") else "")
             continue
         if re.match(r"#\s*endif\b", stripped):
-            if in_disabled:
-                depth -= 1
-                if depth == 0:
-                    in_disabled = False
+            if stack:
+                stack.pop()
             out.append("\n" if line.endswith("\n") else "")
             continue
-        if in_disabled:
+        if disabled():
             out.append("\n" if line.endswith("\n") else "")
         else:
             out.append(line)
@@ -272,10 +283,10 @@ def spec_doc_section(text: str) -> str:
     return rest if end is None else rest[: end.start()]
 
 
-def spec_doc_clauses(text: str) -> set[str]:
-    """Clause labels of the generated table in SPEC_CONFORMANCE.md."""
+def spec_doc_mapping(text: str) -> dict[str, set[str]]:
+    """Clause -> constants of the generated table in SPEC_CONFORMANCE.md."""
     section = spec_doc_section(text)
-    clauses: set[str] = set()
+    mapping: dict[str, set[str]] = {}
     for line in section.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
@@ -286,57 +297,56 @@ def spec_doc_clauses(text: str) -> set[str]:
         clause = cells[0].strip("` ")
         if not CLAUSE_LABEL_RE.fullmatch(clause):
             fail(f"SPEC_CONFORMANCE.md spec table uses unknown clause {clause!r}")
-        clauses.add(clause)
-    if not clauses:
+        symbols = {t for t in TICK_RE.findall(line) if SPEC_SYMBOL_RE.match(t)}
+        mapping.setdefault(clause, set()).update(symbols)
+    if not mapping:
         fail("SPEC_CONFORMANCE.md spec table has no clause rows")
-    return clauses
+    return mapping
+
+
+def spec_doc_clauses(text: str) -> set[str]:
+    return set(spec_doc_mapping(text))
 
 
 def check_spec_doc(
-    text: str, symbols: set[str], csv_clauses: set[str], doc_clauses: set[str]
+    text: str, rows: list[dict[str, str]], doc_mapping: dict[str, set[str]]
 ) -> None:
-    section = spec_doc_section(text)
-    documented: set[str] = set()
-    for line in section.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("|"):
-            continue
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if len(cells) < 2 or cells[0] in {"Clause", "---"} or set(cells[0]) <= {"-", ":"}:
-            continue
-        documented.update(t for t in TICK_RE.findall(line) if SPEC_SYMBOL_RE.match(t))
+    csv_mapping: dict[str, set[str]] = {}
+    for row in rows:
+        csv_mapping.setdefault((row["clause"] or "").strip(), set()).add(
+            (row["symbol"] or "").strip()
+        )
 
     # The doc table is generated from the CSV, so a label the CSV does not use
     # is a real error: the row would document a constant the data source never
     # declares. The reverse direction keeps a CSV-only clause visible.
-    unknown = sorted(doc_clauses - csv_clauses)
+    unknown = sorted(set(doc_mapping) - set(csv_mapping))
     if unknown:
         fail(
             "SPEC_CONFORMANCE.md spec table uses unknown clause(s) "
             + ", ".join(unknown)
             + ": add the constants to tests/spec_constants.csv"
         )
-    missing_clauses = sorted(csv_clauses - doc_clauses)
+    missing_clauses = sorted(set(csv_mapping) - set(doc_mapping))
     if missing_clauses:
         fail(
             "clause(s) in spec_constants.csv missing from the SPEC_CONFORMANCE.md table: "
             + ", ".join(missing_clauses)
         )
 
-    # Documented constants must exist in the CSV, and the CSV must be fully
-    # documented: a new row without a visible clause entry fails here.
-    unknown = sorted(documented - symbols)
-    if unknown:
-        fail(
-            "SPEC_CONFORMANCE.md names constants missing from spec_constants.csv: "
-            + ", ".join(unknown)
-        )
-    undocumented = sorted(symbols - documented)
-    if undocumented:
-        fail(
-            "spec_constants.csv symbols missing from SPEC_CONFORMANCE.md: "
-            + ", ".join(undocumented)
-        )
+    # Compare clause -> constants, not just the two unions: swapping two
+    # symbols between clauses keeps both sets identical but changes the spec
+    # mapping the table exists to state.
+    for clause in sorted(csv_mapping):
+        documented = doc_mapping.get(clause, set())
+        missing = sorted(csv_mapping[clause] - documented)
+        extra = sorted(documented - csv_mapping[clause])
+        if missing or extra:
+            fail(
+                f"SPEC_CONFORMANCE.md clause {clause!r} has the wrong constants "
+                f"(missing: {', '.join(missing) or 'none'}; "
+                f"unexpected: {', '.join(extra) or 'none'})"
+            )
 
 
 def check_doc_case_ids(doc: str, audit_ids: set[str], spec_symbols: set[str]) -> None:
@@ -471,11 +481,11 @@ def selftest() -> int:
         return "\n".join(lines)
 
     good = doc_with((("A.1.6", "IOLINK_FIXTURE_A"),))
-    doc_clauses = spec_doc_clauses(good)
-    expect(doc_clauses == {"A.1.6"}, "spec_doc_clauses does not read the table")
+    doc_mapping = spec_doc_mapping(good)
+    expect(doc_mapping == {"A.1.6": {"IOLINK_FIXTURE_A"}}, "spec_doc_mapping does not read the table")
     expect(
         not rejected(
-            lambda: check_spec_doc(good, {"IOLINK_FIXTURE_A"}, {"A.1.6"}, doc_clauses)
+            lambda: check_spec_doc(good, csv_rows, doc_mapping)
         ),
         "a consistent CSV and table was rejected",
     )
@@ -483,33 +493,37 @@ def selftest() -> int:
     unknown_clause = doc_with((("Z.9", "IOLINK_FIXTURE_A"),))
     expect(
         rejected(
-            lambda: check_spec_doc(
-                unknown_clause,
-                {"IOLINK_FIXTURE_A"},
-                {"A.1.6"},
-                spec_doc_clauses(unknown_clause),
-            )
+            lambda: check_spec_doc(unknown_clause, csv_rows, spec_doc_mapping(unknown_clause))
         ),
         "a doc-table clause absent from the CSV was accepted",
     )
     expect(
-        rejected(
-            lambda: check_spec_doc(good, {"IOLINK_FIXTURE_A"}, {"A.1.6", "B.3"}, doc_clauses)
-        ),
+        rejected(lambda: check_spec_doc(good, rows_of(("A.1.6", "IOLINK_FIXTURE_A"),
+                                                    ("B.3", "IOLINK_FIXTURE_B")), doc_mapping)),
         "a CSV clause missing from the doc table was accepted",
     )
     unknown_symbol = doc_with((("A.1.6", "IOLINK_FIXTURE_B"),))
     expect(
         rejected(
-            lambda: check_spec_doc(
-                unknown_symbol,
-                {"IOLINK_FIXTURE_A"},
-                {"A.1.6"},
-                spec_doc_clauses(unknown_symbol),
-            )
+            lambda: check_spec_doc(unknown_symbol, csv_rows, spec_doc_mapping(unknown_symbol))
         ),
         "a doc-table symbol absent from the CSV was accepted",
     )
+
+    # G11: swapping the constants of two clauses keeps both sets identical.
+    # The checker must compare clause -> constants, not set equality.
+    swapped = doc_with((("A.1.6", "IOLINK_FIXTURE_B"), ("B.3", "IOLINK_FIXTURE_A")))
+    expect(
+        rejected(
+            lambda: check_spec_doc(
+                swapped,
+                rows_of(("A.1.6", "IOLINK_FIXTURE_A"), ("B.3", "IOLINK_FIXTURE_B")),
+                spec_doc_mapping(swapped),
+            )
+        ),
+        "swapped clause ownership was accepted",
+    )
+
     expect(
         rejected(lambda: check_spec_csv(rows_of(("Table", "IOLINK_FIXTURE_A")))),
         "a malformed clause label was accepted",
@@ -522,6 +536,20 @@ def selftest() -> int:
         ),
         "a duplicate symbol was accepted",
     )
+
+    def visible(source: str) -> list[str]:
+        return [line.strip() for line in mask_disabled_blocks(source).splitlines() if line.strip()]
+
+    expect(visible("#if 0\nA\n#else\nB\n#endif\nC\n") == ["B", "C"],
+           "#else branch of #if 0 was not re-enabled")
+    expect(visible("#if 0\nA\n#elif 1\nB\n#else\nC\n#endif\nD\n") == ["B", "C", "D"],
+           "#elif branch stack is wrong")
+    expect(
+        visible("#if 0\n#if 0\nA\n#else\nB\n#endif\nC\n#else\nD\n#endif\nE\n") == ["D", "E"],
+        "a nested #if 0 escaped the outer disabled branch",
+    )
+    expect(visible("#if 1\nA\n#if 0\nB\n#else\nC\n#endif\n#endif\n") == ["A", "C"],
+           "an enabled outer #if hid a nested #else branch")
 
     if failures:
         for failure in failures:
@@ -551,10 +579,9 @@ def main(argv: list[str]) -> int:
 
     spec_rows = load_spec_rows()
     doc_text = DOC.read_text(errors="replace")
-    csv_clauses = spec_clauses(spec_rows)
-    doc_clauses = spec_doc_clauses(doc_text)
     spec_symbols = check_spec_csv(spec_rows)
-    check_spec_doc(doc_text, spec_symbols, csv_clauses, doc_clauses)
+    doc_mapping = spec_doc_mapping(doc_text)
+    check_spec_doc(doc_text, spec_rows, doc_mapping)
     check_doc_case_ids(doc_text, {r["case_id"] for r in rows}, spec_symbols)
     check_direct_visibility(rows)
 

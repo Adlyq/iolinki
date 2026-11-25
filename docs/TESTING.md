@@ -214,9 +214,9 @@ The FRAME counterpart of the PD-in lease is covered rather than skipped:
 `tx_busy()`), so it runs under every suite transport and pins the lease release
 at the ISR entry together with the silent-period `pd_in_skips`.
 
-`test_ctx_sizes` pins the layout: 4936/5120 bytes for BYTE/BYTE and FRAME/FRAME,
-5000/5184 for RX BYTE + TX FRAME, 4872/5056 for RX FRAME + TX BYTE (DLL/device),
-with `IOLINK_STATS_MODE=SPLIT` adding 8 bytes. The transport changes both the
+`test_ctx_sizes` pins the layout: 5032/5216 bytes for BYTE/BYTE and FRAME/FRAME,
+5096/5280 for RX BYTE + TX FRAME, 4968/5152 for RX FRAME + TX BYTE (DLL/device),
+with `IOLINK_STATS_MODE=SPLIT` adding 16 bytes. The transport changes both the
 PD-in buffer count (`IOLINK_PD_IN_BUFFERS`) and the ISR RX assembly buffer, so
 do not derive one pair from the other; see
 [PORTING 的 Memory budget](PORTING.md#memory-budget) for the component breakdown

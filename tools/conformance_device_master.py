@@ -7,8 +7,10 @@ a replacement for the full Test Spec runner.
 """
 from __future__ import annotations
 
+import functools
 import os
 import pty
+import re
 import select
 import subprocess
 import sys
@@ -36,10 +38,87 @@ def ck6_from_acc(acc: int) -> int:
 
 
 def checksum6(octets: bytes) -> int:
+    """6-bit CKS over every octet, seed 0x52 (A.1.6).
+
+    The two flag bits of a reply CKS octet are ORed in after the checksum, so
+    the CKS octet itself is part of the covered octets here.
+    """
     acc = 0x52
-    for i, value in enumerate(octets):
-        acc ^= value & 0x3F if i == 1 else value
+    for value in octets:
+        acc ^= value
     return ck6_from_acc(acc)
+
+
+ISDU_READ_POSITIVE = 0xD0
+ISDU_WRITE_POSITIVE = 0x50
+ISDU_READ_NEGATIVE = 0xC0
+ISDU_WRITE_NEGATIVE = 0x40
+ISDU_NO_SERVICE = 0x00
+ISDU_BUSY = 0x01
+
+ERROR_PREFIX = 0x80
+
+
+def xor_octets(octets: bytes) -> int:
+    return functools.reduce(lambda acc, value: acc ^ value, octets, 0)
+
+
+def _isdu_read_total(response: bytes, direction: str) -> int:
+    """Total octets (I-Service .. CHKPDU) a positive read response declares.
+
+    A length nibble of 1 selects the extended form (A.5.3 / Figure A.19) whose
+    second octet carries the total; every other nibble is the total itself.
+    """
+    declared = response[0] & 0x0F
+    if declared == 1:
+        if len(response) < 3:
+            raise AssertionError(f"ISDU {direction}: truncated extended length {response.hex()}")
+        total = response[1]
+        if total < 16:
+            raise AssertionError(
+                f"ISDU {direction}: extended length {total} must exceed 15: {response.hex()}"
+            )
+        return total
+    if declared < 2:
+        raise AssertionError(
+            f"ISDU {direction}: invalid length nibble {declared}: {response.hex()}"
+        )
+    return declared
+
+
+def validate_isdu_response(response: bytes, write: bool) -> None:
+    """Reject a response whose service, length or CHKPDU is not the one asked for."""
+    direction = "write" if write else "read"
+    if len(response) < 2:
+        raise AssertionError(f"ISDU {direction}: response too short {response.hex()}")
+    first = response[0]
+    service = first & 0xF0
+    declared = first & 0x0F
+
+    if first in (ISDU_NO_SERVICE, ISDU_BUSY):
+        raise AssertionError(f"ISDU {direction}: device answered 0x{first:02X}")
+    if service == ISDU_READ_POSITIVE:
+        if write:
+            raise AssertionError(f"ISDU write answered with a read response: {response.hex()}")
+        total = _isdu_read_total(response, direction)
+        if len(response) != total:
+            raise AssertionError(
+                f"ISDU read: declared {total} octet(s), received {len(response)}: {response.hex()}"
+            )
+    elif service == ISDU_WRITE_POSITIVE:
+        if not write:
+            raise AssertionError(f"ISDU read answered with a write response: {response.hex()}")
+        if declared != 2 or len(response) != 2:
+            raise AssertionError(f"ISDU write: bad positive response {response.hex()}")
+    elif service in (ISDU_READ_NEGATIVE, ISDU_WRITE_NEGATIVE):
+        if (service == ISDU_READ_NEGATIVE) != (not write):
+            raise AssertionError(f"ISDU {direction}: wrong negative service {response.hex()}")
+        if declared != 4 or len(response) != 4 or response[1] != ERROR_PREFIX:
+            raise AssertionError(f"ISDU {direction}: bad negative response {response.hex()}")
+    else:
+        raise AssertionError(f"ISDU {direction}: unknown I-Service 0x{first:02X}")
+    if xor_octets(response) != 0:
+        raise AssertionError(f"ISDU {direction}: CHKPDU mismatch {response.hex()}")
 
 
 class DeviceLink:
@@ -96,21 +175,34 @@ class DeviceLink:
         return self.log.decode(errors="replace")
 
     def close(self) -> None:
-        if self.proc.poll() is None:
-            try:
-                assert self.proc.stdin is not None
-                self.proc.stdin.write(b"quit\n")
-                self.proc.stdin.flush()
-            except OSError:
-                pass
-            try:
-                self.proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=2)
-        os.close(self.master)
-        os.close(self.slave)
-        self.nvm.unlink(missing_ok=True)
+        """Stop the device, release the PTY/NVM and surface a bad exit status.
+
+        Cleanup always runs first so the exit code can be reported without
+        leaking the PTY or the NVM file. A non-zero status is raised only when
+        no other exception is in flight, so a failing case keeps its own error.
+        """
+        rc = 0
+        try:
+            if self.proc.poll() is None:
+                try:
+                    assert self.proc.stdin is not None
+                    self.proc.stdin.write(b"quit\n")
+                    self.proc.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    rc = self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    rc = self.proc.wait(timeout=2)
+            else:
+                rc = self.proc.returncode
+        finally:
+            os.close(self.master)
+            os.close(self.slave)
+            self.nvm.unlink(missing_ok=True)
+        if rc != 0 and sys.exc_info()[0] is None:
+            raise RuntimeError(f"conformance device exited with status {rc}")
 
     def _read_exact(self, count: int, timeout: float = 2.0) -> bytes:
         out = bytearray()
@@ -127,6 +219,27 @@ class DeviceLink:
             raise RuntimeError(f"short read: got {out.hex()}, wanted {count}")
         return bytes(out)
 
+    def _ensure_no_trailing(self) -> None:
+        ready, _, _ = select.select([self.master], [], [], 0)
+        if ready:
+            extra = os.read(self.master, 64)
+            raise RuntimeError(f"trailing byte(s) after a reply: {extra.hex()}")
+
+    def _read_reply(self, payload_len: int, timeout: float = 2.0) -> bytes:
+        """Read one Type-0 reply and verify its CKS plus the exact frame boundary."""
+        frame = self._read_exact(payload_len + 1, timeout=timeout)
+        payload = frame[:-1]
+        cks = frame[-1]
+        flags = cks & 0xC0
+        expected = checksum6(payload + bytes([flags])) & 0x3F
+        if (cks & 0x3F) != expected:
+            raise RuntimeError(
+                f"CKS mismatch: got 0x{cks:02X}, want 0x{flags | expected:02X} "
+                f"for {frame.hex()}"
+            )
+        self._ensure_no_trailing()
+        return payload
+
     def frame(self, mc: int, payload: bytes = b"", ckt_type: int = TYPE_0) -> bytes:
         header = bytes([mc, ckt_type])
         return bytes([mc, ckt_type | checksum6(header + payload)]) + payload
@@ -136,11 +249,12 @@ class DeviceLink:
 
     def page_read(self, address: int) -> int:
         self.send(self.frame(PAGE | RW | address))
-        return self._read_exact(2)[0]
+        return self._read_reply(1)[0]
 
     def page_write(self, address: int, value: int) -> int:
         self.send(self.frame(PAGE | address, bytes([value & 0xFF])))
-        return self._read_exact(1)[0]
+        self._read_reply(0)
+        return 0
 
     def control(self, text: str, wait: float = 0.05) -> None:
         assert self.proc.stdin is not None
@@ -150,11 +264,12 @@ class DeviceLink:
 
     def read_diag(self, address: int) -> int:
         self.send(self.frame(DIAG | RW | address))
-        return self._read_exact(2)[0]
+        return self._read_reply(1)[0]
 
     def write_diag(self, address: int, value: int) -> int:
         self.send(self.frame(DIAG | address, bytes([value & 0xFF])))
-        return self._read_exact(1)[0]
+        self._read_reply(0)
+        return 0
 
     def event_memory(self) -> tuple[int, int, int]:
         status = self.read_diag(0x00)
@@ -168,11 +283,12 @@ class DeviceLink:
 
     def write_octet(self, flowctrl: int, value: int) -> int:
         self.send(self.frame(ISDU | flowctrl, bytes([value & 0xFF])))
-        return self._read_exact(1)[0]
+        self._read_reply(0)
+        return 0
 
     def read_od(self, flowctrl: int) -> int:
         self.send(self.frame(ISDU | RW | flowctrl))
-        return self._read_exact(2)[0]
+        return self._read_reply(1)[0]
 
     def startup(self) -> None:
         self.send(b"\x55")
@@ -212,29 +328,49 @@ class DeviceLink:
             flowctrl = 0x10 if position == 0 else (position & 0x0F)
             self.write_octet(flowctrl, value)
 
-    def _read_response(self) -> bytes:
-        first = self.read_od(0x10)
-        length = first & 0x0F
-        if length == 0:
-            return bytes([first])
-        if length == 1:
+    def _read_response(self, timeout: float = 2.0) -> bytes:
+        """Read one complete ISDU response frame, CHKPDU octet included.
+
+        A START read answers "No Service" (0x00) until the device has picked the
+        request up and "Busy" (0x01) while the service runs; both are retried
+        until @p timeout expires. The frame then closes with an IDLE ack.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            first = self.read_od(0x10)
+            if first not in (ISDU_NO_SERVICE, ISDU_BUSY):
+                break
+            if time.monotonic() >= deadline:
+                state = "Busy (0x01)" if first == ISDU_BUSY else "No Service (0x00)"
+                raise RuntimeError(f"ISDU read: device still answers {state} after {timeout}s")
+            time.sleep(0.002)
+
+        declared = first & 0x0F
+        if declared == 0:
+            raise RuntimeError(f"ISDU read: invalid first octet 0x{first:02X}")
+        if declared == 1:
             ext = self.read_od(0x01)
             total = ext
             out = bytearray([first, ext])
             start = 2
         else:
-            total = length
+            total = declared
             out = bytearray([first])
             start = 1
-        for i in range(start, total):
-            out.append(self.read_od(i & 0x0F))
-        self.send(self.frame(ISDU | RW | 0x11))
-        self._read_exact(2)
+        if total < len(out):
+            raise RuntimeError(f"ISDU read: declared {total} octet(s) before the header")
+        for position in range(start, total):
+            out.append(self.read_od(position & 0x0F))
+        ack = self.read_od(0x11)
+        if ack != ISDU_NO_SERVICE:
+            raise RuntimeError(f"ISDU read: IDLE ack 0x{ack:02X}, want 0x00")
         return bytes(out)
 
     def isdu_read(self, index: int, subindex: int = 0) -> bytes:
         self._write_pdu(self._request_pdu(index, subindex))
-        return self._read_response()
+        response = self._read_response()
+        validate_isdu_response(response, write=False)
+        return response
 
     def isdu_write(self, index: int, subindex: int, data: bytes) -> bytes:
         overhead = 1 + (3 if index > 0xFF else (2 if subindex else 1)) + 1
@@ -258,7 +394,9 @@ class DeviceLink:
             chk ^= value
         pdu.append(chk)
         self._write_pdu(bytes(pdu))
-        return self._read_response()
+        response = self._read_response()
+        validate_isdu_response(response, write=True)
+        return response
 
 
 def require(condition: bool, message: str) -> None:
@@ -266,26 +404,40 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-ERROR_PREFIX = 0x80
-
-
 def isdu_payload(response: bytes) -> bytes:
-    """Strip the ISDU response framing (service octet and CHKPDU)."""
+    """Return the data octets of a response, rejecting any other framing.
+
+    The I-Service/length octet, the optional extended length octet and the
+    CHKPDU are removed only after the whole frame has been validated; a
+    positive write and a negative response carry no data.
+    """
     if not response:
+        raise AssertionError("empty ISDU response")
+    service = response[0] & 0xF0
+    if service == ISDU_READ_POSITIVE:
+        validate_isdu_response(response, write=False)
+        return response[2:-1] if (response[0] & 0x0F) == 1 else response[1:-1]
+    if service == ISDU_WRITE_POSITIVE:
+        validate_isdu_response(response, write=True)
         return b""
-    length = response[0] & 0x0F
-    if length == 0:
+    if service in (ISDU_READ_NEGATIVE, ISDU_WRITE_NEGATIVE):
+        validate_isdu_response(response, write=(service == ISDU_WRITE_NEGATIVE))
         return b""
-    if length == 1:
-        return response[2:-1]
-    return response[1:-1]
+    raise AssertionError(f"ISDU: unknown I-Service 0x{response[0]:02X} ({response.hex()})")
 
 
 def isdu_error_code(response: bytes) -> int | None:
-    if (len(response) >= 3 and response[1] == ERROR_PREFIX and
-            (response[0] & 0xF0) in (0x40, 0xC0)):
+    """Return the error code of a validated negative response, else None."""
+    if not response:
+        raise AssertionError("empty ISDU response")
+    service = response[0] & 0xF0
+    if service in (ISDU_READ_NEGATIVE, ISDU_WRITE_NEGATIVE):
+        validate_isdu_response(response, write=(service == ISDU_WRITE_NEGATIVE))
         return response[2]
-    return None
+    if service in (ISDU_READ_POSITIVE, ISDU_WRITE_POSITIVE):
+        validate_isdu_response(response, write=(service == ISDU_WRITE_POSITIVE))
+        return None
+    raise AssertionError(f"ISDU: unknown I-Service 0x{response[0]:02X} ({response.hex()})")
 
 
 def require_ok(case_id: str, response: bytes) -> bytes:
@@ -570,9 +722,17 @@ def run(binary: Path) -> None:
         require(device_id == 5680, f"SDCI_TC_0096: DeviceID 0x{device_id:06X} != IODD 5680")
 
         # --- SDCI_TC_0373: DeviceStatus/DDS follow an event appear/disappear ---
+        # 0x8C12 is still an active condition from SDCI_TC_0073 and 0x8C11 from
+        # SDCI_TC_0072 (a power cycle only clears 0x8C11); clear both so the
+        # baseline is a genuinely clean diagnosis.
+        link.control("clearevent 0x8C11", wait=0.01)
+        link.control("clearevent 0x8C12", wait=0.01)
+        time.sleep(0.1)
         drain_events(link)
         base_status = read_device_status(link, "SDCI_TC_0373")
         base_records = read_dds(link, "SDCI_TC_0373")
+        require(base_status == 0, f"SDCI_TC_0373: baseline DeviceStatus {base_status} != 0")
+        require(base_records == [], f"SDCI_TC_0373: baseline DDS not empty: {base_records}")
         link.control("event 0x8C40 warning")
         wait_for_event(link, 0x8C40)
         status = read_device_status(link, "SDCI_TC_0373")
@@ -595,9 +755,8 @@ def run(binary: Path) -> None:
 
         # --- SDCI_TC_0077: complete DS upload through DataStorageIndex ---
         drain_events(link)
-        # Build the DS image before the composite read: the sub0 size octets are
-        # captured before the image rebuild in the current production code.
-        ds_checksum(link, "SDCI_TC_0077")
+        # A cold sub0 read must already report the record of the current
+        # parameter set; it is not allowed to need a checksum read first.
         state0, size0, checksum0, list0 = ds_record(link, "SDCI_TC_0077")
         require((state0 & 0x06) == 0, f"SDCI_TC_0077: baseline DS state {state0:#04x}")
         require(ds_size(link, "SDCI_TC_0077") == size0, "SDCI_TC_0077: size/sub0 mismatch")
@@ -805,10 +964,41 @@ def run(binary: Path) -> None:
         # --- SDCI_TC_0083: factory reset followed by a DS download ---
         restore1 = read_payload(link, 0x0100, 0, "SDCI_TC_0083")
         write_ok(link, 0x0100, 0, bytes([0x33]) * 64, "SDCI_TC_0083")
+        write_ok(link, 0x0110, 0, bytes([0x5A]) * 32, "SDCI_TC_0083")
+        # Non-default parameters and a pending upload request, so the reset
+        # below has something observable to restore in every asserted field.
+        write_ok(link, 0x0002, 0, bytes([0x03]), "SDCI_TC_0083")
+        write_ok(link, 0x0018, 0, b"FR", "SDCI_TC_0083")
+        write_ok(link, 0x0101, 0, b"\x12\x34", "SDCI_TC_0083")
+        write_ok(link, 0x0002, 0, bytes([0x05]), "SDCI_TC_0083")
+        require(ds_flag(link, "SDCI_TC_0083") == 1,
+                "SDCI_TC_0083: precondition DS_UPLOAD_FLAG not set")
+        drain_events(link)
+        link.control("event 0x8C40 warning")
+        wait_for_event(link, 0x8C40)
+        require(read_device_status(link, "SDCI_TC_0083") == 1,
+                "SDCI_TC_0083: precondition DeviceStatus not 1")
+        require(any(code == 0x8C40 for _, code in read_dds(link, "SDCI_TC_0083")),
+                "SDCI_TC_0083: precondition DDS lacks 0x8C40")
+        # SystemCommand 0x82: parameters back to their defaults, DS_UPLOAD_FLAG
+        # cleared and the diagnosis reset (Table 101 "Clear").
         write_ok(link, 0x0002, 0, bytes([0x82]), "SDCI_TC_0083")
-        link.query("factoryreset", "resetinfo=")
+        require(read_payload(link, 0x0101, 0, "SDCI_TC_0083") == b"\x00\x00",
+                "SDCI_TC_0083: factory reset did not restore Config2")
         require(read_payload(link, 0x0100, 0, "SDCI_TC_0083") == bytes([0x49]) * 64,
-                "SDCI_TC_0083: factory reset did not restore the application default")
+                "SDCI_TC_0083: factory reset did not restore the Config1 default")
+        require(read_payload(link, 0x0110, 0, "SDCI_TC_0083") == bytes([0x40]) * 32,
+                "SDCI_TC_0083: factory reset did not restore the Config4_0 default")
+        require(read_tag(link, 0x0018, "SDCI_TC_0083") == b"",
+                "SDCI_TC_0083: factory reset did not clear the tag")
+        require(ds_flag(link, "SDCI_TC_0083") == 0,
+                "SDCI_TC_0083: factory reset did not clear DS_UPLOAD_FLAG")
+        require(read_device_status(link, "SDCI_TC_0083") == 0,
+                "SDCI_TC_0083: factory reset did not clear DeviceStatus")
+        reset_records = read_dds(link, "SDCI_TC_0083")
+        require(reset_records == [],
+                f"SDCI_TC_0083: factory reset left DDS entries {reset_records}")
+        drain_events(link)
         write_ok(link, 0x0002, 0, bytes([0x03]), "SDCI_TC_0083")
         write_ok(link, 0x0100, 0, restore1, "SDCI_TC_0083")
         write_ok(link, 0x0002, 0, bytes([0x04]), "SDCI_TC_0083")
@@ -942,6 +1132,8 @@ def run(binary: Path) -> None:
 
         # --- SDCI_TC_0318: back-to-box restores defaults and restarts ---
         drain_events(link)
+        write_ok(link, 0x0100, 0, bytes([0x66]) * 64, "SDCI_TC_0318")
+        write_ok(link, 0x0110, 0, bytes([0x77]) * 32, "SDCI_TC_0318")
         write_ok(link, 0x0002, 0, bytes([0x03]), "SDCI_TC_0318")
         write_ok(link, 0x0018, 0, b"BOX", "SDCI_TC_0318")
         write_ok(link, 0x0101, 0, b"\x99\xAA", "SDCI_TC_0318")
@@ -949,12 +1141,30 @@ def run(binary: Path) -> None:
         require(ds_flag(link, "SDCI_TC_0318") == 1,
                 "SDCI_TC_0318: precondition DS_UPLOAD_FLAG not set")
         drain_events(link)
-        info_before = parse_resetinfo(link.query("resetinfo", "resetinfo="))
+        # SystemCommand 0x83: delivery values restored no later than the
+        # response, communication to be stopped afterwards (10.7.5).
         write_ok(link, 0x0002, 0, bytes([0x83]), "SDCI_TC_0318")
-        time.sleep(0.1)
-        info_mid = parse_resetinfo(link.query("backtobox", "resetinfo="))
-        require(info_mid.get("reason") == "backtobox", f"SDCI_TC_0318: reason {info_mid}")
-        require(info_mid.get("defaults") == "1", f"SDCI_TC_0318: defaults {info_mid}")
+        require(read_tag(link, 0x0018, "SDCI_TC_0318") == b"",
+                "SDCI_TC_0318: tag not restored to default")
+        require(read_payload(link, 0x0101, 0, "SDCI_TC_0318") == b"\x00\x00",
+                "SDCI_TC_0318: Config2 not restored to default")
+        require(read_payload(link, 0x0100, 0, "SDCI_TC_0318") == bytes([0x49]) * 64,
+                "SDCI_TC_0318: Config1 not restored to default")
+        require(read_payload(link, 0x0110, 0, "SDCI_TC_0318") == bytes([0x40]) * 32,
+                "SDCI_TC_0318: Config4_0 not restored to default")
+        require(ds_flag(link, "SDCI_TC_0318") == 0,
+                "SDCI_TC_0318: DS_UPLOAD_FLAG set after back-to-box")
+        require(read_device_status(link, "SDCI_TC_0318") == 0,
+                "SDCI_TC_0318: DeviceStatus not cleared by back-to-box")
+        drain_events(link)
+        # 10.7.5 keeps the device serving for at least three MasterCycles after
+        # the 0x83 response, so those must still be answered. The stop itself
+        # is not observable here: dll_frame_drop_if_stopped() runs from the
+        # main-pump path only, and this ISR/BYTE build consumes every Type-0
+        # frame in the ISR, so the DLL never reaches COMM_DISABLED.
+        for cycle in range(3):
+            require(link.page_read(0x03) == 0x01,
+                    f"SDCI_TC_0318: MasterCycle {cycle + 1} after back-to-box not served")
         power_cycle(link)
         require(read_tag(link, 0x0018, "SDCI_TC_0318") == b"",
                 "SDCI_TC_0318: tag not restored to default")
@@ -968,10 +1178,6 @@ def run(binary: Path) -> None:
         require(ds_flag(link, "SDCI_TC_0318") == 0,
                 "SDCI_TC_0318: DS_UPLOAD_FLAG set after back-to-box")
 
-
-        print("cases: 0069-0076 0077-0084 0090 0091 0095 0096 0143 0144 0147 "
-              "0155 0316 0317 0318 0321 0322 0324-0328 0330 0373 0374")
-        print("PASS: conformance reference master subset")
 
     finally:
         link.close()
@@ -1000,6 +1206,9 @@ def main() -> int:
         return 2
     try:
         run(binary)
+        print("cases: 0069-0076 0077-0084 0090 0091 0095 0096 0143 0144 0147 "
+              "0155 0316 0317 0318 0321 0322 0324-0328 0330 0373 0374")
+        print("PASS: conformance reference master subset")
     except Exception as exc:  # noqa: BLE001 - command-line runner
         import traceback
         traceback.print_exc()

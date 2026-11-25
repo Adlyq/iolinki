@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (reset notifications: factory settings and back-to-box)
+- `iolink_reset_type_t` gains `IOLINK_RESET_FACTORY` (System Command 0x82) and
+  `IOLINK_RESET_BACK_TO_BOX` (0x83). `iolink_device_app_t::on_reset` now receives
+  them after the positive ISDU response, exactly once, so the application can
+  restore its own parameter and tag defaults; the library only handles the
+  Data Storage flag and diagnosis. Previously 0x82/0x83 left application
+  parameters untouched because no notification existed.
+
+### Changed (MAJOR: OD write hooks are post-commit notifications)
+- **Breaking:** `iolink_od_change_fn` returns `void`. `on_change` runs only after
+  the value is committed and can no longer reject a write or roll it back;
+  `validate` is the single rejection point. `od_storage_write()` no longer
+  buffers the old scalar, and the HANDLER/TRIGGER paths ignore the hook result.
+  Applications that reported NVM failures through the return value must reject
+  in `validate` or track the failure themselves.
+
+### Changed (state callbacks: steady-state convergence)
+- **Behaviour change:** `on_state_change` is a pure level notification with
+  steady-state convergence only. It no longer gets a separate STARTUP edge
+  before the following state; states entered and left between two
+  `iolink_device_process()` calls may be coalesced. After a call that performs
+  no further transition, the last delivered state equals `b_state`.
+
+### Added (frame mailbox: `state_seq`)
+- `iolink_frame_rec_t` gains `state_seq`, the transition sequence sampled when
+  the data ISR enqueues the frame. A frame consumed after the state has already
+  advanced no longer applies its stale target state (count and PD-out side
+  effects still run), so an old request cannot rewind the link.
+
+### Changed (master-lost timing)
+- The master-activity timestamp is stored in microseconds and the lost window
+  is `master_lost_cycles * cycle_us`, so sub-millisecond `MasterCycleTime`
+  values are no longer rounded up to a millisecond.
+- The expiry check re-consumes a late ISR activity flag inside the critical
+  section before declaring loss and rearms the window on a hit, removing the
+  lost→online flap for activity that lands during the check.
+
+### Fixed (ISR keep-alive only from valid frames)
+- Only CRC/type-valid frames refresh the master-activity flag in both RX
+  paths. A corrupt frame no longer keeps a silent master "online".
+
+### Fixed (Data Storage access locks)
+- With `IOLINK_LOCK_DS` set, `State_Property` reports `0b11` (`0x06`), every
+  `DS_Command` (0x01-0x06, Break included) answers `0x8023`
+  (`WRITE_PROTECTED`), and `DS_UPLOAD_REQ` is withheld while
+  `DS_UPLOAD_FLAG` still sets; the held event fires when the lock clears.
+- SystemCommand 0x80/0x81 discard an active block transfer before the response
+  (Table 101).
+- `iolink_ds_factory_reset()` restores only `IOLINK_OD_BACKEND_STORAGE`
+  entries; `IOLINK_OD_BACKEND_HANDLER` entries keep their runtime value and are
+  restored by the application from
+  `on_reset(IOLINK_RESET_FACTORY/BACK_TO_BOX)`. A failing entry no longer stops
+  the walk: the remaining entries are still restored and the first error is
+  returned; 0x82/0x83 answer `0x36` when it is non-zero.
+- SystemCommand 0x81/0x82/0x83 restore DeviceAccessLocks to the configured
+  delivery value (0 when unset) before the DS upload-flag work; 0x80 leaves the
+  locks untouched. `iolink_device_init()` seeds the DS lock cache from
+  `iolink_device_info_t::access_locks`, so a non-zero boot lock is honoured.
+
+### Fixed (OD value-length errors)
+- A scalar write shorter than its datatype now returns `0x34`
+  (`VAL_LEN_UNDRUN`); overlong values keep `0x33` (`VAL_LEN_OVRRUN`), which
+  also covers an OctetString above `block_len`.
+
+### Changed (PD-out is a latest-wins snapshot)
+- The data ISR publishes a PD-out snapshot for every CRC/type-valid frame that
+  carries PD-out; `iolink_device_process()` copies only the newest generation
+  into the main-context `pd_out`. `on_pd_output()` and
+  `iolink_device_pd_output_read()` therefore see the latest value, and
+  intermediate frames may be skipped.
+
+### Changed (context sizes)
+- On a 64-bit host the default `iolink_dll_ctx_t` / `iolink_device_ctx_t` are
+  now 5032 / 5216 bytes (RX/TX BYTE, SHARED stats, two PD-in buffers);
+  `tests/test_ctx_sizes.c` pins all eight profiles and
+  [PORTING.md](docs/PORTING.md#memory-budget) lists them.
+
 ### Added (DLL stats: request-length gate and ISDU aborts)
 - `iolink_dll_stats_t` gains `len_gate_rejects`, `last_rx_len`,
   `last_rx_expected_len` and `isdu_flowctrl_aborts`, backed by the new
@@ -17,9 +94,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a `framing_errors` total; the sample names the offending length and the
   count names the gate, so a lost ISDU segment can no longer be attributed to
   the wrong layer.
-- `docs/PORTING.md` memory budget and `tests/test_ctx_sizes.c` move by 8 bytes
-  in SHARED stats mode and 16 bytes in SPLIT (`iolink_dll_ctx_t` 4936 → 4944 /
-  4944 → 4960, `iolink_device_ctx_t` 5120 → 5128 / 5128 → 5144).
 
 ### Fixed (ISDU write: FlowCTRL gap, read ABORT, restart)
 - `iolink_isdu_od_write()` treats a FlowCTRL that is neither the expected next
@@ -137,9 +211,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `IOLINK_LOG_ENABLE_ISR=1`, `iolink_device_set_log()` is a no-op once
   `iolink_device_init()` returns: the data ISR reads `shared.c_log.write`/
   `self`/`level`, so a runtime rebind raced with it. `iolink_dll_main_t` gained
-  a `log_locked` flag (it fits the existing padding, so no context size
-  changed) that re-initialisation clears. In the default build there is no ISR
-  reader, so the main context may rebind the sink at runtime. The initial sink
+  a `log_locked` flag that re-initialisation clears. In the default build there
+  is no ISR reader, so the main context may rebind the sink at runtime. The initial sink
   comes from `config.app->log_write` and `config.log_level` only.
 
 ### Tests (the event queue drain ordering is pinned)
@@ -176,9 +249,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gone. Process input is published through `iolink_dll_shared_t::pd_pub`
   (`{active[7:0], valid[8], gen[23:16]}`, main-context writer) and the
   data-ISR writer `pd_valid_cmd` (`{value[0], base_gen[15:8], valid[16]}`).
-  This is a layout change of both structs: `iolink_dll_ctx_t` and
-  `iolink_device_ctx_t` grow by 8 bytes (4944 -> 4952 and 5136 -> 5144 in the
-  64-bit default build, FRAME/FRAME 4936 -> 4944 and 5128 -> 5136).
+  This is a layout change of both structs; the pinned sizes are recorded in the
+  context-size entry above.
 - `src/device.c` no longer takes `IOLINK_CRITICAL_ENTER/EXIT()` for the PD-in
   publish. The callback and the polling API fill a buffer outside any lock and
   then write `pd_pub` with `IOLINK_FENCE()` plus one atomic store; the data ISR
