@@ -357,7 +357,8 @@ static void test_reply_staging_pokes_phy_outside_critical(void** state)
      * request_service() 钩子必须留在区外（端口钩子可能很慢）。
      * 通过在应答该 DEFER 帧（STARTUP 的 MasterCommand 页写）前后
      * 统计进入次数来固定这一点。
-     * 这一趟有两次临界区：STARTUP -> PREOPERATE 的状态提交，以及暂存应答。
+     * 这一趟有三次临界区：读取当前帧的状态序号快照、STARTUP -> PREOPERATE
+     * 的状态提交，以及暂存应答。
      * mock PHY 没有诊断钩子，DEFER 帧由主泵应用命令，时序强制关闭
      * （不产生 t_CYCLE 事件），且无 0x97 请求时取走路径不取锁。
      * 本套件在 BYTE/BYTE 配置下运行该测试；FRAME 粒度仅做编译验证。 */
@@ -368,7 +369,7 @@ static void test_reply_staging_pokes_phy_outside_critical(void** state)
 
     assert_int_equal(s_service_calls, 1U);
 #if IOLINK_NEED_CRITICAL
-    assert_int_equal(s_crit_enters, crit_before + 2U);
+    assert_int_equal(s_crit_enters, crit_before + 3U);
     assert_false(s_service_in_critical);
 #endif
     assert_int_equal(s_crit_enters, s_crit_exits);

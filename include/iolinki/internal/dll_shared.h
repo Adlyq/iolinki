@@ -383,6 +383,23 @@ static inline iolink_dll_state_t dll_state_load(const iolink_dll_shared_t* share
 }
 
 /**
+ * @brief 在临界区内读取状态迁移序号。
+ *
+ * 序号与 `b_state` 在同一个临界区内更新。SMP 下，ISR 入队快照与主泵的
+ * "旧帧是否被取代"判断都必须成对读取该序号，否则两边可能看到互相矛盾的
+ * 迁移顺序。读取只有一次 16 位加载，短且不调用任何回调。
+ */
+static inline uint16_t dll_state_seq_load(const iolink_dll_shared_t* shared)
+{
+    uint16_t sequence;
+
+    IOLINK_CRITICAL_ENTER();
+    sequence = shared->i_state_seq;
+    IOLINK_CRITICAL_EXIT();
+    return sequence;
+}
+
+/**
  * @brief 在临界区内提交一次状态迁移。
  *
  * 比较 `b_state`、写入新值并自增 @ref iolink_dll_shared_t::i_state_seq 是
@@ -579,14 +596,13 @@ static inline void dll_pd_out_publish(iolink_dll_shared_t* shared, const uint8_t
  * @brief 取走最新的 PD-out 快照（主上下文调用）。
  *
  * 只拷贝比上次应用更新的那一代，因此同一快照不会被重复应用；代号相同
- * 表示没有新帧，返回 0 且 @p out 不变。
+ * 表示没有新帧，返回 0 且 @p out 不变。成功时只拷贝 @p len 个字节并返回
+ * 实际拷贝长度（即 @p len），因此允许调用方只取前几个字节。
  *
  * 拷贝不需要临界区：写者只会写"当前未被发布"的槽位，所以只要拷贝前后
  * 的发布字不变，被拷贝的槽位在整段拷贝期间都不是写者的目标；发布字变了
  * 就重试一次（第二次仍不稳定则放弃，下一轮再取）。8 位代号是自由计数，
  * 主泵每轮都调用，回绕需要连续 256 帧不被消费才会漏掉一代。
- *
- * @return 实际拷贝的字节数（0 = 没有新一代）；调用方只应消费这么多字节。
  */
 static inline uint8_t dll_pd_out_take(iolink_dll_shared_t* shared, uint8_t* out, uint8_t len)
 {

@@ -426,7 +426,7 @@ void iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink
     dll_set_state(ctx, IOLINK_DLL_STATE_STARTUP);
     ctx->last_notified_state = IOLINK_DLL_STATE_STARTUP;
     ctx->main_seen_state = IOLINK_DLL_STATE_STARTUP;
-    ctx->frame_state_seq = ctx->shared.i_state_seq;
+    ctx->frame_state_seq = dll_state_seq_load(&ctx->shared);
     ctx->frame_state_active = false;
     ctx->shared.c_phy = phy;
     /* UART 速率由 PHY 在自己的 init 中按编译期 IOLINK_COM 配置。 */

@@ -98,8 +98,9 @@ static bool dll_isr_publish_frame(iolink_dll_shared_t* ctx, const uint8_t* frame
     record->len = len;
     record->eager = eager;
     /* 状态序号快照：主泵据此拒绝旧帧的状态写入，避免把链路倒退到该帧
-     * 入队时的状态。 */
-    record->state_seq = ctx->i_state_seq;
+     * 入队时的状态。序号与 b_state 在同一个临界区内更新，快照也必须
+     * 在临界区内读取。 */
+    record->state_seq = dll_state_seq_load(ctx);
     (void) memcpy(record->data, frame, len);
     iolink_ring_publish(&ctx->i_isr_frame_ring); /* 最后发布 */
     ctx->i_isr_frames_handoff++;

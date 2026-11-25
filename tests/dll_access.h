@@ -132,6 +132,22 @@ static inline void test_set_state_seq(iolink_dll_main_t* dll, uint16_t seq)
 }
 
 /* =====================================================================
+ * PD-out ISR -> 主泵快照
+ * ===================================================================== */
+
+/** @brief 按数据 ISR 的方式发布一份 PD-out 快照（白盒：模拟 CONSUME 帧）。 */
+static inline void test_pd_out_publish(iolink_dll_main_t* dll, const uint8_t* data, uint8_t len)
+{
+    dll_pd_out_publish(&dll->shared, data, len);
+}
+
+/** @brief 取走最新一代 PD-out 快照；返回拷贝长度（0 = 没有新一代）。 */
+static inline uint8_t test_pd_out_take(iolink_dll_main_t* dll, uint8_t* out, uint8_t len)
+{
+    return dll_pd_out_take(&dll->shared, out, len);
+}
+
+/* =====================================================================
  * 初始化只读配置镜像（c_）
  *
  * 这些字段在 `iolink_dll_init()` 之后由主上下文与 ISR 只读；测试用 setter

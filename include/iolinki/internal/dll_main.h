@@ -186,7 +186,7 @@ bool dll_timer_due(const iolink_dll_main_t* ctx, iolink_timer_id_t id, uint64_t 
  */
 static inline bool dll_frame_state_stale(const iolink_dll_main_t* ctx)
 {
-    return ctx->frame_state_active && (ctx->frame_state_seq != ctx->shared.i_state_seq);
+    return ctx->frame_state_active && (ctx->frame_state_seq != dll_state_seq_load(&ctx->shared));
 }
 
 IOLINK_ASSUME_NONNULL_END

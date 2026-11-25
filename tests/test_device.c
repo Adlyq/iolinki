@@ -412,6 +412,65 @@ static void test_device_pd_output_read(void** state)
     assert_int_equal(iolink_device_pd_output_read(&dev.ctx, TEST_NULL(uint8_t*), 1U), -1);
 }
 
+static void test_device_applies_isr_pd_out_handoff(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    init_device(&dev, IOLINK_M_SEQ_TYPE_2_V, 2U, 2U);
+    const uint8_t published[2] = {0xC1U, 0xD2U};
+
+    /* ISR 完全消费（CONSUME）的帧不会进入邮箱：PD-out 只经快照交接。
+     * 模拟 ISR 发布快照后，主泵必须把它应用为设备可见的 pd_out。 */
+    test_pd_out_publish(test_dll(&dev.ctx), published, sizeof(published));
+    iolink_device_process(&dev.ctx);
+
+    uint8_t out[2] = {0U, 0U};
+    assert_int_equal(iolink_device_pd_output_read(&dev.ctx, out, sizeof(out)), 2);
+    assert_memory_equal(out, published, sizeof(published));
+    assert_memory_equal(test_dll_const(&dev.ctx)->pd_out, published, sizeof(published));
+}
+
+/* 调用方只请求前 len 个字节时必须只拷贝 len，且成功返回一次；同一代不会
+ * 被重复应用。 */
+static void test_pd_out_take_partial_length(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    init_device(&dev, IOLINK_M_SEQ_TYPE_2_V, 2U, 2U);
+    const uint8_t published[4] = {0x10U, 0x20U, 0x30U, 0x40U};
+    uint8_t out[4] = {0xEEU, 0xEEU, 0xEEU, 0xEEU};
+
+    test_pd_out_publish(test_dll(&dev.ctx), published, sizeof(published));
+    assert_int_equal(test_pd_out_take(test_dll(&dev.ctx), out, 2U), 2U);
+    assert_int_equal(out[0], published[0]);
+    assert_int_equal(out[1], published[1]);
+    assert_int_equal(out[2], 0xEEU);
+    assert_int_equal(out[3], 0xEEU);
+
+    /* 同一代已应用：不重复拷贝。 */
+    assert_int_equal(test_pd_out_take(test_dll(&dev.ctx), out, 2U), 0U);
+    assert_int_equal(out[0], published[0]);
+}
+
+/* 两帧都未消费时，后一帧覆盖前一帧的未发布槽位：主泵只看到最新 PD-out。 */
+static void test_pd_out_take_latest_wins(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    init_device(&dev, IOLINK_M_SEQ_TYPE_2_V, 2U, 2U);
+    iolink_dll_main_t* dll = test_dll(&dev.ctx);
+    const uint8_t first[2] = {0x01U, 0x02U};
+    const uint8_t second[2] = {0xA1U, 0xA2U};
+
+    test_pd_out_publish(dll, first, sizeof(first));
+    test_pd_out_publish(dll, second, sizeof(second));
+    iolink_device_process(&dev.ctx);
+
+    uint8_t out[2] = {0U, 0U};
+    assert_int_equal(iolink_device_pd_output_read(&dev.ctx, out, sizeof(out)), 2);
+    assert_memory_equal(out, second, sizeof(second));
+}
+
 static void test_device_process_without_config_is_safe(void** state)
 {
     (void) state;
@@ -653,6 +712,9 @@ int main(void)
         cmocka_unit_test(test_device_pd_input_bounds),
         cmocka_unit_test(test_device_pd_valid_flag),
         cmocka_unit_test(test_device_pd_output_read),
+        cmocka_unit_test(test_device_applies_isr_pd_out_handoff),
+        cmocka_unit_test(test_pd_out_take_partial_length),
+        cmocka_unit_test(test_pd_out_take_latest_wins),
         cmocka_unit_test(test_device_process_without_config_is_safe),
         cmocka_unit_test(test_device_reset_without_handler),
         cmocka_unit_test(test_device_reset_handler),

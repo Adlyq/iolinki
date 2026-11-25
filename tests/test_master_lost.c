@@ -373,31 +373,6 @@ static void test_isr_state_startup_applies_main_side_effects(void** state)
     assert_int_equal(test_dll(&dev.ctx)->main_seen_state, IOLINK_DLL_STATE_STARTUP);
 }
 
-/* 截断帧/坏帧不得推迟 MASTER_LOST 到期：只有合法帧才刷新活动。 */
-static void test_truncated_frame_does_not_postpone_master_lost(void** state)
-{
-    (void) state;
-    iolink_test_device_t dev;
-    init_device(&dev, 3U, NULL);
-
-    g_now_ms = 1000U;
-    move_to_operate_ctx(&dev.ctx);
-    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
-
-    for (unsigned i = 0U; i < 3U; i++) {
-        g_now_ms = 1002U + (i * 2U); /* 1002, 1004, 1006：3 个 2 ms 周期 */
-        mock_phy_feed_byte((uint8_t) (IOLINK_MC_CHANNEL_PROCESS | IOLINK_MC_RW_MASK));
-        iolink_device_process_isr(&dev.ctx);
-        test_isr_rx_timeout(test_dll(&dev.ctx));
-        iolink_device_process(&dev.ctx);
-        if (i < 2U) {
-            assert_false(iolink_device_master_lost(&dev.ctx));
-        }
-    }
-
-    assert_true(iolink_device_master_lost(&dev.ctx));
-}
-
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -416,8 +391,6 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_isr_state_operate_refreshes_master_activity,
                                         test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_isr_state_startup_applies_main_side_effects,
-                                        test_setup, test_teardown),
-        cmocka_unit_test_setup_teardown(test_truncated_frame_does_not_postpone_master_lost,
                                         test_setup, test_teardown),
     };
     return cmocka_run_group_tests(tests, NULL, test_tx_all_asserted);

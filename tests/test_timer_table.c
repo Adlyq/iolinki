@@ -26,13 +26,25 @@
 /* 临界区入口 cutpoint：在生产代码进入临界区时注入一次"ISR 刚记录活动"。
  * R18 用例用它把活动压在同步与到期判定之间。 */
 static void (*s_crit_enter_hook)(void);
+static uint32_t s_crit_enter_count;
+static uint32_t s_late_activity_hits;
+static iolink_dll_main_t* s_late_activity_ctx;
+/* 仅在 master-lost timer 已被到期路径取消后命中，避免 cutpoint 在无关的
+ * 临界区里被提前消费。 */
+static bool s_crit_hook_needs_master_lost_disarmed;
 
 void iolink_critical_enter(void)
 {
-    void (*hook)(void) = s_crit_enter_hook;
-    if (hook != NULL) {
-        s_crit_enter_hook = NULL;
-        hook();
+    s_crit_enter_count++;
+    if (s_crit_enter_hook != NULL) {
+        const bool ready = !s_crit_hook_needs_master_lost_disarmed ||
+                           !dll_timer_armed(s_late_activity_ctx, IOLINK_TIMER_MASTER_LOST);
+        if (ready) {
+            void (*hook)(void) = s_crit_enter_hook;
+            s_crit_enter_hook = NULL;
+            s_late_activity_hits++;
+            hook();
+        }
     }
 }
 
@@ -418,8 +430,6 @@ static void test_master_lost_deadline_is_microsecond_exact(void** state)
 }
 
 #if IOLINK_NEED_CRITICAL
-static iolink_dll_main_t* s_late_activity_ctx;
-
 /* 临界区入口注入一次 ISR 活动登记：模拟活动恰好落在同步与到期判定之间。 */
 static void master_activity_cutpoint(void)
 {
@@ -446,10 +456,18 @@ static void test_master_lost_expiry_consumes_late_activity(void** state)
     test_set_last_activity_ms(test_dll_main(&ctx), (uint32_t) (g_now / 1000U));
 
     s_late_activity_ctx = test_dll_main(&ctx);
+    /* 先装载一个到期时间：在同步重新武装它之前，无关临界区不会看到
+     * "timer 未装载"，cutpoint 因此只会在到期路径 cancel 之后命中。 */
+    dll_timer_arm(&ctx.main, IOLINK_TIMER_MASTER_LOST, g_now);
+    s_crit_enter_count = 0U;
+    s_late_activity_hits = 0U;
+    s_crit_hook_needs_master_lost_disarmed = true;
     s_crit_enter_hook = master_activity_cutpoint;
     iolink_dll_process(&ctx.main);
 
-    assert_null(s_crit_enter_hook); /* cutpoint 确实在临界区内执行过 */
+    assert_null(s_crit_enter_hook); /* cutpoint 已在到期路径内执行 */
+    assert_int_equal(s_late_activity_hits, 1U);
+    assert_true(s_crit_enter_count >= 1U);
     assert_int_equal(test_isr_master_activity(test_dll_main(&ctx)), 0U);
     assert_false(ctx.main.master_lost);
     assert_int_equal(ctx.main.master_lost_count, 0U);

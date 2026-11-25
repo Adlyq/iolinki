@@ -230,7 +230,7 @@ PHY 不提供该能力。
 | `tx_octet` | TX BYTE 模式 | 送入一个应答 octet。 |
 | `tx_frame` | TX FRAME 模式 | 发送完整应答，通常使用 DMA。 |
 | `tx_done` | TX BYTE 模式 | 发完最后一字节后释放线路；RX BYTE 的 gap 也会用它释放接收引擎。TX FRAME 下该成员不存在，由 PHY 自己在传输完成中断里收尾。 |
-| `tx_busy` | TX FRAME 可选 | 线路仍被占用时返回非 0；库据此推迟 ISR 应答，并由数据 ISR 在入口、主泵在回收 PD-in 租约时读取它。必须只读、非阻塞、可从数据 ISR 调用，主泵仅在回收租约时读取（不是周期轮询）。为 NULL 时缓冲租约持续到下一次 capture 复用。 |
+| `tx_busy` | TX FRAME 可选 | 线路仍被占用时返回非 0；库据此推迟 ISR 应答，并由数据 ISR 在入口发现线路空闲时释放 PD-in 缓冲租约。必须只读、非阻塞、可从数据 ISR 调用，主泵从不轮询它。为 NULL 时缓冲租约持续到下一次 capture 复用。 |
 | `int_active` | ISR 泵需要 | 数据中断电平；`dll_isr_process()` 在它或 RX 能力缺失时直接返回，不泵送。 |
 | `request_service` | ISR/SMP 档必需 | 主上下文暂存应答后唤醒数据 ISR。`ISR`/`SMP` 档下具备 TX 能力的 PHY 缺少它会被初始化拒绝；`SINGLE` 档没有数据 ISR，主上下文直接驱动 TX 钩子，此时它只在设置 `IOLINK_STACK_FLAG_REQUIRE_ISR_TX` 时必需。 |
 | `response_timer_start/stop` | 可选 | 硬件 t_A 定时器。为 NULL 时使用软件时间戳。 |
@@ -522,7 +522,9 @@ NULL）、`_ERR_MODE`（回调路径已生效）、`_ERR_LEN`、`_ERR_BUSY`（�
 路径只由 `on_pd_input` 是否存在决定。
 
 `pd_output_read()` 最多复制 `len` 字节，并返回实际复制的字节数；参数非法时返回负值。
-`pd_out` 由同一主上下文中的帧分发写入，因此该函数直接复制，不取锁，也不进入平台临界区。
+PD-out 走 latest-wins：数据 ISR 对每个携带 PD-out 的 CRC/类型合法帧发布一份快照，
+`iolink_device_process()` 每轮取走最新一代写入主上下文的 `pd_out`，因此应用看到的是
+最新值，中间帧可被跳过；`on_pd_output` 与 `pd_output_read()` 读同一份快照。
 
 ### 4.3 应用回调
 
@@ -535,10 +537,10 @@ NULL）、`_ERR_MODE`（回调路径已生效）、`_ERR_LEN`、`_ERR_BUSY`（�
 | --- | --- |
 | `on_startup(self)` | 进入 STARTUP。 |
 | `on_preoperate(self)`, `on_operate(self)` | 进入对应状态。 |
-| `on_reset(self, type)` | SystemCommand 0x80/0x81 请求复位；`type` 为 `IOLINK_RESET_DEVICE` 或 `IOLINK_RESET_APPLICATION`。NULL = 不处理。 |
+| `on_reset(self, type)` | SystemCommand 0x80–0x83 请求复位；`type` 为 `IOLINK_RESET_DEVICE`、`IOLINK_RESET_APPLICATION`、`IOLINK_RESET_FACTORY` 或 `IOLINK_RESET_BACK_TO_BOX`。NULL = 不处理。 |
 | `on_pd_input(self, data)` | 提供时（非 NULL），每个 OPERATE 周期调用；填写一个 ISR 未占用的 PD-in 缓冲区（长度 = 配置的 `pd_in_len`），返回值作为 PD-valid 标志。未提供时改用 `iolink_device_pd_input_update()`。 |
 | `on_pd_output(self, data)` | 每个 OPERATE 周期调用，携带最新的主站输出数据（长度 = 配置的 `pd_out_len`）；`pd_out_len == 0` 时仍会调用，应用必须以配置长度判定有效字节数。 |
-| `on_state_change(self, state)` | 当前 DLL 状态（电平式）：状态变化时调用一次，主上下文迁移立即投递，ISR 期间的多次迁移合并为最终状态；例外是 ISR 进入 STARTUP 的复位迁移，会先于最终状态单独投递。 |
+| `on_state_change(self, state)` | 当前 DLL 状态（电平式）：主上下文迁移立即投递，ISR 迁移在下一次 flush 投递；ISR 进入 STARTUP 的一次性指示会先交付，再交付当前状态；其余中间状态合并，稳态最终一致。 |
 | `on_master_lost(self)`, `on_master_online(self)` | 主站静默提示的边沿。 |
 
 所有回调的 `self` 参数就是 `iolink_device_app_t::self`。
@@ -560,8 +562,11 @@ void iolink_device_get_dll_stats(const iolink_device_ctx_t* ctx,
 ```
 
 复位通过 `iolink_device_app_t::on_reset(self, type)` 投递，回调收到
-`IOLINK_RESET_DEVICE`（System Command 0x80）或 `IOLINK_RESET_APPLICATION`（0x81）。
-本栈不会自行复位 MCU。`master_lost` 只是给应用的提示，不会改变 DLL 状态。
+`IOLINK_RESET_DEVICE`（System Command 0x80）、`IOLINK_RESET_APPLICATION`（0x81）、
+`IOLINK_RESET_FACTORY`（0x82）或 `IOLINK_RESET_BACK_TO_BOX`（0x83）。0x82/0x83 与
+0x80/0x81 一样由 `iolink_device_process()` 在 ISDU 应答生成之后投递一次，应用据此把
+参数与 tag 恢复到出厂/交付默认值；库自身只处理 Data Storage 标志与诊断，不保存应用
+参数。本栈不会自行复位 MCU。`master_lost` 只是给应用的提示，不会改变 DLL 状态。
 
 `iolink_device_get_dll_stats()` 复制一份 `iolink_dll_stats_t` 快照。字段清单、类型与
 含义见 3.4 节，本文件不重复；§4.1 中的计数只说明它们与 ISR 节流策略的对应关系。
@@ -639,12 +644,14 @@ storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员
 `IOLINK_OD_STORAGE_DS`（进入 DS 备份集）。库没有 NVM，写入成功后的落盘由表项的
 `on_change` 钩子通知应用，格式与时机由应用决定（见 7.1 节）。
 
-`iolink_od_write_value()` 接收请求的子索引，强制 `max_subindex`（越界 `0x80 0x11`），
-并以上限 `block_len` 拒绝超长 OctetString（`0x33`）。写入顺序固定为：线长/范围/
+`iolink_od_write_value()` 接收请求的子索引，强制 `max_subindex`（越界 `0x80 0x11`）；
+标量线长不足回 `0x34`、超长回 `0x33`，OctetString 超过上限 `block_len` 回 `0x33`。
+写入顺序固定为：线长/范围/
 `validate` 钩子 → 语义动作 → `on_change` 钩子；`TRIGGER` 语义只执行 `on_change`，
 值本身不保存。`on_change` 是提交后的通知，不能否决写入或回滚；`validate` 是唯一的
-拒绝点。`iolink_od_restore_value()` 跳过 `validate`/`on_change`，供下载恢复和出厂
-复位使用。字节串需要一个数组和一个 `uint8_t` 长度变量，库只按长度复制原始字节，
+拒绝点。`iolink_od_restore_value()` 跳过 `validate`/`on_change`，只供应用显式恢复值时
+使用；库的下载恢复和出厂复位都走 `iolink_od_write_value()` 统一写路径。
+字节串需要一个数组和一个 `uint8_t` 长度变量，库只按长度复制原始字节，
 不添加 NUL。
 
 **初始化自检**：`IOLINK_FEATURE_VALIDATE`（默认 1）打开时，`iolink_device_init()`
@@ -829,7 +836,7 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
 - `code == 0`：成功，`len` 为读取的字节数（写操作为 0）；
 - `code < 0`：内部错误，不进入线上协议（`IOLINK_RESULT_NOT_HANDLED` /
   `INVALID` / `IO`）；
-- `code > 0`：ISDU ErrorCode（如 0x33 值长度超长），由 ISDU 应答边界原样上送。
+- `code > 0`：ISDU ErrorCode（如 0x33 值长度超长、0x34 值长度不足），由 ISDU 应答边界原样上送。
 
 应用需要做的是：
 
@@ -845,9 +852,10 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
    的参数集。库不会读取 NVM，也不会在启动时恢复任何参数。
 4. Data Storage 下载会逐条通过对象字典写回，因此每条记录都会触发对应表项的
    `on_change`。库不提供跨记录事务；需要原子性的应用应在钩子内合并或延迟落盘。
-5. 出厂复位：`iolink_ds_factory_reset()` 只把 DS 集合中的应用表项恢复为表项默认值
-   （`iolink_od_restore_value()`，不执行钩子），不写 NVM，也不处理非 DS 参数；应用
-   负责复位其余参数并自行决定默认值是否落盘。
+5. 出厂复位：`iolink_ds_factory_reset()` 只把 DS 集合中 `STORAGE` 后端表项恢复为
+   表项默认值（统一写路径，会执行 `validate`/`on_change`），不写 NVM，也不处理
+   非 DS 参数；`HANDLER` 表项保持当前值，应用在 `on_reset` 通知中恢复它们，
+   并自行决定默认值是否落盘。
 
 ### 7.2 标签由应用提供
 
@@ -913,7 +921,11 @@ DS 是对象字典的投影：参数集合就是标准表与应用表中 `storag
   未知索引会被跳过，以便替换设备缺少已备份参数时仍能恢复。
 - **`DS_UPLOAD_FLAG`**：只保存在 RAM，置位/清除时机与启动恢复的完整契约见
   [STORAGE.md 第 5 节](STORAGE.md#5-ds_upload_flag-持久化钩子)。
-- **出厂复位**：`iolink_ds_factory_reset()` 只恢复 DS 集合中的应用表项，不写 NVM。
+- **访问锁**：`IOLINK_LOCK_DS`（DeviceAccessLocks 位 1）下的 `State_Property`、
+  `DS_Command` 与 `DS_UPLOAD_REQ` 行为见
+  [STORAGE.md §4.4](STORAGE.md#44-访问锁下的-ds-行为)。
+- **出厂复位**：`iolink_ds_factory_reset()` 只恢复 DS 集合中的 `STORAGE` 表项，
+  统一写路径会触发 `on_change`；`HANDLER` 表项由应用 `on_reset` 恢复。
 
 DS 映像不是常驻状态：上下文只持有指向暂存缓冲的指针（
 `iolink_workspace_t::ds_stage`，或内嵌 fallback）。上传和 `Parameter_Checksum` 读取
@@ -1064,6 +1076,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/capability.h` | `iolink_caps_built()` | 测试构建特性位是否置位。 |
 | `include/iolinki/crc.h` | `iolink_checksum6()` | 计算 IO-Link 报文校验和（A.1.6）。 |
 | `include/iolinki/crc.h` | `iolink_checksum6_from_acc()` | 将已 XOR 累积的 A.1.6 种子压缩为 6 位校验和。 |
+| `include/iolinki/data_storage.h` | `iolink_ds_apply_access_locks()` | 记录当前 DeviceAccessLocks，并在 DS 锁解除后补发被扣住的上传请求事件。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_init()` | 初始化数据存储引擎 |
 | `include/iolinki/data_storage.h` | `iolink_ds_bind_workspace()` | 绑定外部工作区。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_serialize()` | 流式序列化当前 DS 参数集。 |
