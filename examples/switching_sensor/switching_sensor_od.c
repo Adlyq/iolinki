@@ -36,11 +36,13 @@ static iolink_result_t ss_validate(iolink_app_t* IOLINK_NULLABLE self,
     return iolink_result_ok(0U);
 }
 
-/** @brief teach：把当前有效测量值写为新的 SP1（写语义 TRIGGER）。 */
-static iolink_result_t ss_teach(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
-                                const uint8_t* data, size_t len)
+/** @brief teach 的写前校验：必须有有效测量值，且不小于迟滞。 */
+// cppcheck-suppress constParameterCallback
+static iolink_result_t ss_teach_validate(iolink_app_t* IOLINK_NULLABLE self,
+                                         const iolink_od_entry_t* entry, const uint8_t* data,
+                                         size_t len)
 {
-    switching_sensor_t* sensor = (switching_sensor_t*) self;
+    const switching_sensor_t* sensor = (const switching_sensor_t*) self;
 
     (void) entry;
     (void) data;
@@ -48,8 +50,19 @@ static iolink_result_t ss_teach(iolink_app_t* IOLINK_NULLABLE self, const iolink
     if (!sensor->valid || (sensor->sample < sensor->hysteresis)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
     }
-    sensor->threshold = sensor->sample;
     return iolink_result_ok(0U);
+}
+
+/** @brief teach：把当前有效测量值写为新的 SP1（写语义 TRIGGER）。 */
+static void ss_teach(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                     const uint8_t* data, size_t len)
+{
+    switching_sensor_t* sensor = (switching_sensor_t*) self;
+
+    (void) entry;
+    (void) data;
+    (void) len;
+    sensor->threshold = sensor->sample;
 }
 
 /* 只读后端；上下文类型由 OD 钩子签名决定，不能改成 const。 */
@@ -101,8 +114,8 @@ static const iolink_od_entry_t k_switching_sensor_od[] = {
                              "Invert switching output", ss_od_read, ss_od_write),
     IOLINK_OD_SCALAR_HANDLER_EX(SWITCHING_SENSOR_IDX_TEACH, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_WO,
                                 IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U,
-                                "Teach current value: write 1", ss_od_read, ss_od_write, NULL,
-                                ss_teach),
+                                "Teach current value: write 1", ss_od_read, ss_od_write,
+                                ss_teach_validate, ss_teach),
 };
 
 #define SS_OD_COUNT (sizeof(k_switching_sensor_od) / sizeof(k_switching_sensor_od[0]))

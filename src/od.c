@@ -339,8 +339,11 @@ iolink_result_t iolink_od_decode(const iolink_od_entry_t* entry, const uint8_t* 
     if ((codec == NULL) || (codec->len == 0U)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    if (len != (size_t) codec->len) {
-        /* 唯一的长错误码来源：长度不符一律 0x33（与既有实现一致）。 */
+    if (len < (size_t) codec->len) {
+        /* 长度不足与超长是两个不同的错误码（Table C.1）。 */
+        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
+    }
+    if (len > (size_t) codec->len) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
     }
 
@@ -488,48 +491,34 @@ static iolink_result_t od_storage_apply(const iolink_od_entry_t* entry, const ui
 }
 
 /**
- * @brief 写入 STORAGE 表项，在 on_change 失败时回滚标量。
+ * @brief 写入 STORAGE 表项，成功后通知 on_change。
  *
- * 标量保存写前的原生字节（≤4 B）；OctetString 不做回滚（避免在主泵
- * 栈上复制最多 255 字节），拒绝语义应由 `validate` 钩子完成。
+ * 写入一经应用即生效；on_change 只是提交后通知，不参与写入结果。
  */
 static iolink_result_t od_storage_write(const iolink_od_entry_t* entry,
                                         iolink_app_t* IOLINK_NULLABLE self, const uint8_t* data,
                                         size_t len)
 {
-    const bool is_string = entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING;
-    const iolink_od_codec_t* codec = NULL;
-    uint8_t old_bytes[4] = {0U};
-
     if (entry->u.storage.value == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    if (is_string) {
+    if (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
         if (entry->u.storage.str_len == NULL) {
             return iolink_result_error(IOLINK_RESULT_INVALID);
         }
     }
-    else {
-        codec = iolink_od_codec(entry->datatype);
-        if (codec == NULL) {
-            return iolink_result_error(IOLINK_RESULT_INVALID);
-        }
-        (void) memcpy(old_bytes, entry->u.storage.value, codec->len);
+    else if (iolink_od_codec(entry->datatype) == NULL) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
     }
 
-    iolink_result_t result = od_storage_apply(entry, data, len);
+    const iolink_result_t result = od_storage_apply(entry, data, len);
     if (!iolink_result_succeeded(result)) {
         return result;
     }
     if (entry->on_change != NULL) {
-        result = entry->on_change(self, entry, data, len);
-        if (!iolink_result_succeeded(result)) {
-            if (!is_string) {
-                (void) memcpy(entry->u.storage.value, old_bytes, codec->len);
-            }
-        }
+        entry->on_change(self, entry, data, len);
     }
-    return result;
+    return iolink_result_ok(0U);
 }
 
 iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
@@ -598,7 +587,8 @@ iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entr
         if (entry->on_change == NULL) {
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL);
         }
-        return entry->on_change(self, entry, data, len);
+        entry->on_change(self, entry, data, len);
+        return iolink_result_ok(0U);
     }
 
     if (entry->handler == (uint8_t) IOLINK_OD_HANDLER_NONE) {
@@ -619,10 +609,7 @@ iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entr
         return result;
     }
     if (entry->on_change != NULL) {
-        result = entry->on_change(self, entry, data, len);
-        if (!iolink_result_succeeded(result)) {
-            return result;
-        }
+        entry->on_change(self, entry, data, len);
     }
     return iolink_result_ok(0U);
 }

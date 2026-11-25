@@ -16,6 +16,7 @@
 #include <setjmp.h>
 #include <cmocka.h>
 
+#include "iolinki/protocol.h"
 #include "od_internal.h"
 
 /* --- 合法的应用值与后端 ------------------------------------------------ */
@@ -47,7 +48,7 @@ static iolink_result_t h_write(iolink_app_t* IOLINK_NULLABLE self, const iolink_
     return iolink_result_ok(0U);
 }
 
-/* validate 与 on_change 共用同一签名。 */
+/* validate 返回结果，on_change 只是提交后通知（void）。 */
 static iolink_result_t h_hook(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
                               const uint8_t* data, size_t len)
 {
@@ -56,6 +57,15 @@ static iolink_result_t h_hook(iolink_app_t* IOLINK_NULLABLE self, const iolink_o
     (void) data;
     (void) len;
     return iolink_result_ok(0U);
+}
+
+static void h_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                     const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) data;
+    (void) len;
 }
 
 enum
@@ -192,7 +202,7 @@ static void test_ro_hooks(void** state)
     iolink_od_entry_t entry = k_valid_table[IDX_SCALAR];
 
     entry.access = (uint8_t) IOLINK_OD_ACCESS_RO;
-    entry.on_change = h_hook;
+    entry.on_change = h_change;
     assert_int_equal(validate_one(&entry), OD_VALIDATE_ERR_RO_HOOK);
 
     entry.on_change = NULL;
@@ -272,6 +282,69 @@ static void test_std_index(void** state)
     assert_int_equal(validate_one(&entry), OD_VALIDATE_ERR_STD_INDEX);
 }
 
+/* --- 运行期写入：validate 是唯一拒绝点 --------------------------------- */
+
+static uint16_t g_runtime_value;
+static unsigned g_runtime_validates;
+static unsigned g_runtime_changes;
+
+/** @brief 只接受 <= 0x00FF 的写入；其余按范围错误拒绝。 */
+static iolink_result_t runtime_validate(iolink_app_t* IOLINK_NULLABLE self,
+                                        const iolink_od_entry_t* entry, const uint8_t* data,
+                                        size_t len)
+{
+    (void) self;
+    (void) entry;
+    g_runtime_validates++;
+    if ((len == 2U) && (data[0] == 0U)) {
+        return iolink_result_ok(0U);
+    }
+    return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
+}
+
+static void runtime_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                           const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) data;
+    (void) len;
+    g_runtime_changes++;
+}
+
+static void test_reject_has_no_side_effects(void** state)
+{
+    (void) state;
+    static const iolink_od_entry_t entries[] = {
+        IOLINK_OD_SCALAR_STORAGE_EX(0x0103U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
+                                    0xFFFFU, 0U, "RuntimeReject", &g_runtime_value,
+                                    runtime_validate, runtime_change),
+    };
+    iolink_od_app_t app = {.entries = entries, .count = 1U};
+    iolink_od_ctx_t ctx = {.app = &app};
+    const uint8_t rejected_wire[2] = {0x12U, 0x34U};
+    const uint8_t accepted_wire[2] = {0x00U, 0x07U};
+
+    g_runtime_value = 0x1111U;
+    g_runtime_validates = 0U;
+    g_runtime_changes = 0U;
+
+    /* validate 拒绝：不写后端，也不调用 on_change。 */
+    assert_int_equal(iolink_od_write_value(&ctx, &entries[0], 0U, rejected_wire, 2U).code,
+                     IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
+    assert_int_equal(g_runtime_validates, 1U);
+    assert_int_equal(g_runtime_changes, 0U);
+    assert_int_equal(g_runtime_value, 0x1111U);
+
+    /* 正控制：同一表项接受写入并通知一次，证明上面的哨兵确实会被修改。 */
+    assert_true(
+        iolink_result_succeeded(iolink_od_write_value(&ctx, &entries[0], 0U, accepted_wire, 2U)));
+    assert_int_equal(g_runtime_validates, 2U);
+    assert_int_equal(g_runtime_changes, 1U);
+    assert_int_equal(g_runtime_value, 0x0007U);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -283,7 +356,7 @@ int main(void)
         cmocka_unit_test(test_ro_hooks),          cmocka_unit_test(test_range),
         cmocka_unit_test(test_backend),           cmocka_unit_test(test_storage_null),
         cmocka_unit_test(test_handler_functions), cmocka_unit_test(test_duplicate),
-        cmocka_unit_test(test_std_index),
+        cmocka_unit_test(test_std_index),         cmocka_unit_test(test_reject_has_no_side_effects),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

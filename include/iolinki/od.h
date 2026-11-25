@@ -142,21 +142,20 @@ typedef iolink_result_t (*iolink_od_validate_fn)(iolink_app_t* IOLINK_NULLABLE s
                                                  const uint8_t* data, size_t len);
 
 /**
- * @brief 写后动作钩子（TRIGGER 写语义的唯一动作，或 STORE/VOLATILE 写后通知）。
+ * @brief 写后通知钩子（TRIGGER 写语义的唯一动作，或 STORE/VOLATILE 写后通知）。
  *
  * 与 @ref iolink_od_validate_fn 一样只看到表项，不接收请求的子索引。
- * 对 STORAGE 标量，钩子返回错误时变量回滚到写前值；OctetString 不做
- * 回滚（避免在栈上复制整块），需要在写入前拒绝时使用 validate。
+ * 钩子在值已经提交之后调用，只是通知；它不能否决写入，也不触发回滚。
+ * 需要在写入前拒绝时使用 validate。
  *
  * @param self  应用上下文。
  * @param entry 被写入的表项。
  * @param data  已接受的线上字节。
  * @param len   @p data 的字节数。
- * @return 结果模型：0 成功；正方 ISDU ErrorCode 原样上送。
  */
-typedef iolink_result_t (*iolink_od_change_fn)(iolink_app_t* IOLINK_NULLABLE self,
-                                               const iolink_od_entry_t* entry, const uint8_t* data,
-                                               size_t len);
+typedef void (*iolink_od_change_fn)(iolink_app_t* IOLINK_NULLABLE self,
+                                    const iolink_od_entry_t* entry, const uint8_t* data,
+                                    size_t len);
 
 /**
  * @brief 读取一个参数值的后端（HANDLER 表项）。
@@ -651,7 +650,8 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
  * 顺序固定为：线长/范围/validate 钩子 -> 语义动作 -> on_change 钩子。
  * TRIGGER 语义不写后端，只执行 on_change。@p subindex 原样传给
  * 参数管理器或应用写钩子；validate/on_change 只看到表项（见
- * @ref iolink_od_validate_fn 的说明）。
+ * @ref iolink_od_validate_fn 的说明）。on_change 是提交后的通知，不参与
+ * 应答结果；需要拒绝写入时使用 validate 钩子。
  */
 iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
                                       uint8_t subindex, const uint8_t* data, size_t len);

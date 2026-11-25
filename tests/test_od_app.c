@@ -138,10 +138,10 @@ static void test_od_single_entry_parameter(void** state)
     assert_int_equal(buf[1], 0x34U);
     assert_int_equal(cell.value, 0x1234U);
 
-    /* 长度不符由 codec 统一拒绝。 */
+    /* 长度不足由 codec 统一拒绝（VAL_LEN_UNDRUN）。 */
     assert_int_equal(od_write(&ctx, 0x0200U, 0U, value, 1U, buf, sizeof(buf)), 2);
     assert_int_equal(buf[0], 0x80U);
-    assert_int_equal(buf[1], IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    assert_int_equal(buf[1], IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
 
     /* 未声明的索引仍返回 IDX_NOT_AVAIL。 */
     assert_int_equal(od_read(&ctx, 0x0201U, 0U, buf, sizeof(buf)), 2);
@@ -271,15 +271,14 @@ static const iolink_od_entry_t k_no_read_entry[] = {
 
 static int g_od_change_calls;
 
-static iolink_result_t track_change(iolink_app_t* IOLINK_NULLABLE self,
-                                    const iolink_od_entry_t* entry, const uint8_t* data, size_t len)
+static void track_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                         const uint8_t* data, size_t len)
 {
     (void) self;
     (void) entry;
     (void) data;
     (void) len;
     g_od_change_calls++;
-    return iolink_result_ok(0U);
 }
 
 /* STORE/VOLATILE 写后仍要执行 on_change。 */
@@ -516,10 +515,12 @@ static void test_od_table_contract(void** state)
     assert_null(iolink_od_find(NULL, 0x0004U, 0U)); /* Table B.8 保留 */
     assert_null(iolink_od_find(NULL, 0x001CU, 0U));
 
-    /* codec：长度与范围错误码唯一。 */
+    /* codec：长度不足/超长分别映射 0x34/0x33，范围错误码唯一。 */
     const iolink_od_entry_t* status_entry = iolink_od_find(NULL, IOLINK_IDX_DEVICE_STATUS, 0U);
     assert_non_null(status_entry);
     uint32_t value = 0U;
+    assert_int_equal(iolink_od_decode(status_entry, buf, 0U, &value).code,
+                     IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
     assert_int_equal(iolink_od_decode(status_entry, buf, 2U, &value).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
 
@@ -621,23 +622,67 @@ static void test_od_device_specific_fallback(void** state)
     assert_int_equal(buf[1], IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 }
 
-/* 截断的请求不得执行任何表项：一律得到否定应答。 */
+/* 截断的请求在真实解析路径上被拒绝：解析层给出错误码，且不执行任何表项
+   （无 on_change、无后端写入）。 */
+static int g_truncated_changes;
+
+static void truncated_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                             const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) data;
+    (void) len;
+    g_truncated_changes++;
+}
+
 static void test_od_truncated_requests_never_execute(void** state)
 {
     (void) state;
+    static uint16_t target = 0x1234U;
+    static const iolink_od_entry_t entries[] = {
+        IOLINK_OD_SCALAR_STORAGE_EX(0x0200U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
+                                    0xFFFFU, 0U, "TruncatedTarget", &target, NULL,
+                                    truncated_change),
+    };
+    /* 每条向量都以自身的长度 nibble 声明帧长，末字节是合法 CHKPDU（异或为 0），
+       因此只有 index/subindex 缺失，解析层必须拒绝。 */
     const uint8_t requests[][4] = {
-        {0x34, 0x01, 0x35, 0x00},                           /* 缺少子索引的 16 位写。 */
-        {0xB4, 0x01, 0xB5, 0x00},                           /* 缺少子索引的 16 位读。 */
-        {0x33, 0x01, 0x32, 0x00},                           /* 缺少低索引字节/子索引的 16 位写。 */
-        {0xB3, 0x01, 0xB2, 0x00}, {0x23, 0x01, 0x22, 0x00}, /* 缺少子索引的 8 位写。 */
-        {0xA3, 0x01, 0xA2, 0x00}, {0x12, 0x12, 0x00, 0x00}, /* 缺少索引的 8 位写。 */
-        {0x92, 0x92, 0x00, 0x00}, {0x32, 0x32, 0x00, 0x00}, /* 两个索引字节都缺失的 16 位写。 */
+        {0x34, 0x01, 0x35, 0x00},                           /* 16 位写缺子索引。 */
+        {0xB4, 0x01, 0xB5, 0x00},                           /* 16 位读缺子索引。 */
+        {0x33, 0x01, 0x32, 0x00},                           /* 16 位写只剩一个索引字节。 */
+        {0xB3, 0x01, 0xB2, 0x00}, {0x23, 0x01, 0x22, 0x00}, /* 8 位写缺子索引。 */
+        {0xA3, 0x01, 0xA2, 0x00}, {0x12, 0x12, 0x00, 0x00}, /* 8 位写缺索引。 */
+        {0x92, 0x92, 0x00, 0x00}, {0x32, 0x32, 0x00, 0x00}, /* 16 位写缺索引。 */
         {0xB2, 0xB2, 0x00, 0x00},
     };
-    for (size_t vector = 0; vector < sizeof(requests) / sizeof(requests[0]); vector++) {
+    const uint8_t expected[] = {
+        IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL, /* 0x34 */
+        IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL, /* 0xB4 */
+        IOLINK_ISDU_ERROR_IDX_NOT_AVAIL,      /* 0x33 */
+        IOLINK_ISDU_ERROR_IDX_NOT_AVAIL,      /* 0xB3 */
+        IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL, /* 0x23 */
+        IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL, /* 0xA3 */
+        IOLINK_ISDU_ERROR_IDX_NOT_AVAIL,      /* 0x12 */
+        IOLINK_ISDU_ERROR_IDX_NOT_AVAIL,      /* 0x92 */
+        IOLINK_ISDU_ERROR_IDX_NOT_AVAIL,      /* 0x32 */
+        IOLINK_ISDU_ERROR_IDX_NOT_AVAIL,      /* 0xB2 */
+    };
+    const size_t vectors = sizeof(requests) / sizeof(requests[0]);
+
+    assert_int_equal(vectors, sizeof(expected) / sizeof(expected[0]));
+    g_truncated_changes = 0;
+
+    for (size_t vector = 0; vector < vectors; vector++) {
         iolink_isdu_ctx_t ctx;
+        iolink_od_app_t app = {.entries = entries, .count = 1U};
+        test_env_init(&g_od_env, NULL);
+        test_env_reset_params(&g_od_env);
         iolink_isdu_init(&ctx);
-        ctx.od = NULL;
+        test_isdu_bind_params(&ctx, &g_od_env);
+        iolink_isdu_bind_od(&ctx, &app, (iolink_app_t * IOLINK_NULLABLE) & target);
+
         const size_t length = (size_t) (requests[vector][0] & 0x0FU);
         for (size_t i = 0; i < length; i++) {
             iolink_isdu_od_write(&ctx, i == 0 ? IOLINK_FLOWCTRL_START : (uint8_t) i,
@@ -647,7 +692,27 @@ static void test_od_truncated_requests_never_execute(void** state)
         assert_true(ctx.response_negative);
         assert_int_equal(ctx.response_len, 2);
         assert_int_equal(ctx.response_buf[0], 0x80U);
+        assert_int_equal(ctx.response_buf[1], expected[vector]);
     }
+
+    /* 无副作用：表项从未被执行，目标值未变。 */
+    assert_int_equal(g_truncated_changes, 0);
+    assert_int_equal(target, 0x1234U);
+
+    /* 正控制：同一绑定下完整请求确实执行（证明上面的“无副作用”不是因为
+       请求根本没到达表项）。 */
+    iolink_isdu_ctx_t ctx;
+    iolink_od_app_t app = {.entries = entries, .count = 1U};
+    uint8_t buf[4] = {0U};
+    const uint8_t wire[2] = {0x00U, 0x07U};
+    test_env_init(&g_od_env, NULL);
+    test_env_reset_params(&g_od_env);
+    iolink_isdu_init(&ctx);
+    test_isdu_bind_params(&ctx, &g_od_env);
+    iolink_isdu_bind_od(&ctx, &app, (iolink_app_t * IOLINK_NULLABLE) & target);
+    assert_int_equal(od_write(&ctx, 0x0200U, 0U, wire, 2U, buf, sizeof(buf)), 0);
+    assert_int_equal(target, 0x0007U);
+    assert_int_equal(g_truncated_changes, 1);
 }
 
 /* STORAGE 标量：读写同一块应用变量，应用本地改值立即可见。 */
@@ -715,58 +780,90 @@ static void test_od_storage_string_round_trip(void** state)
     assert_int_equal(length, 3U);
 }
 
-/* on_change 拒绝时 STORAGE 标量回滚到写前值。 */
-static iolink_result_t reject_change(iolink_app_t* IOLINK_NULLABLE self,
-                                     const iolink_od_entry_t* entry, const uint8_t* data,
-                                     size_t len)
+/* validate 是唯一拒绝点：拒绝时不写后端，也不调用 on_change。 */
+static int g_write_hook_calls;
+static int g_write_validate_calls;
+
+static iolink_result_t rejecting_write_validate(iolink_app_t* IOLINK_NULLABLE self,
+                                                const iolink_od_entry_t* entry, const uint8_t* data,
+                                                size_t len)
 {
     (void) self;
     (void) entry;
     (void) data;
     (void) len;
+    g_write_validate_calls++;
     return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
 }
 
-static void test_od_storage_scalar_rollback(void** state)
+static iolink_result_t accepting_write_validate(iolink_app_t* IOLINK_NULLABLE self,
+                                                const iolink_od_entry_t* entry, const uint8_t* data,
+                                                size_t len)
 {
-    (void) state;
-    static uint16_t value = 5U;
-    static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0202U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
-                                    0xFFFFU, 0U, "RollbackScalar", &value, NULL, reject_change),
-    };
-    iolink_od_app_t app = {.entries = entries, .count = 1U};
-    iolink_od_ctx_t ctx = {.app = &app};
-    const uint8_t wire[2] = {0x00U, 0x07U};
-
-    assert_int_equal(iolink_od_write_value(&ctx, &entries[0], 0U, wire, 2U).code,
-                     IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
-    assert_int_equal(value, 5U);
+    (void) self;
+    (void) entry;
+    (void) data;
+    (void) len;
+    g_write_validate_calls++;
+    return iolink_result_ok(0U);
 }
 
-/* 字节串的 on_change 拒绝不回滚内容：拒绝应放在 validate。 */
-static void test_od_storage_string_on_change_keeps_value(void** state)
+static void counting_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                            const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) data;
+    (void) len;
+    g_write_hook_calls++;
+}
+
+static void test_od_write_hook_semantics(void** state)
 {
     (void) state;
-    static uint8_t buffer[8];
-    static uint8_t length;
-    static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_BYTES_STORAGE_EX(0x0212U, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                   IOLINK_OD_STORAGE_VOLATILE, 8U, "StringHook", buffer, &length,
-                                   NULL, reject_change),
+    static uint16_t rejected_value = 5U;
+    static uint16_t accepted_value = 0U;
+    static uint8_t trigger_value = 7U;
+    static const iolink_od_entry_t reject_entry[] = {
+        IOLINK_OD_SCALAR_STORAGE_EX(0x0202U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
+                                    0xFFFFU, 0U, "RejectedByValidate", &rejected_value,
+                                    rejecting_write_validate, counting_change),
     };
-    iolink_od_app_t app = {.entries = entries, .count = 1U};
-    iolink_od_ctx_t ctx = {.app = &app};
-    const uint8_t wire[6] = {'L', 'O', 'N', 'G', 'E', 'R'};
-    uint8_t out[8] = {0U};
+    static const iolink_od_entry_t accept_entry[] = {
+        IOLINK_OD_SCALAR_STORAGE_EX(0x0203U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
+                                    0xFFFFU, 0U, "AcceptedByValidate", &accepted_value,
+                                    accepting_write_validate, counting_change),
+    };
+    static const iolink_od_entry_t trigger_entry[] = {
+        IOLINK_OD_SCALAR_STORAGE_EX(0x0204U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_WO,
+                                    IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
+                                    "TriggerOnlyHook", &trigger_value, NULL, counting_change),
+    };
+    iolink_od_ctx_t ctx = {0};
+    const uint8_t wire[2] = {0x00U, 0x07U};
+    const uint8_t one = 1U;
 
-    assert_int_equal(iolink_od_write_value(&ctx, &entries[0], 0U, wire, sizeof(wire)).code,
+    g_write_hook_calls = 0;
+    g_write_validate_calls = 0;
+    assert_int_equal(iolink_od_write_value(&ctx, &reject_entry[0], 0U, wire, 2U).code,
                      IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
-    assert_int_equal(length, sizeof(wire));
-    const iolink_result_t read = iolink_od_read_value(&ctx, &entries[0], 0U, out, sizeof(out));
-    assert_int_equal(read.len, sizeof(wire));
-    assert_memory_equal(out, wire, sizeof(wire));
+    assert_int_equal(rejected_value, 5U);
+    assert_int_equal(g_write_validate_calls, 1);
+    assert_int_equal(g_write_hook_calls, 0);
+
+    assert_true(
+        iolink_result_succeeded(iolink_od_write_value(&ctx, &accept_entry[0], 0U, wire, 2U)));
+    assert_int_equal(accepted_value, 7U);
+    assert_int_equal(g_write_validate_calls, 2);
+    assert_int_equal(g_write_hook_calls, 1);
+
+    g_write_hook_calls = 0;
+    assert_true(
+        iolink_result_succeeded(iolink_od_write_value(&ctx, &trigger_entry[0], 0U, &one, 1U)));
+    assert_int_equal(trigger_value, 7U);
+    assert_int_equal(g_write_hook_calls, 1);
 }
 
 /* 恢复路径绕过 validate/on_change，只写后端。 */
@@ -784,16 +881,14 @@ static iolink_result_t restore_validate(iolink_app_t* IOLINK_NULLABLE self,
     return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
 }
 
-static iolink_result_t restore_change(iolink_app_t* IOLINK_NULLABLE self,
-                                      const iolink_od_entry_t* entry, const uint8_t* data,
-                                      size_t len)
+static void restore_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                           const uint8_t* data, size_t len)
 {
     (void) self;
     (void) entry;
     (void) data;
     (void) len;
     g_restore_hooks++;
-    return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
 }
 
 static iolink_result_t restore_handler_write(iolink_app_t* IOLINK_NULLABLE self,
@@ -864,7 +959,7 @@ static void test_od_restore_value_paths(void** state)
         iolink_od_restore_value(&ctx, &entries[3], 0U, too_long, sizeof(too_long)).code,
         IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
     assert_int_equal(iolink_od_restore_value(&ctx, &entries[0], 0U, wire, 1U).code,
-                     IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+                     IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
 
     /* 内建处理器与无效上下文：恢复路径不处理。 */
     const iolink_od_entry_t* builtin = iolink_od_find(NULL, IOLINK_IDX_SYSTEM_COMMAND, 0U);
@@ -978,9 +1073,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_value_layer_edges, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_storage_scalar_round_trip, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_storage_string_round_trip, od_setup, od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_storage_scalar_rollback, od_setup, od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_storage_string_on_change_keeps_value, od_setup,
-                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_write_hook_semantics, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_restore_value_paths, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_storage_backend_edges, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_index_domain_routing, od_setup, od_teardown),

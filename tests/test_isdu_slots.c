@@ -72,8 +72,8 @@ static void cut_feed_then_start(void)
 }
 
 /** @brief 切点动作：注入了什么就什么都不做（对照组）。 */
-static iolink_result_t on_change_a(iolink_app_t* IOLINK_NULLABLE self,
-                                   const iolink_od_entry_t* entry, const uint8_t* data, size_t len)
+static void on_change_a(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                        const uint8_t* data, size_t len)
 {
     (void) self;
     (void) entry;
@@ -82,7 +82,6 @@ static iolink_result_t on_change_a(iolink_app_t* IOLINK_NULLABLE self,
     if (s_cut_hook != NULL) {
         s_cut_hook();
     }
-    return iolink_result_ok(0U);
 }
 
 static const iolink_od_entry_t k_entries[3] = {
