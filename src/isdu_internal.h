@@ -61,7 +61,7 @@ void isdu_abandon_write(iolink_isdu_ctx_t* ctx);
  * 独占，因此本函数只在该上下文（或单上下文集成里的同一调用栈）中调用。
  */
 void isdu_write_abort(iolink_isdu_ctx_t* ctx);
-void isdu_factory_reset(iolink_isdu_ctx_t* ctx);
+
 /** @} */
 
 /** @name isdu_cmd.c */

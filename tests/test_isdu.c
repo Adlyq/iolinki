@@ -330,6 +330,8 @@ static void test_system_cmd_factory_restore(void** state)
 
     iolink_isdu_process(&ctx);
 
+    assert_true(ctx.factory_reset_pending);
+
     /* 校验成功应答（空）。 */
     uint8_t resp_buf[1];
     assert_int_equal(isdu_collect_response(&ctx, resp_buf, sizeof(resp_buf)), 0); /* 无数据 */
@@ -610,7 +612,15 @@ static void test_isdu_data_storage_image_round_trip(void** state)
     iolink_isdu_process(&ctx);
     uint8_t image[IOLINK_DS_IMAGE_MAX];
     int img_len = isdu_collect_response(&ctx, image, sizeof(image));
-    assert_true(img_len > 0);
+    /* 正向应答的长度与内容都必须精确：整个镜像，而不是"有数据"。
+       记录布局：[Index(2)][Subindex(1)][Length(1)][Data]。 */
+    assert_int_equal(img_len, (int) ds.image_len);
+    assert_int_equal(img_len, 3 * 4 + (int) strlen(app));
+    static const uint8_t head[] = {0x00U, 0x18U, 0x00U, 0x07U};
+    assert_memory_equal(image, head, sizeof(head));
+    assert_memory_equal(&image[sizeof(head)], app, strlen(app));
+    assert_int_equal(image[sizeof(head) + strlen(app)], 0x00U); /* FunctionTag 索引高字节 */
+    assert_int_equal(image[sizeof(head) + strlen(app) + 1U], 0x19U);
 
     /* 清空参数。 */
     test_params_factory_reset(test_env_params(&g_test_env));
@@ -1465,8 +1475,37 @@ static void test_isdu_dpp1_system_command(void** state)
     assert_int_equal(ctx.response_len, 0U);
 }
 
-/* 使用绑定到所供给事件引擎的新 ISDU 上下文读取
- * DeviceStatus/DetailedDeviceStatus。 */
+/* 7.3.5.3：DPP1 SystemCommand 执行时丢弃主泵已暂存的 ISDU 应答。 */
+static void test_isdu_dpp1_system_command_discards_stale_response(void** state)
+{
+    (void) state;
+    iolink_isdu_ctx_t ctx;
+    test_env_init(&g_test_env, NULL);
+    test_env_reset_params(&g_test_env);
+    iolink_isdu_init(&ctx);
+    test_isdu_bind_params(&ctx, &g_test_env);
+
+    /* 先读 VendorName：应答已暂存，尚未送出。 */
+    uint8_t stale[IOLINK_ISDU_BUFFER_SIZE] = {0U};
+    bool busy = false;
+    assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_VENDOR_NAME, 0U), 1);
+    iolink_isdu_process(&ctx);
+    assert_true(ctx.response_len > 0U);
+    assert_int_equal(ctx.state, ISDU_STATE_RESPONSE_READY);
+    assert_true(iolink_isdu_snapshot_response(&ctx, &busy, stale, sizeof(stale)) > 0U);
+    assert_false(busy);
+
+    /* 0x80 执行后不得留下任何应答。 */
+    iolink_isdu_execute_system_command(&ctx, IOLINK_CMD_DEVICE_RESET);
+    assert_true(ctx.reset_pending);
+    assert_int_equal(ctx.response_len, 0U);
+    assert_int_equal(ctx.state, ISDU_STATE_IDLE);
+    uint8_t byte = 0xFFU;
+    assert_int_equal(iolink_isdu_get_response_byte(&ctx, &byte), 0);
+    assert_int_equal(iolink_isdu_snapshot_response(&ctx, &busy, stale, sizeof(stale)), 0U);
+    assert_false(busy);
+}
+
 static int read_events_index(iolink_events_ctx_t* events, uint16_t index, uint8_t* out,
                              size_t out_size)
 {
@@ -1735,6 +1774,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_isdu_ds_command_sequence, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_isdu_subindexed_objects, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_isdu_dpp1_system_command, test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_isdu_dpp1_system_command_discards_stale_response,
+                                        test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_isdu_dds_subindices, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_isdu_dds_keeps_cleared_event_until_disappear,
                                         test_setup, test_teardown),

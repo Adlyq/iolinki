@@ -316,27 +316,31 @@ static void test_conformance_0146_illegal_download(void** state)
         0);
     assert_int_equal(original_len, sizeof(original));
 
-    assert_int_equal(iolink_ds_handle_ds_command(ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0U), 0);
-
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
-    ctx.ds_ctx = ds;
-    ctx.od = app.config.od;
+    uint8_t response[8];
+
+    /* 全流程走线上 ISDU：DownloadStart -> 合法参数（暂存）-> 非法结构
+       （0x8033，毒化传输）-> DownloadEnd。结束命令的错误必须在线路上
+       表现为 0x8041，而不只是内部返回值 -4。 */
+    make_isdu_ctx(&app, &ctx);
+    const uint8_t start = IOLINK_CMD_PARAM_DOWNLOAD_START;
+    assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &start, 1U), 1);
+    iolink_isdu_process(&ctx);
+    assert_int_equal(isdu_collect_response(&ctx, response, sizeof(response)), 0);
+    assert_int_equal(ds->state, IOLINK_DS_STATE_DOWNLOADING);
 
     uint8_t valid[CONFORMANCE_CONFIG1_MAX];
     (void) memset(valid, 0x5A, sizeof(valid));
+    make_isdu_ctx(&app, &ctx);
     assert_int_equal(isdu_send_write_request(&ctx, CONFORMANCE_CONFIG1_INDEX, 0U, valid,
                                              (uint8_t) sizeof(valid)),
                      1);
     iolink_isdu_process(&ctx);
-    uint8_t response[8];
     assert_int_equal(isdu_collect_response(&ctx, response, sizeof(response)), 0);
 
     uint8_t illegal[CONFORMANCE_CONFIG1_MAX + 1U];
     (void) memset(illegal, 0x6B, sizeof(illegal));
-    iolink_isdu_init(&ctx);
-    ctx.ds_ctx = ds;
-    ctx.od = app.config.od;
+    make_isdu_ctx(&app, &ctx);
     assert_int_equal(isdu_send_write_request(&ctx, CONFORMANCE_CONFIG1_INDEX, 0U, illegal,
                                              (uint8_t) sizeof(illegal)),
                      1);
@@ -345,7 +349,14 @@ static void test_conformance_0146_illegal_download(void** state)
     assert_int_equal(response[0], 0x80U);
     assert_int_equal(response[1], IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
 
-    assert_int_equal(iolink_ds_handle_ds_command(ds, IOLINK_CMD_PARAM_DOWNLOAD_END, 0U), -4);
+    make_isdu_ctx(&app, &ctx);
+    const uint8_t end = IOLINK_CMD_PARAM_DOWNLOAD_END;
+    assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &end, 1U), 1);
+    iolink_isdu_process(&ctx);
+    uint8_t end_response[8] = {0U};
+    assert_int_equal(isdu_collect_response(&ctx, end_response, sizeof(end_response)), 2);
+    assert_int_equal(end_response[0], 0x80U);
+    assert_int_equal(end_response[1], IOLINK_ISDU_ERROR_PARAM_INCONSISTENT); /* 0x41 */
     assert_int_equal(ds->state, IOLINK_DS_STATE_IDLE);
 
     uint8_t readback[CONFORMANCE_CONFIG1_MAX];

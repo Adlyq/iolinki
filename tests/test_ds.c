@@ -31,16 +31,37 @@ static iolink_test_env_t g_test_env;
 
 #include "conformance_test.h"
 
+/** @brief 测试侧独立 Fletcher-32（Table B.10 的 Parameter_Checksum 口径）。 */
+static uint32_t test_fletcher32(const uint8_t* data, size_t len)
+{
+    uint32_t sum1 = 0U;
+    uint32_t sum2 = 0U;
+    for (size_t i = 0U; i < len; i++) {
+        sum1 = (sum1 + (uint32_t) data[i]) % 65535U;
+        sum2 = (sum2 + sum1) % 65535U;
+    }
+    return (sum2 << 16U) | sum1;
+}
+
 static void test_ds_checksum(void** state)
 {
     (void) state;
+    /* 固定向量：0x0014000A 由 {01,02,03,04} 的 Fletcher-32 定义，
+     * 不从生产实现推导期望值。 */
     uint8_t data[] = {0x01, 0x02, 0x03, 0x04};
+    assert_int_equal(test_fletcher32(data, sizeof(data)), 0x0014000AU);
+    assert_int_equal(iolink_ds_calc_checksum(data, sizeof(data)), 0x0014000AU);
+
+    /* 重复计算稳定，且与测试侧独立实现一致。 */
     uint32_t cs1 = iolink_ds_calc_checksum(data, sizeof(data));
     uint32_t cs2 = iolink_ds_calc_checksum(data, sizeof(data));
     assert_int_equal(cs1, cs2);
+    assert_int_equal(cs1, test_fletcher32(data, sizeof(data)));
 
     data[0] = 0xAA;
     uint32_t cs3 = iolink_ds_calc_checksum(data, sizeof(data));
+    assert_int_equal(test_fletcher32(data, sizeof(data)), 0x02B800B3U);
+    assert_int_equal(cs3, 0x02B800B3U);
     assert_int_not_equal(cs1, cs3);
 }
 
@@ -98,6 +119,90 @@ static void test_ds_auto_processed_by_device_pump(void** state)
     assert_int_equal(iolink_device_get_ds_ctx(&dev.ctx)->state, IOLINK_DS_STATE_UPLOADING);
 }
 
+/* iolink_device_init() 把设备身份里的 access_locks 同步到 DS 引擎：开机
+ * DS 锁生效时 State_Property 为 0x06，request_upload 只置位 DS_UPLOAD_FLAG
+ * 并扣住事件；解锁后由设备泵补发一次。 */
+static void test_ds_boot_lock_holds_upload_event(void** state)
+{
+    (void) state;
+    iolink_device_info_t identity = *iolink_test_identity();
+    iolink_device_info_ctx_t info_ctx;
+    iolink_test_device_t dev;
+    iolink_event_t ev;
+
+    identity.access_locks = IOLINK_LOCK_DS;
+    assert_int_equal(iolink_device_info_ctx_init(&info_ctx, &identity), 0);
+
+    (void) memset(&dev, 0, sizeof(dev));
+    dev.cfg.phy = &g_phy_mock;
+    dev.cfg.app = iolink_test_default_app();
+    dev.cfg.device_info = &identity;
+    test_params_init(&dev.params, &info_ctx);
+    dev.cfg.od = test_params_od(&dev.params);
+    dev.stack.m_seq_type = IOLINK_M_SEQ_TYPE_0;
+    dev.stack.min_cycle_time = 0U;
+    dev.stack.od_width = 1U;
+    dev.cfg.stack = &dev.stack;
+
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_device_init(&dev.ctx, &dev.cfg), 0);
+
+    iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+    iolink_events_ctx_t* events = iolink_device_get_events_ctx(&dev.ctx);
+    assert_non_null(ds);
+    assert_non_null(events);
+    assert_int_equal(ds->access_locks, IOLINK_LOCK_DS);
+    assert_int_equal(iolink_ds_state_property(ds), 0x06U);
+
+    iolink_ds_request_upload(ds);
+    assert_int_equal(iolink_ds_state_property(ds), 0x86U);
+    assert_true(ds->upload_held);
+    assert_false(ds->upload_event_pending);
+    iolink_device_process(&dev.ctx);
+    assert_false(ds->upload_event_pending);
+    assert_false(iolink_events_pending(events));
+
+    /* 解锁补发被扣住的 DS_UPLOAD_REQ。 */
+    iolink_ds_apply_access_locks(ds, 0U);
+    assert_false(ds->upload_held);
+    assert_true(ds->upload_event_pending);
+    iolink_device_process(&dev.ctx);
+    assert_true(iolink_events_pop(events, &ev));
+    assert_int_equal(ev.code, IOLINK_EVENTCODE_DS_UPLOAD_REQUEST);
+    assert_int_equal(iolink_ds_state_property(ds) & 0x06U, 0U);
+}
+
+/* 同一个挂起事件只投递一次：连续两次设备泵调用不会重复产生
+ * DS_UPLOAD_REQ。 */
+static void test_ds_upload_req_delivered_once(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    iolink_event_t ev;
+
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init(&dev, NULL, NULL), 0);
+
+    iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+    iolink_events_ctx_t* events = iolink_device_get_events_ctx(&dev.ctx);
+    assert_non_null(ds);
+    assert_non_null(events);
+
+    iolink_ds_request_upload(ds);
+    assert_true(ds->upload_event_pending);
+
+    iolink_device_process(&dev.ctx);
+    assert_false(ds->upload_event_pending);
+    assert_true(iolink_events_pop(events, &ev));
+    assert_int_equal(ev.code, IOLINK_EVENTCODE_DS_UPLOAD_REQUEST);
+    assert_false(iolink_events_pending(events));
+
+    iolink_device_process(&dev.ctx);
+    assert_false(iolink_events_pop(events, &ev));
+}
+
 static void test_ds_commands_locked(void** state)
 {
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0156");
@@ -111,14 +216,27 @@ static void test_ds_commands_locked(void** state)
     assert_int_equal(ret, -2); /* 访问被拒绝 */
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
 
-    /* 2. 在锁定状态下尝试 Upload Start（读）——通常应通过？
-       规范：访问锁通常适用于参数写入（Index 2）。
-       Data Storage 上传是从设备读取，因此或许允许？
-       我们实现的代码只对 Download（写）检查锁定。
-    */
+    /* 2. Table 100：DSLocked 下任何 DS_Command 都回 0x8023，上传也不例外。 */
     ret = iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_UPLOAD_START, IOLINK_LOCK_DS);
-    assert_int_equal(ret, 0); /* 成功 */
+    assert_int_equal(ret, -2);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+
+    ret = iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_UPLOAD_END, IOLINK_LOCK_DS);
+    assert_int_equal(ret, -2);
+    ret = iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_END, IOLINK_LOCK_DS);
+    assert_int_equal(ret, -2);
+    ret = iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_BREAK, IOLINK_LOCK_DS);
+    assert_int_equal(ret, -2);
+
+    /* Table B.10：锁定时 State_Property 位 1-2 = 0b11。 */
+    assert_int_equal(iolink_ds_state_property(&ds), 0x06U);
+    assert_false(ds.upload_event_pending);
+
+    /* 解锁后恢复正常的 DS 命令处理。 */
+    ret = iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_UPLOAD_START, 0U);
+    assert_int_equal(ret, 0);
     assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOAD_REQ);
+    assert_int_equal(iolink_ds_state_property(&ds), 0x02U);
 }
 
 static void test_ds_commands_unlocked(void** state)
@@ -321,6 +439,61 @@ static iolink_od_app_t k_vendor_app = {
     .count = sizeof(k_vendor_entries) / sizeof(k_vendor_entries[0]),
 };
 
+/* 表项默认值超出自身范围：写路径以 PAR_VALOUTOFRNG（0x30）拒绝。
+ * 用于验证工厂复位不会在该表项上停住，后续表项仍被复位。 */
+#define FACTORY_FAIL_IDX 0x0060U
+#define FACTORY_OK_IDX 0x0061U
+static uint8_t g_factory_fail_value;
+static uint8_t g_factory_ok_value;
+
+static const iolink_od_entry_t k_factory_continue_entries[] = {
+    IOLINK_OD_SCALAR_STORAGE(FACTORY_FAIL_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 5U, 10U, 1U,
+                             "FailingDefault", &g_factory_fail_value),
+    IOLINK_OD_SCALAR_STORAGE(FACTORY_OK_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, 7U, "ResetOk",
+                             &g_factory_ok_value),
+};
+
+static const iolink_od_app_t k_factory_continue_app = {
+    .entries = k_factory_continue_entries,
+    .count = sizeof(k_factory_continue_entries) / sizeof(k_factory_continue_entries[0]),
+};
+
+/* HANDLER 表项不归库的工厂复位管理：保持写前值，复位返回 0，由应用的
+ * on_reset(IOLINK_RESET_FACTORY/BACK_TO_BOX) 恢复。 */
+static void test_ds_factory_reset_skips_handler_entries(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+    static const uint8_t value[] = {0x11U, 0x22U, 0x33U};
+
+    iolink_ds_init(&ds);
+    iolink_ds_bind_sources(&ds, &k_vendor_app, NULL);
+    g_vendor_param_len = sizeof(value);
+    (void) memcpy(g_vendor_param, value, sizeof(value));
+
+    assert_int_equal(iolink_ds_factory_reset(&ds), 0);
+    assert_int_equal(g_vendor_param_len, sizeof(value));
+    assert_memory_equal(g_vendor_param, value, sizeof(value));
+}
+
+/* 部分表项失败后继续：失败项保持原值，返回第一个错误；其后的表项仍复位。 */
+static void test_ds_factory_reset_continues_after_failure(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+
+    iolink_ds_init(&ds);
+    iolink_ds_bind_sources(&ds, &k_factory_continue_app, NULL);
+    g_factory_fail_value = 3U;
+    g_factory_ok_value = 42U;
+
+    assert_int_equal(iolink_ds_factory_reset(&ds), IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
+    assert_int_equal(g_factory_fail_value, 3U);
+    assert_int_equal(g_factory_ok_value, 7U);
+}
+
 static void test_ds_vendor_param_set_round_trip(void** state)
 {
     (void) state;
@@ -391,7 +564,7 @@ static void test_ds_download_recovery(void** state)
     img[p++] = 0x00;
     img[p++] = 0x01;
     img[p++] = 0xAB;
-    uint32_t downloaded_cs = iolink_ds_calc_checksum(img, p);
+    uint32_t downloaded_cs = test_fletcher32(img, p);
 
     assert_int_equal(iolink_ds_apply_image(&ds, img, p), 0);
 
@@ -711,10 +884,43 @@ static void ds_assert_image_record(const uint8_t* img, size_t len, uint16_t inde
     assert_memory_equal(value, expected, strlen(expected));
 }
 
-/* 期望帧用例：DataStorageIndex 子索引 0 的旧式整镜像载荷是运行时
- * 兼容位。严格路径读拼接记录（10+3n 字节），兼容路径直接返回整镜像；
- * 写操作在严格路径被 WRITE_PROTECTED 拒绝，兼容路径被接受。
- * 这条用例取代了已退出差分门的 ds_legacy_sub0 配置。 */
+/* A17：上传处于活动状态时再次 UploadStart 会重建镜像，Data_Storage_Size
+ * 与 Parameter_Checksum 必须反映最新参数集合，而不是第一次上传时的集合。 */
+static void test_upload_start_restart_refreshes_current_set(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+    iolink_test_params_t* params;
+
+    test_env_init(&g_test_env, NULL);
+    test_env_reset_params(&g_test_env);
+    params = test_env_params(&g_test_env);
+    iolink_ds_init(&ds);
+    iolink_ds_bind_sources(&ds, test_params_od(params), NULL);
+
+    assert_int_equal(
+        test_params_write(params, IOLINK_IDX_LOCATION_TAG, 0U, (const uint8_t*) "AAAA", 4U).code,
+        0);
+    assert_int_equal(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_UPLOAD_START, 0U), 0);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOAD_REQ);
+
+    const uint32_t first_size = iolink_ds_size(&ds);
+    const uint32_t first_checksum = ds.current_checksum;
+    assert_true(first_size > 0U);
+    ds_assert_image_record(ds.image, ds.image_len, IOLINK_IDX_LOCATION_TAG, "AAAA");
+
+    /* 上传仍活动：本地参数集变长，再次 UploadStart 重建镜像。 */
+    assert_int_equal(
+        test_params_write(params, IOLINK_IDX_LOCATION_TAG, 0U, (const uint8_t*) "BBBBBBB", 7U).code,
+        0);
+    assert_int_equal(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_UPLOAD_START, 0U), 0);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOAD_REQ);
+
+    assert_int_equal(iolink_ds_size(&ds), first_size + 3U);
+    assert_int_not_equal(ds.current_checksum, first_checksum);
+    ds_assert_image_record(ds.image, ds.image_len, IOLINK_IDX_LOCATION_TAG, "BBBBBBB");
+}
+
 static int ds_fixture_read_sub0_with_caps(ds_fixture_t* f, const iolink_caps_t* caps, uint8_t* buf,
                                           size_t cap)
 {
@@ -824,7 +1030,7 @@ static void test_ds_0077_full_upload_via_index_list(void** state)
     const uint32_t checksum = ((uint32_t) record[6] << 24) | ((uint32_t) record[7] << 16) |
                               ((uint32_t) record[8] << 8) | (uint32_t) record[9];
     assert_int_equal(size, f.ds.image_len);
-    assert_int_equal(checksum, iolink_ds_calc_checksum(f.ds.image, f.ds.image_len));
+    assert_int_equal(checksum, test_fletcher32(f.ds.image, f.ds.image_len));
     assert_memory_equal(&record[10], expected_list, sizeof(expected_list));
     assert_int_equal(ds_fixture_read_u32(&f, 3U), size);
     assert_int_equal(ds_fixture_read_u32(&f, 4U), checksum);
@@ -959,8 +1165,7 @@ static void test_ds_0080_local_change_upload(void** state)
     ds_assert_image_record(f.ds.image, f.ds.image_len, IOLINK_IDX_APPLICATION_TAG, "LOCAL");
     ds_assert_image_record(f.ds.image, f.ds.image_len, IOLINK_IDX_FUNCTION_TAG, "TEACH");
     ds_assert_image_record(f.ds.image, f.ds.image_len, IOLINK_IDX_LOCATION_TAG, "PANEL");
-    assert_int_equal(ds_fixture_read_u32(&f, 4U),
-                     iolink_ds_calc_checksum(f.ds.image, f.ds.image_len));
+    assert_int_equal(ds_fixture_read_u32(&f, 4U), test_fletcher32(f.ds.image, f.ds.image_len));
     assert_int_equal(ds_fixture_ds_command(&f, 0x02U, resp, sizeof(resp)), 0);
     assert_int_equal(iolink_ds_state_property(&f.ds) & 0x80U, 0U);
 }
@@ -1127,12 +1332,16 @@ int main(void)
         cmocka_unit_test(test_ds_checksum),
         cmocka_unit_test(test_ds_state_transitions),
         cmocka_unit_test(test_ds_auto_processed_by_device_pump),
+        cmocka_unit_test(test_ds_boot_lock_holds_upload_event),
+        cmocka_unit_test(test_ds_upload_req_delivered_once),
         cmocka_unit_test(test_ds_commands_locked),
         cmocka_unit_test(test_ds_commands_unlocked),
         cmocka_unit_test(test_ds_param_round_trip),
         cmocka_unit_test(test_ds_bound_params_restore_device_context_only),
         cmocka_unit_test(test_ds_apply_rejects_truncated),
         cmocka_unit_test(test_ds_vendor_param_set_round_trip),
+        cmocka_unit_test(test_ds_factory_reset_skips_handler_entries),
+        cmocka_unit_test(test_ds_factory_reset_continues_after_failure),
         cmocka_unit_test(test_ds_entry_block_len_bounds_value),
         cmocka_unit_test(test_ds_download_end_error_classification),
         cmocka_unit_test(test_ds_download_end_without_staging_buffer),
@@ -1141,6 +1350,7 @@ int main(void)
         cmocka_unit_test(test_ds_download_recovery),
         cmocka_unit_test(test_ds_apply_precheck_rejects_before_write),
         cmocka_unit_test(test_ds_legacy_sub0_is_runtime_compat),
+        cmocka_unit_test(test_upload_start_restart_refreshes_current_set),
         cmocka_unit_test(test_ds_0077_full_upload_via_index_list),
         cmocka_unit_test(test_ds_0078_upload_set2_after_store),
         cmocka_unit_test(test_ds_0079_no_write_store_timeout),

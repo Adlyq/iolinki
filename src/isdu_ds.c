@@ -170,6 +170,9 @@ static void handle_data_storage(iolink_isdu_ctx_t* ctx)
         return;
     }
 
+    /* State_Property 与 DS_Command 的锁判定使用同一份锁状态（Table 100）。 */
+    iolink_ds_apply_access_locks(ds, isdu_access_locks(ctx));
+
     if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_WRITE) {
         if (sub == 0U) {
             isdu_ds_write_sub0(ctx, ds);
@@ -231,11 +234,16 @@ bool isdu_reject_ds_access(iolink_isdu_ctx_t* ctx)
 /** @brief SystemCommand 索引：只写的命令字节。
  *
  * 读请求由表项访问标志在 @ref isdu_entry_allowed 中拒绝，因此这里只
- * 处理写入。 */
+ * 处理写入。SystemCommand 是单八位组对象：零长度回 VAL_LEN_UNDRUN，
+ * 多字节回 VAL_LEN_OVRRUN，都不执行任何命令（无副作用）。 */
 static void isdu_handle_system_command_index(iolink_isdu_ctx_t* ctx)
 {
     if (ctx->buffer_idx == 0U) {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
+        return;
+    }
+    if (ctx->buffer_idx > 1U) {
+        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
         return;
     }
     handle_system_command(ctx, ctx->buffer[0]);

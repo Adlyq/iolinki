@@ -306,39 +306,49 @@ static void test_0131_detailed_device_status_active_after_restart(void** state)
 {
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0131");
     (void) state;
-    test_env_init(&g_test_env, NULL);
-    test_env_reset_params(&g_test_env);
-    iolink_events_ctx_t events;
-    iolink_events_init(&events);
-    iolink_isdu_ctx_t ctx;
+    const char* nvm = unique_nvm_path("0131");
+    (void) remove(nvm);
 
-    iolink_event_trigger(&events, 0x8C10U, IOLINK_EVENT_TYPE_WARNING);
-    iolink_isdu_init(&ctx);
-    test_isdu_bind_params(&ctx, &g_test_env);
-    ctx.event_ctx = &events;
-    assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U), 1);
-    iolink_isdu_process(&ctx);
+    conformance_device_t app;
+    assert_int_equal(conformance_device_init(
+                         &app, conformance_profile_get(CONFORMANCE_PROFILE_FULL), &k_noop_phy, nvm),
+                     0);
+
+    iolink_isdu_ctx_t ctx;
     uint8_t before[64] = {0U};
-    const int before_len = isdu_collect_response(&ctx, before, sizeof(before));
-    assert_true(before_len >= 3);
-    assert_int_equal(before_len % 3, 0);
+    make_isdu_ctx(&app, &ctx);
+    assert_int_equal(isdu_read(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, before, sizeof(before)),
+                     0);
+
+    /* 真实实例上刺激一次事件，再从 DetailedDeviceStatus 读回。 */
+    assert_int_equal(conformance_device_inject_event(&app, 0x8C10U, IOLINK_EVENT_TYPE_WARNING), 0);
+    make_isdu_ctx(&app, &ctx);
+    const int before_len =
+        isdu_read(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, before, sizeof(before));
+    assert_int_equal(before_len, 3);
     assert_int_equal(before[0], 0xE4U); /* appears | warning | application */
     assert_int_equal(before[1], 0x8CU);
     assert_int_equal(before[2], 0x10U);
 
-    /* 断电/上电：易失的事件内存被重新初始化，仍处于活动状态的
-       事件由应用重新宣告。 */
-    iolink_events_init(&events);
-    iolink_event_trigger(&events, 0x8C10U, IOLINK_EVENT_TYPE_WARNING);
-    iolink_isdu_init(&ctx);
-    test_isdu_bind_params(&ctx, &g_test_env);
-    ctx.event_ctx = &events;
-    assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U), 1);
-    iolink_isdu_process(&ctx);
+    /* 真实断电/上电：易失的事件存储器被重新初始化，DDS 变空。 */
+    assert_int_equal(conformance_device_power_cycle(&app, &k_noop_phy, nvm), 0);
+    uint8_t after_restart[64] = {0U};
+    make_isdu_ctx(&app, &ctx);
+    assert_int_equal(isdu_read(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, after_restart,
+                               sizeof(after_restart)),
+                     0);
+
+    /* 应用重新宣告仍处于活动状态的事件：重启后的记录与重启前一致。 */
+    assert_int_equal(conformance_device_inject_event(&app, 0x8C10U, IOLINK_EVENT_TYPE_WARNING), 0);
     uint8_t after[64] = {0U};
-    const int after_len = isdu_collect_response(&ctx, after, sizeof(after));
+    make_isdu_ctx(&app, &ctx);
+    const int after_len =
+        isdu_read(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, after, sizeof(after));
     assert_int_equal(after_len, before_len);
     assert_memory_equal(after, before, (size_t) before_len);
+
+    conformance_device_close(&app);
+    (void) remove(nvm);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -519,7 +529,6 @@ static void test_0316_device_reset_sequence(void** state)
     const char* nvm = unique_nvm_path("0316");
     setup_mock_phy();
     will_return(mock_phy_init, 0);
-    will_return(mock_phy_init, 0);
     conformance_device_t app;
     conformance_open(&app, nvm, &g_phy_mock);
     move_to_operate_ctx(&app.device);
@@ -528,10 +537,29 @@ static void test_0316_device_reset_sequence(void** state)
     const conformance_reset_observation_t* obs = conformance_device_reset_observation(&app);
     const uint32_t startup_before = obs->startup_count;
 
-    uint8_t before[CONFORMANCE_CONFIG1_MAX];
-    size_t before_len = sizeof(before);
+    uint8_t default_config1[CONFORMANCE_CONFIG1_MAX];
+    size_t default_len = sizeof(default_config1);
+    assert_int_equal(conformance_device_read_param(&app, CONFORMANCE_CONFIG1_INDEX, 0U,
+                                                   default_config1, &default_len),
+                     0);
+    assert_int_equal(default_len, CONFORMANCE_CONFIG1_MAX);
+    assert_int_equal(default_config1[0], 0x49U); /* 独立字面量：默认镜像 */
+
+    /* 写一个非默认 Config1；复位与电源循环都必须保留它，而不是回到
+       默认镜像（仅比较“前后相等”会让默认值掩盖丢失）。 */
+    uint8_t custom[CONFORMANCE_CONFIG1_MAX];
+    (void) memset(custom, 0x6C, sizeof(custom));
     assert_int_equal(
-        conformance_device_read_param(&app, CONFORMANCE_CONFIG1_INDEX, 0U, before, &before_len), 0);
+        conformance_device_write_param(&app, CONFORMANCE_CONFIG1_INDEX, 0U, custom, sizeof(custom)),
+        0);
+    uint8_t written[CONFORMANCE_CONFIG1_MAX];
+    size_t written_len = sizeof(written);
+    assert_int_equal(
+        conformance_device_read_param(&app, CONFORMANCE_CONFIG1_INDEX, 0U, written, &written_len),
+        0);
+    assert_memory_equal(written, custom, sizeof(custom));
+    assert_false(conformance_device_is_default_state(&app));
+
     const uint16_t vendor_id = app.profile->identity->vendor_id;
     const uint32_t device_id = app.profile->identity->device_id;
     const uint8_t revision_id = app.profile->identity->revision_id;
@@ -541,26 +569,51 @@ static void test_0316_device_reset_sequence(void** state)
     assert_int_equal(obs->device_reset_count, 1U);
     assert_int_equal(obs->last_reset_reason, CONFORMANCE_RESET_DEVICE);
 
-    /* 复位之后恰好有一次通信启动序列。 */
-    assert_int_equal(conformance_device_power_cycle(&app, &g_phy_mock, nvm), 0);
-    assert_int_equal(obs->startup_count, startup_before + 1U);
+    /* DeviceReset 保留参数：非默认值在复位后仍然可读。 */
+    uint8_t retained[CONFORMANCE_CONFIG1_MAX];
+    size_t retained_len = sizeof(retained);
+    assert_int_equal(
+        conformance_device_read_param(&app, CONFORMANCE_CONFIG1_INDEX, 0U, retained, &retained_len),
+        0);
+    assert_memory_equal(retained, custom, sizeof(custom));
 
-    /* RID、DID 和选定的参数在重启后保持不变。 */
-    assert_int_equal(app.profile->identity->vendor_id, vendor_id);
-    assert_int_equal(app.profile->identity->device_id, device_id);
-    assert_int_equal(app.profile->identity->revision_id, revision_id);
+    /* 电源循环落在库边界：应用的参数存储（本例的 app->config1）充当
+       NVM，跨上电保留。conformance_device_power_cycle() 会 memset 整个
+       应用对象（该 fixture 没有 NVM 后端），无法表达掉电保留。 */
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_device_init(&app.device, &app.config), 0);
+    assert_int_equal(iolink_device_get_state(&app.device), IOLINK_DLL_STATE_STARTUP);
 
     uint8_t after[CONFORMANCE_CONFIG1_MAX];
     size_t after_len = sizeof(after);
     assert_int_equal(
         conformance_device_read_param(&app, CONFORMANCE_CONFIG1_INDEX, 0U, after, &after_len), 0);
-    assert_int_equal(after_len, before_len);
-    assert_memory_equal(after, before, sizeof(before));
+    assert_int_equal(after_len, CONFORMANCE_CONFIG1_MAX);
+    assert_memory_equal(after, custom, sizeof(custom));
+
+    /* RID、DID 保持不变；重连后经 ISDU 仍读到同一个非默认 Config1。 */
+    assert_int_equal(app.profile->identity->vendor_id, vendor_id);
+    assert_int_equal(app.profile->identity->device_id, device_id);
+    assert_int_equal(app.profile->identity->revision_id, revision_id);
+
+    move_to_operate_ctx(&app.device);
+    assert_int_equal(iolink_device_get_state(&app.device), IOLINK_DLL_STATE_OPERATE);
+    make_isdu_ctx(&app, &ctx);
+    uint8_t isdu_config1[CONFORMANCE_CONFIG1_MAX] = {0U};
+    assert_int_equal(
+        isdu_read(&ctx, CONFORMANCE_CONFIG1_INDEX, 0U, isdu_config1, sizeof(isdu_config1)),
+        (int) sizeof(isdu_config1));
+    assert_memory_equal(isdu_config1, custom, sizeof(custom));
 
     make_isdu_ctx(&app, &ctx);
     uint8_t status = 0xFFU;
     assert_int_equal(isdu_read(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, &status, 1U), 1);
     assert_int_equal(status, 0U);
+
+    /* 复位之后的通信启动序列仍恰好一次（fixture 观测计数）。 */
+    will_return(mock_phy_init, 0);
+    assert_int_equal(conformance_device_power_cycle(&app, &g_phy_mock, nvm), 0);
+    assert_int_equal(obs->startup_count, startup_before + 1U);
 
     conformance_device_close(&app);
     (void) remove(nvm);
@@ -659,8 +712,6 @@ static void test_0155_factory_settings_sequence(void** state)
     assert_int_equal((conformance_ds_flag(&app) & 0x80U), 0x80U);
 
     conformance_send_system_command(&app, IOLINK_CMD_RESTORE_FACTORY_SETTINGS);
-    /* 出厂恢复的应用层完成钩子。 */
-    conformance_device_note_factory_reset(&app);
     assert_int_equal(obs->factory_reset_count, 1U);
     /* 没有启动序列，或恰好一次。 */
     assert_true(obs->startup_count == startup_before || obs->startup_count == startup_before + 1U);
@@ -699,20 +750,36 @@ static void test_0318_back_to_box_sequence(void** state)
     assert_int_equal(conformance_device_write_param(&app, CONFORMANCE_CONFIG1_INDEX, 0U, changed,
                                                     sizeof(changed)),
                      0);
+    const uint8_t box_tag[] = "BOX";
+    assert_int_equal(conformance_device_write_param(&app, IOLINK_IDX_APPLICATION_TAG, 0U, box_tag,
+                                                    sizeof(box_tag) - 1U),
+                     0);
+    const uint8_t box_config2[] = {0x99U, 0xAAU};
+    assert_int_equal(conformance_device_write_param(&app, CONFORMANCE_CONFIG2_INDEX, 0U,
+                                                    box_config2, sizeof(box_config2)),
+                     0);
+    assert_false(conformance_device_is_default_state(&app));
     conformance_send_system_command(&app, IOLINK_CMD_PARAM_DOWNLOAD_STORE);
     assert_int_equal((conformance_ds_flag(&app) & 0x80U), 0x80U);
 
     const uint32_t startups_before = obs->startup_count;
     conformance_send_system_command(&app, IOLINK_CMD_BACK_TO_BOX);
-    /* Back-to-box 的应用层完成钩子。 */
-    conformance_device_note_back_to_box(&app);
     assert_int_equal(obs->back_to_box_count, 1U);
     assert_true(conformance_device_is_default_state(&app));
+    uint8_t tag_read[33] = {0U};
+    size_t tag_len = sizeof(tag_read);
+    assert_int_equal(
+        conformance_device_read_param(&app, IOLINK_IDX_APPLICATION_TAG, 0U, tag_read, &tag_len), 0);
+    assert_int_equal(tag_len, 0U);
 
     /* Back-to-box 之后的断电重启恰好执行一次启动序列。 */
     assert_int_equal(conformance_device_power_cycle(&app, &k_noop_phy, nvm), 0);
     assert_int_equal(obs->startup_count, startups_before + 1U);
     assert_true(conformance_device_is_default_state(&app));
+    tag_len = sizeof(tag_read);
+    assert_int_equal(
+        conformance_device_read_param(&app, IOLINK_IDX_APPLICATION_TAG, 0U, tag_read, &tag_len), 0);
+    assert_int_equal(tag_len, 0U);
     assert_int_equal(app.profile->identity->revision_id, IOLINK_REVISION_ID_1_1);
     assert_int_equal(app.profile->identity->vendor_id, 1234U);
     assert_int_equal(app.profile->identity->device_id, 5680U);

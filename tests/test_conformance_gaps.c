@@ -192,19 +192,28 @@ static void test_0089_master_cycle_time_readback(void** state)
     iolink_device_ctx_t dev;
     (void) memset(&dev, 0, sizeof(dev));
     iolink_dll_main_t* dll = test_dll(&dev);
-    test_set_master_cycle_time(dll, 0x4FU);
 
     iolink_isdu_ctx_t ctx;
     iolink_isdu_init(&ctx);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = dll;
-    assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_1, 0x02U), 1);
-    iolink_isdu_process(&ctx);
 
-    uint8_t value[2] = {0};
-    int n = isdu_collect_response(&ctx, value, sizeof(value));
-    assert_int_equal(n, 1);
-    assert_int_equal(value[0], test_master_cycle_time(dll));
+    /* 期望值是两个独立字面量：绝不从同一个生产字段读回来当期望。 */
+    static const struct
+    {
+        uint8_t stored;
+        uint8_t expected;
+    } cases[] = {{0x4FU, 0x4FU}, {0xA5U, 0xA5U}};
+    for (size_t i = 0U; i < (sizeof(cases) / sizeof(cases[0])); i++) {
+        test_set_master_cycle_time(dll, cases[i].stored);
+        assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_1, 0x02U), 1);
+        iolink_isdu_process(&ctx);
+
+        uint8_t value[2] = {0};
+        const int n = isdu_collect_response(&ctx, value, sizeof(value));
+        assert_int_equal(n, 1);
+        assert_int_equal(value[0], cases[i].expected);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -438,20 +447,35 @@ static void test_0072_comm_interruption_event_persists(void** state)
     (void) state;
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0072");
 
-    iolink_events_ctx_t events;
-    events_init(&events);
-    iolink_event_trigger(&events, 0x8C00U, IOLINK_EVENT_TYPE_WARNING);
-    assert_true(iolink_events_flag(&events));
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    iolink_test_device_t dev;
+    assert_int_equal(iolink_test_device_init(&dev, NULL, NULL), 0);
+    move_to_operate_ctx(&dev.ctx);
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 
-    /* DTU 复位/暂停：时间流逝并跑一次事件处理，只要原因未被移除，
-       设备不会清除活动事件。 */
+    /* 真实 OPERATE 实例：事件出现，DTU 只读不确认。 */
+    iolink_events_ctx_t* events = iolink_device_get_events_ctx(&dev.ctx);
+    iolink_event_trigger(events, IOLINK_EVENTCODE_APPLICATION_FAULT, IOLINK_EVENT_TYPE_ERROR);
+    assert_true(iolink_events_flag(events));
+    assert_int_equal(iolink_events_memory_read(events, 0x00U), 0x81U);
+    assert_int_equal(iolink_events_memory_read(events, 0x01U), 0xF4U);
+    assert_int_equal(iolink_events_memory_read(events, 0x02U), 0x8CU);
+    assert_int_equal(iolink_events_memory_read(events, 0x03U), 0x00U);
+
+    /* 通信中断（主站暂停而不复位链路）：只要原因未被清除，事件标志
+       与已呈现的事件保持原样。 */
+    mock_phy_clear_rx();
     test_clock_advance_ms(2U);
-    iolink_events_process(&events);
-    assert_true(iolink_events_flag(&events));
+    iolink_device_process(&dev.ctx);
+    iolink_device_process(&dev.ctx);
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
+    assert_true(iolink_events_flag(events));
+    assert_int_equal(iolink_events_memory_read(events, 0x00U), 0x81U);
 
     iolink_event_t ev;
-    assert_true(iolink_events_pop(&events, &ev));
-    assert_int_equal(ev.code, 0x8C00U);
+    assert_true(iolink_events_pop(events, &ev));
+    assert_int_equal(ev.code, IOLINK_EVENTCODE_APPLICATION_FAULT);
     assert_int_equal(ev.mode, IOLINK_EVENT_MODE_APPEARS);
 }
 
@@ -485,22 +509,33 @@ static void test_0073_event_power_interruption(void** state)
     (void) state;
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0073");
 
-    iolink_events_ctx_t events;
-    events_init(&events);
-    iolink_event_trigger(&events, 0x8C00U, IOLINK_EVENT_TYPE_WARNING);
-    assert_true(iolink_events_pending(&events));
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    iolink_test_device_t dev;
+    assert_int_equal(iolink_test_device_init(&dev, NULL, NULL), 0);
+    move_to_operate_ctx(&dev.ctx);
 
-    /* 模拟掉电：易失的事件内存被重新初始化。 */
-    events_init(&events);
-    assert_false(iolink_events_pending(&events));
-    assert_int_equal(iolink_events_memory_read(&events, 0x00U), 0x00U);
-
-    /* 应用重新宣告一个仍处于活动状态的事件。重连后的
-       第一个事件是 "appears"，而不是过期的 "disappears"。 */
-    iolink_event_trigger(&events, 0x8C00U, IOLINK_EVENT_TYPE_WARNING);
+    iolink_events_ctx_t* events = iolink_device_get_events_ctx(&dev.ctx);
+    iolink_event_trigger(events, IOLINK_EVENTCODE_APPLICATION_FAULT, IOLINK_EVENT_TYPE_ERROR);
+    assert_true(iolink_events_pending(events));
     iolink_event_t ev;
-    assert_true(iolink_events_pop(&events, &ev));
-    assert_int_equal(ev.code, 0x8C00U);
+    assert_true(iolink_events_pop(events, &ev));
+    assert_int_equal(ev.mode, IOLINK_EVENT_MODE_APPEARS);
+
+    /* 真实掉电/重连：重新初始化整个设备上下文（事件存储器是易失的）。 */
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init(&dev, NULL, NULL), 0);
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_STARTUP);
+    move_to_operate_ctx(&dev.ctx);
+    events = iolink_device_get_events_ctx(&dev.ctx);
+    assert_false(iolink_events_pending(events));
+    assert_int_equal(iolink_events_memory_read(events, 0x00U), 0x00U);
+
+    /* 应用重新宣告仍处于活动状态的事件：重连后的第一个事件是
+       "appears"，不是过期的 "disappears"。 */
+    iolink_event_trigger(events, IOLINK_EVENTCODE_APPLICATION_FAULT, IOLINK_EVENT_TYPE_ERROR);
+    assert_true(iolink_events_pop(events, &ev));
+    assert_int_equal(ev.code, IOLINK_EVENTCODE_APPLICATION_FAULT);
     assert_int_equal(ev.mode, IOLINK_EVENT_MODE_APPEARS);
 }
 
@@ -977,16 +1012,51 @@ static void test_0069_single_event_operate(void** state)
     assert_int_equal(event.code, 0x8C01U);
 }
 
+/* 用真实传输把设备推进到 PREOPERATE（唤醒 + 启动探测），不手工设状态。 */
+static void gap_move_to_preoperate(iolink_device_ctx_t* ctx)
+{
+    iolink_phy_mock_set_wakeup(1);
+    test_io_cycle(ctx);
+    iolink_phy_mock_set_wakeup(0);
+
+    uint8_t probe[2] = {(uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK | 0x02U), 0x00U};
+    probe[1] = (uint8_t) (IOLINK_MSEQ_TYPE_0 | test_expected_checksum6(probe, sizeof(probe)));
+    mock_phy_feed_byte(probe[0]);
+    mock_phy_feed_byte(probe[1]);
+    mock_phy_feed_chk();
+    test_io_cycle(ctx);
+    assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_PREOPERATE);
+    assert_tx_len(2);
+    mock_phy_clear_tx();
+}
+
 static void test_0070_single_event_preoperate(void** state)
 {
     (void) state;
+    IOLINK_CONFORMANCE_CASE("SDCI_TC_0070");
 
-    /* 事件引擎本身与状态无关；DLL 不会在 PREOPERATE
-       丢弃事件。 */
-    iolink_events_ctx_t events;
-    events_init(&events);
-    iolink_event_trigger(&events, 0x8C00U, IOLINK_EVENT_TYPE_WARNING);
-    assert_true(iolink_events_flag(&events));
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    iolink_test_device_t dev;
+    assert_int_equal(iolink_test_device_init(&dev, NULL, NULL), 0);
+    gap_move_to_preoperate(&dev.ctx);
+
+    /* 真实 PREOPERATE 实例上报告一个事件：StatusCode 与事件存储器
+       与状态无关，DLL 不会在 PREOPERATE 丢弃它。 */
+    iolink_events_ctx_t* events = iolink_device_get_events_ctx(&dev.ctx);
+    iolink_event_trigger(events, IOLINK_EVENTCODE_APPLICATION_FAULT, IOLINK_EVENT_TYPE_ERROR);
+    assert_true(iolink_events_flag(events));
+    assert_int_equal(iolink_events_memory_read(events, 0x00U), 0x81U);
+
+    iolink_device_process(&dev.ctx);
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
+    assert_true(iolink_events_flag(events));
+    assert_int_equal(iolink_events_memory_read(events, 0x00U), 0x81U);
+
+    iolink_event_t ev;
+    assert_true(iolink_events_pop(events, &ev));
+    assert_int_equal(ev.code, IOLINK_EVENTCODE_APPLICATION_FAULT);
+    assert_int_equal(ev.mode, IOLINK_EVENT_MODE_APPEARS);
 }
 
 static void test_0075_multi_event_order(void** state)

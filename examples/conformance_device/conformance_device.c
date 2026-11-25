@@ -6,7 +6,7 @@
 #include "iolinki/protocol.h"
 #include <time.h>
 
-static void conformance_defaults(conformance_device_t* app)
+static void conformance_parameter_defaults(conformance_device_t* app)
 {
     (void) memset(app->config1, 0x49, sizeof(app->config1));
     app->config1_len = sizeof(app->config1);
@@ -18,6 +18,15 @@ static void conformance_defaults(conformance_device_t* app)
     for (size_t i = 0U; i < CONFORMANCE_CONFIG4_COUNT; i++) {
         (void) memset(app->config4[i], (int) (0x40U + i), sizeof(app->config4[i]));
         app->config4_len[i] = sizeof(app->config4[i]);
+    }
+}
+
+static void conformance_defaults(conformance_device_t* app)
+{
+    conformance_parameter_defaults(app);
+    for (size_t i = 0U; i < sizeof(app->tags) / sizeof(app->tags[0]); i++) {
+        (void) memset(app->tags[i], 0, sizeof(app->tags[i]));
+        app->tag_len[i] = 0U;
     }
 }
 
@@ -89,15 +98,28 @@ static void conformance_reset_handler(iolink_app_t* IOLINK_NULLABLE self, iolink
     if (app == NULL) {
         return;
     }
-    if (type == IOLINK_RESET_APPLICATION) {
-        /* An application reset restores the application parameter defaults.
-         * Identification data and the writable tags are not touched. */
-        conformance_defaults(app);
-        conformance_observe_reset(app, CONFORMANCE_RESET_APPLICATION);
-    }
-    else {
-        /* A device reset restarts communication but preserves parameters. */
-        conformance_observe_reset(app, CONFORMANCE_RESET_DEVICE);
+    switch (type) {
+        case IOLINK_RESET_APPLICATION:
+            /* An application reset restores the application parameter defaults.
+             * Identification data and the writable tags are not touched. */
+            conformance_parameter_defaults(app);
+            conformance_observe_reset(app, CONFORMANCE_RESET_APPLICATION);
+            break;
+        case IOLINK_RESET_FACTORY:
+            /* Factory settings restore the parameters and clear the tags. */
+            conformance_defaults(app);
+            conformance_observe_reset(app, CONFORMANCE_RESET_FACTORY);
+            break;
+        case IOLINK_RESET_BACK_TO_BOX:
+            /* Delivery values equal the factory defaults for this example. */
+            conformance_defaults(app);
+            conformance_observe_reset(app, CONFORMANCE_RESET_BACK_TO_BOX);
+            break;
+        case IOLINK_RESET_DEVICE:
+        default:
+            /* A device reset restarts communication but preserves parameters. */
+            conformance_observe_reset(app, CONFORMANCE_RESET_DEVICE);
+            break;
     }
 }
 
@@ -287,7 +309,12 @@ void conformance_device_note_factory_reset(conformance_device_t* app)
         return;
     }
     conformance_defaults(app);
-    conformance_observe_reset(app, CONFORMANCE_RESET_FACTORY);
+    /* The library already reports 0x82 through on_reset. This host-side hook
+     * only supplies the observation when that path did not run, so a fixture
+     * call after the real notification must not count the reset twice. */
+    if (app->reset_observation.last_reset_reason != CONFORMANCE_RESET_FACTORY) {
+        conformance_observe_reset(app, CONFORMANCE_RESET_FACTORY);
+    }
 }
 
 void conformance_device_note_back_to_box(conformance_device_t* app)
@@ -296,7 +323,9 @@ void conformance_device_note_back_to_box(conformance_device_t* app)
         return;
     }
     conformance_defaults(app);
-    conformance_observe_reset(app, CONFORMANCE_RESET_BACK_TO_BOX);
+    if (app->reset_observation.last_reset_reason != CONFORMANCE_RESET_BACK_TO_BOX) {
+        conformance_observe_reset(app, CONFORMANCE_RESET_BACK_TO_BOX);
+    }
 }
 
 const conformance_reset_observation_t* conformance_device_reset_observation(

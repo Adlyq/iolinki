@@ -205,6 +205,8 @@ static void isdu_trigger_ds_upload_req(iolink_isdu_ctx_t* ctx)
 {
 #if IOLINK_FEATURE_DATA_STORAGE
     if (ctx->ds_ctx != NULL) {
+        /* Table 100：锁状态必须先同步，DS 锁下只置位标志、扣住事件。 */
+        iolink_ds_apply_access_locks(ctx->ds_ctx, isdu_access_locks(ctx));
         /* 10.4.2：立即置位 DS_UPLOAD_FLAG（State_Property 位 7）。
            对应的通知由设备泵在
            当前 ISDU 应答被完整读取后发布，因此 Event 标志不会
@@ -261,21 +263,77 @@ static void isdu_reset_error_counters(iolink_isdu_ctx_t* ctx)
     }
 }
 
-/** @brief 0x80-0x83：设备/应用复位、恢复出厂、back-to-box。 */
-static void isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
+/** @brief Table 101：中止活动的 DS 操作并丢弃其暂存值。 */
+static void isdu_ds_abort_active(iolink_isdu_ctx_t* ctx)
+{
+#if IOLINK_FEATURE_DATA_STORAGE
+    if (ctx->ds_ctx != NULL) {
+        (void) iolink_ds_abort(ctx->ds_ctx);
+    }
+#else
+    (void) ctx;
+#endif
+}
+
+/** @brief 恢复出厂设置；返回第一个失败的编码/写入结果（见 DS API）。 */
+static int isdu_ds_factory_reset(iolink_isdu_ctx_t* ctx)
+{
+#if IOLINK_FEATURE_DATA_STORAGE
+    if (ctx->ds_ctx != NULL) {
+        return iolink_ds_factory_reset(ctx->ds_ctx);
+    }
+#else
+    (void) ctx;
+#endif
+    return 0;
+}
+
+/** @brief Table 101 "Default"：把 DeviceAccessLocks 恢复为交付值。
+ *
+ * `Default` 指“复位到交付给客户时的初始值”，即设备身份里配置的
+ * access_locks；未显式配置时该字段为 0。先写回设备信息，再同步 DS
+ * 引擎的锁缓存，使随后的 DS_UPLOAD_FLAG/Clear 与 State_Property 使用
+ * 同一份锁状态。
+ */
+static void isdu_reset_access_locks(iolink_isdu_ctx_t* ctx)
+{
+    iolink_device_info_ctx_t* info_ctx = ctx->device_info;
+    const iolink_device_info_t* configured = (info_ctx != NULL) ? info_ctx->configured : NULL;
+    const uint16_t locks = (configured != NULL) ? configured->access_locks : 0U;
+
+    if (info_ctx != NULL) {
+        iolink_device_info_ctx_set_access_locks(info_ctx, locks);
+    }
+#if IOLINK_FEATURE_DATA_STORAGE
+    if (ctx->ds_ctx != NULL) {
+        iolink_ds_apply_access_locks(ctx->ds_ctx, locks);
+    }
+#endif
+}
+
+/** @brief 0x80-0x83：设备/应用复位、恢复出厂、back-to-box。
+ *
+ * @return 已产生否定应答时返回 true。
+ */
+static bool isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
 {
     switch (cmd) {
         case IOLINK_CMD_DEVICE_RESET: /* 0x80 */
+            /* Table 101：Block Parameter transfer = Discard。 */
+            isdu_ds_abort_active(ctx);
             /* Table 101：设备复位将 Diagnosis 与状态置为 "0"。 */
             isdu_reset_diagnostics(ctx);
+            /* Table 101：Device reset 不改变 Access locks。 */
             /* 置位复位标志，交由应用处理 */
             ctx->reset_pending = true;
             break;
 
         case IOLINK_CMD_APPLICATION_RESET: /* 0x81 */
-            /* Table 101：应用复位不改变诊断信息。
-               置位应用复位标志；参数集将发生变化，因此
-               必须通过 DS_UPLOAD_REQ（10.4.2）提示主站重新上传。 */
+            /* Table 101：应用复位不改变诊断信息，Block Parameter
+               transfer 丢弃；Access locks = Default，且 DS behavior =
+               DS_UPLOAD_REQ。锁先回到交付值，再决定上传事件是否被扣住。 */
+            isdu_ds_abort_active(ctx);
+            isdu_reset_access_locks(ctx);
             ctx->app_reset_pending = true;
             isdu_trigger_ds_upload_req(ctx);
             break;
@@ -286,10 +344,20 @@ static void isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
                并重新下载，因此此处不请求上传。Table 101 的
                "Clear"：ErrorCount 被复位，且每个活动的 Error/Warning
                都以 "event disappears" 撤销，使主站可将其
-               从诊断中移除。 */
-            isdu_factory_reset(ctx);
+               从诊断中移除。失败时只回否定应答，不改其余状态。 */
+            {
+                const int rc = isdu_ds_factory_reset(ctx);
+                if (rc != 0) {
+                    isdu_respond_error(ctx, IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
+                    return true;
+                }
+            }
+            /* Table 101：Access locks = Default，先于 DS_UPLOAD_FLAG 清除。 */
+            isdu_reset_access_locks(ctx);
             isdu_clear_ds_upload_req(ctx);
             isdu_reset_error_counters(ctx);
+            /* 参数已回到出厂默认值；通知应用以默认值重建自身状态。 */
+            ctx->factory_reset_pending = true;
 #if IOLINK_FEATURE_EVENTS
             if (ctx->event_ctx != NULL) {
                 iolink_events_clear_diagnosis(ctx->event_ctx);
@@ -305,8 +373,18 @@ static void isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
                通信（10.7.5）。Table 178 还要求
                DS_UPLOAD_FLAG = 0；Table 101 将诊断与状态置为
                "0"。 */
-            isdu_factory_reset(ctx);
+            {
+                const int rc = isdu_ds_factory_reset(ctx);
+                if (rc != 0) {
+                    isdu_respond_error(ctx, IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
+                    return true;
+                }
+            }
+            /* Table 101：Access locks = Default，先于 DS_UPLOAD_FLAG 清除。 */
+            isdu_reset_access_locks(ctx);
             isdu_clear_ds_upload_req(ctx);
+            /* 交付值已恢复；通知应用恢复交付默认值。 */
+            ctx->back_to_box_pending = true;
             if (ctx->dll_ctx != NULL) {
                 iolink_dll_request_back_to_box(ctx->dll_ctx);
             }
@@ -316,6 +394,7 @@ static void isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
         default:
             break; /* 分发器只会将这四个命令路由到这里 */
     }
+    return false;
 }
 
 #if IOLINK_FEATURE_DATA_STORAGE
@@ -330,6 +409,15 @@ static bool isdu_system_ds(iolink_isdu_ctx_t* ctx, uint8_t cmd)
         return false; /* 无事可做：成功（空应答） */
     }
     iolink_ds_ctx_t* ds = ctx->ds_ctx;
+    const uint16_t locks = isdu_access_locks(ctx);
+
+    /* Table 100：DS 锁生效时任何 DS_Command 都回 0x8023，包括
+       Upload/Download/Store/Break。锁状态同时同步给 DS 引擎。 */
+    iolink_ds_apply_access_locks(ds, locks);
+    if ((locks & IOLINK_LOCK_DS) != 0U) {
+        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+        return true;
+    }
 
     if (cmd == IOLINK_CMD_PARAM_BREAK) { /* 0x06 */
         /* 空闲状态下没有可中止的操作，因此这是一个意外命令
@@ -342,7 +430,6 @@ static bool isdu_system_ds(iolink_isdu_ctx_t* ctx, uint8_t cmd)
         return false;
     }
 
-    const uint16_t locks = isdu_access_locks(ctx);
     /* ParamDownloadStore 像 DownloadEnd 一样完成收尾，并额外触发
        DS_UPLOAD_REQ（10.4.2）。 */
     const bool store = (cmd == IOLINK_CMD_PARAM_DOWNLOAD_STORE);
@@ -351,11 +438,8 @@ static bool isdu_system_ds(iolink_isdu_ctx_t* ctx, uint8_t cmd)
         /* 0321/0322/0327：ParamDownloadStore 在 DSIdle_2 中有效。结束
            活动的下载，中止活动的上传，并始终请求
            后续的上传。 */
-        if ((locks & IOLINK_LOCK_DS) != 0U) {
-            ret = -2;
-        }
-        else if ((ds->state == IOLINK_DS_STATE_DOWNLOADING) ||
-                 (ds->state == IOLINK_DS_STATE_DOWNLOAD_REQ)) {
+        if ((ds->state == IOLINK_DS_STATE_DOWNLOADING) ||
+            (ds->state == IOLINK_DS_STATE_DOWNLOAD_REQ)) {
             ret = iolink_ds_handle_param_command(ds, IOLINK_CMD_PARAM_DOWNLOAD_END, locks);
         }
         else if ((ds->state == IOLINK_DS_STATE_UPLOADING) ||
@@ -394,7 +478,9 @@ void handle_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd)
         case IOLINK_CMD_APPLICATION_RESET:        /* 0x81 */
         case IOLINK_CMD_RESTORE_FACTORY_SETTINGS: /* 0x82 */
         case IOLINK_CMD_BACK_TO_BOX:              /* 0x83 */
-            isdu_system_reset(ctx, cmd);
+            if (isdu_system_reset(ctx, cmd)) {
+                return; /* 已产生否定应答 */
+            }
             break;
 
             /* Table B.9：0x84-0x9F 为保留值（没有 SetCommunicationMode 命令）。 */
@@ -452,6 +538,11 @@ void handle_access_locks(iolink_isdu_ctx_t* ctx)
 
     if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_READ) {
         uint16_t locks = isdu_access_locks(ctx);
+#if IOLINK_FEATURE_DATA_STORAGE
+        if (ctx->ds_ctx != NULL) {
+            iolink_ds_apply_access_locks(ctx->ds_ctx, locks);
+        }
+#endif
         ctx->response_buf[0] = (uint8_t) (locks >> 8);
         ctx->response_buf[1] = (uint8_t) (locks & 0xFF);
         ctx->response_len = 2U;
@@ -470,6 +561,12 @@ void handle_access_locks(iolink_isdu_ctx_t* ctx)
             if (info_ctx != NULL) {
                 iolink_device_info_ctx_set_access_locks(info_ctx, new_locks);
             }
+#if IOLINK_FEATURE_DATA_STORAGE
+            /* 解锁时补发被 DS 锁扣住的 DS_UPLOAD_REQ（Table 100）。 */
+            if (ctx->ds_ctx != NULL) {
+                iolink_ds_apply_access_locks(ctx->ds_ctx, new_locks);
+            }
+#endif
         }
         ctx->response_len = 0U;
     }

@@ -24,21 +24,21 @@
 每次通过 ISDU 或 DS 写入成功后，库调用表项的 `on_change`：
 
 ```c
-typedef iolink_result_t (*iolink_od_change_fn)(iolink_app_t* self, const iolink_od_entry_t* entry,
-                                               const uint8_t* data, size_t len);
+typedef void (*iolink_od_change_fn)(iolink_app_t* self, const iolink_od_entry_t* entry,
+                                    const uint8_t* data, size_t len);
 ```
 
 | 项目 | 约定 |
 | --- | --- |
 | 调用时机 | 值已写入后端之后（DS 下载推迟到应用阶段，见 4.2）；`IOLINK_OD_WRITE_TRIGGER` 表项不写后端，钩子就是动作本身 |
 | 参数 | `self` 来自设备实例（`iolink_device_app_t::self`）；`data`/`len` 是线上字节（大端） |
-| 返回值 | 0 表示成功；正的 ISDU ErrorCode 原样上送主站；负值也形成否定应答（普通 ISDU 写为 0x11，DS 下载使整次下载以 0x41 失败） |
-| 失败处理 | STORAGE 标量回滚到写前值；OctetString 不回滚 |
+| 返回值 | 无；钩子是提交后的通知，不参与应答结果 |
+| 拒绝写入 | 钩子不能否决或回滚；需要在写入前拒绝时使用 `validate` 钩子 |
 | 子索引 | 钩子看不到请求的子索引；多元素对象按 `entry->subindex`/`entry->max_subindex` 自行区分 |
 | 执行上下文 | 主上下文（`iolink_device_process()` 的 ISDU 服务），不在数据 ISR 中 |
 
-因为 OctetString 不回滚，需要在写入前拒绝的约束应放在 `validate` 钩子里。应用可在
-`on_change` 中立即写 NVM，也可只置脏标志、在主循环合并写入；库不关心具体策略。
+应用可在 `on_change` 中立即写 NVM，也可只置脏标志、在主循环合并写入；库不关心具体策略。
+写入本身已经生效，保存失败只能由应用自行重试或标记，无法再通过应答告知主站。
 
 上电时应用把 NVM 中的值填回自己的变量（包括标签缓冲），或用
 `iolink_od_restore_value()` 写回表项。在 `iolink_device_init()` 之前填回即可直接
@@ -48,8 +48,9 @@ typedef iolink_result_t (*iolink_od_change_fn)(iolink_app_t* self, const iolink_
 
 ### 1.2 建议的保存策略
 
-- 逐次写入：在 `on_change` 中直接写一条记录，返回非 0 让主站知道保存失败。
-- 合并写入：`on_change` 只更新脏标志，主循环统一提交；提交失败无法再回滚已经生效
+- 逐次写入：在 `on_change` 中直接写一条记录；失败只能由应用重试或标记，不会改变
+  已经发出的应答。
+- 合并写入：`on_change` 只更新脏标志，主循环统一提交；提交失败无法回滚已经生效
   的 RAM 值，只能由应用自行标记参数集不一致。
 - DS 下载期间 `on_change` 只在整份镜像应用时逐条触发（见第 4 节），因此一次下载
   会产生多次通知；需要“一次下载一次写”的应用应自行合并。
@@ -96,14 +97,11 @@ static uint16_t g_setpoint;
 
 static iolink_result_t nvm_write_record(uint16_t index, const uint8_t* data, size_t len);
 
-static iolink_result_t parameter_changed(iolink_app_t* self, const iolink_od_entry_t* entry,
-                                         const uint8_t* data, size_t len)
+static void parameter_changed(iolink_app_t* self, const iolink_od_entry_t* entry,
+                              const uint8_t* data, size_t len)
 {
     (void) self;
-    if (nvm_write_record(entry->index, data, len) != 0) {
-        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
-    }
-    return iolink_result_ok(0U);
+    (void) nvm_write_record(entry->index, data, len);
 }
 
 static const iolink_od_entry_t k_app_entries[] = {
@@ -119,8 +117,8 @@ static const iolink_od_entry_t k_app_entries[] = {
 
 `block_len` 是该表项允许的最大字节数，也是编译期缓冲区大小检查的依据，同时作为
 IODD 的 `fixedLength` 导出；`str_len` 是读取时的权威长度，库只复制原始字节，不添加
-NUL。标量写入时若 `on_change` 返回错误，RAM 值会回滚；如果应用不能保证 NVM 写入成功，
-应让 `on_change` 返回错误，而不是静默吞掉失败。
+NUL。`on_change` 在值已经生效后调用，不能回滚；需要拒绝的约束应放在 `validate`
+钩子里，保存失败只能由应用自行重试或标记。
 
 完整表（含校验与触发语义）见
 `examples/switching_sensor/switching_sensor_od.c`。
@@ -176,26 +174,59 @@ NVM。`iolink_ds_serialize()` 把内容流式写入调用方缓冲（整包读�
    下载以 `PAR_SETINCONSIST`（0x41）结束。没有暂存缓冲时（§4.1 的 `image_len`
    双重身份）同样以 0x41 结束。
 2. 无副作用预校验：对每条已知记录调用 `iolink_od_check_value()`（线长、范围、
-   `validate` 钩子）。任一记录被拒绝时以 `PAR_SETINCONSIST`（0x41）结束，仍不写入
-   任何参数。
+   `validate` 钩子；标量线长不足同样在这里以 0x34 被拒绝）。任一记录被拒绝时以
+   `PAR_SETINCONSIST`（0x41）结束，仍不写入任何参数。
 3. 应用：全部通过后按记录顺序调用 `iolink_od_write_value()`，逐条写后端并触发
    `on_change`。未知索引被跳过（替换设备可能没有备份中的全部参数）。
 4. 收尾：从设备当前值重新序列化，刷新 `Data_Storage_Size` 与
    `Parameter_Checksum`。若结果与主站不同，下一次 `iolink_ds_check()` 会再次请求
    下载，直到两侧一致。
 
-这不是跨参数事务：预校验覆盖值、长度和 `validate`，但第 3 阶段中某个 `on_change`
-或后端写入失败时，前面已经应用的记录仍然生效，主站收到的是 `PAR_SETINCONSIST`
-（0x41）。需要严格原子性的应用应在自己的保存层做双缓冲或提交标记。
+这不是跨参数事务：预校验覆盖值、长度和 `validate`，但第 3 阶段中某个后端写入失败时，
+前面已经应用的记录仍然生效，主站收到的是 `PAR_SETINCONSIST`（0x41）。`on_change`
+只是提交后通知，`validate` 是唯一的拒绝点。需要严格原子性的应用应在自己的保存层做
+双缓冲或提交标记。
 
-### 4.3 出厂复位
+### 4.3 复位与 back-to-box
 
-`Restore factory settings`（0x82）和 `Back-to-box`（0x83）把 DS 集合中的应用表项
-恢复为表项默认值（标量为 `scalar_default`，字节串为 `block_default`）。恢复使用
-`iolink_od_restore_value()`，不执行 `validate`/`on_change`，也不写 NVM，库也不会
-另行通知应用发生了复位。主站在复位后会重新下载它保存的参数集，届时应用通过
-`on_change` 获得保存机会；要在主站重新下载前就把默认值落盘的应用需要自己的检测或
-提交机制。两个命令之后库清除 `DS_UPLOAD_FLAG`。
+`Restore factory settings`（0x82）和 `Back-to-box`（0x83）把 DS 集合中由库管理
+默认值的表项恢复为表项默认值（标量为 `scalar_default`，字节串为
+`block_default`）。只处理 `handler == IOLINK_OD_HANDLER_NONE` 且
+`backend == IOLINK_OD_BACKEND_STORAGE` 的表项；`IOLINK_OD_BACKEND_HANDLER`
+表项（计算型对象）保持当前值，由应用在
+`IOLINK_RESET_FACTORY` / `IOLINK_RESET_BACK_TO_BOX` 的 `on_reset` 通知中恢复。
+复位走统一写路径，应用通过各表项的 `on_change` 收到“已复位、请落盘”通知；
+库本身不写 NVM。
+
+复位按表项顺序逐项进行：某个表项的编码或写入失败时记录第一个错误并继续
+处理其余表项，因此失败前已生效的表项保持复位值，失败后的表项仍会尽力复位。
+全部处理完后返回第一个错误码；非 0 时 SystemCommand 回 `0x36`
+（`FUNCTION_TEMP_UNAVAIL`）。恢复成功后库在 ISDU 应答生成后分别以
+`IOLINK_RESET_FACTORY` / `IOLINK_RESET_BACK_TO_BOX` 调用一次
+`iolink_device_app_t::on_reset`，应用据此把自己的参数、HANDLER 表项与 tag
+恢复到出厂/交付默认值；库只拥有 DS 集合内的 STORAGE 表项。主站在复位后会
+重新下载它保存的参数集，届时应用通过 `on_change` 获得保存机会。两个命令都
+清除 `DS_UPLOAD_FLAG`，并按 Table 101 先把 DeviceAccessLocks 恢复为交付值
+（未显式配置时为 0）再同步 DS 锁缓存。
+
+`Device reset`（0x80）和 `Application reset`（0x81）在应答前丢弃正在进行的块传输
+（Table 101）；0x80 不改变 Access locks，0x81 把 Access locks 恢复为交付值，
+并分别以 `IOLINK_RESET_DEVICE` / `IOLINK_RESET_APPLICATION` 通知应用；其中
+0x81 还会置位 `DS_UPLOAD_FLAG` 并请求上传。
+
+### 4.4 访问锁下的 DS 行为
+
+DeviceAccessLocks（索引 0x000C）置位 `IOLINK_LOCK_DS`（位 1）时，DS 接口整体被锁定
+（Table 100），本栈的行为是：
+
+- `State_Property`（0x0003 子索引 02）返回 `0b11`（值 `0x06`，位 1-2 = Data Storage
+  locked）；位 7 的 `DS_UPLOAD_FLAG` 仍如实上报。
+- 所有 `DS_Command`（0x0003 子索引 01，0x01-0x06，含 Upload/Download/Store/Break）
+  都以 `WRITE_PROTECTED`（`0x8023`）拒绝；锁状态同时同步给 DS 引擎。
+- `iolink_ds_request_upload()` 仍置位 `DS_UPLOAD_FLAG`，但不发布 `DS_UPLOAD_REQ`
+  事件；解除锁定时，被扣住的事件转为待发布，由设备泵在 ISDU 空闲后发出。
+
+锁只作用于 DS 对象本身；其他参数对象的 ISDU 访问仍受各自的访问锁位约束。
 
 ## 5. DS_UPLOAD_FLAG 持久化钩子
 

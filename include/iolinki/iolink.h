@@ -229,8 +229,10 @@ typedef struct
  */
 typedef enum
 {
-    IOLINK_RESET_DEVICE = 0,     /**< System Command 0x80（设备复位） */
-    IOLINK_RESET_APPLICATION = 1 /**< System Command 0x81（应用复位） */
+    IOLINK_RESET_DEVICE = 0,      /**< System Command 0x80（设备复位） */
+    IOLINK_RESET_APPLICATION = 1, /**< System Command 0x81（应用复位） */
+    IOLINK_RESET_FACTORY = 2,     /**< System Command 0x82（恢复出厂设置） */
+    IOLINK_RESET_BACK_TO_BOX = 3  /**< System Command 0x83（恢复交付状态） */
 } iolink_reset_type_t;
 
 /** @} */ /* end of iolinki_core */

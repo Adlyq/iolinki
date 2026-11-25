@@ -204,6 +204,8 @@ typedef struct
     /* 系统命令标志 */
     bool reset_pending;                           /**< 请求设备复位（0x80） */
     bool app_reset_pending;                       /**< 请求应用复位（0x81） */
+    bool factory_reset_pending;                   /**< 请求恢复出厂设置（0x82） */
+    bool back_to_box_pending;                     /**< 请求恢复交付状态（0x83） */
     const iolink_log_sink_t* IOLINK_NULLABLE log; /**< 日志汇点指针（NULL = 静默；设备层指向共享
                                       sink， 独立使用须自行指向调用方的 sink） */
 

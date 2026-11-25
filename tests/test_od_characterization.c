@@ -116,7 +116,8 @@ static const iolink_device_info_t k_char_info = {
     .access_locks = 0U,
 };
 
-/* 0x0002 SystemCommand：只写，读返回 NOT_ACCESSIBLE，未知命令返回 FUNC_NOTAVAIL。 */
+/* 0x0002 SystemCommand：只写，读返回 NOT_ACCESSIBLE，未知命令返回 FUNC_NOTAVAIL，
+   零长度按 VAL_LEN_UNDRUN 拒绝。 */
 static void test_char_system_command(void** state)
 {
     (void) state;
@@ -142,9 +143,10 @@ static void test_char_system_command(void** state)
     char_expect_write_error(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U,
                             IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL);
 
+    /* SystemCommand 是单八位组对象：零长度属于长度不足（VAL_LEN_UNDRUN）。 */
     char_prepare(&ctx, &k_char_info);
     char_expect_write_error(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, NULL, 0U,
-                            IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+                            IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
 }
 
 /* 0x000D ProfileCharacteristic：UIntegerT16 的 ArrayT，sub 0/1 同值，sub 2 不可用。 */

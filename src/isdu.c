@@ -202,20 +202,6 @@ void iolink_isdu_bind_caps(iolink_isdu_ctx_t* ctx, const iolink_caps_t* IOLINK_N
     }
 }
 
-/** @brief 对绑定的 DS 上下文执行恢复出厂设置；未绑定则不做任何事。 */
-void isdu_factory_reset(iolink_isdu_ctx_t* ctx)
-{
-    if (ctx == NULL) {
-        return;
-    }
-#if IOLINK_FEATURE_DATA_STORAGE
-    /* 应用参数恢复默认值（三个标签也由应用的 DS 表项承担）。 */
-    if (ctx->ds_ctx != NULL) {
-        (void) iolink_ds_factory_reset(ctx->ds_ctx);
-    }
-#endif
-}
-
 /** @brief 绑定到该 ISDU 上下文的设备信息上下文（若有）。 */
 iolink_device_info_ctx_t* isdu_info_ctx(iolink_isdu_ctx_t* ctx)
 {

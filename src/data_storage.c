@@ -31,7 +31,12 @@
  * 的持久化加载；设备构建总会绑定 workspace，因此不会限制实际参数长度。 */
 #define IOLINK_DS_STREAM_CHUNK 32U
 
-/** @brief 清除挂起的上传请求；标志变化时通知应用落盘。 */
+/** @brief 清除挂起的上传请求；标志变化时通知应用落盘。
+ *
+ * 上传请求的清理只有这一条路径：DS_UPLOAD_FLAG 与尚未发布的
+ * DS_UPLOAD_REQ 事件必须同时消失，否则主站会在标志已清除后再收到一条
+ * 迟到的上传请求（Table 100/101）。
+ */
 static void ds_clear_upload_flag(iolink_ds_ctx_t* ctx)
 {
     if (ctx == NULL) {
@@ -39,6 +44,8 @@ static void ds_clear_upload_flag(iolink_ds_ctx_t* ctx)
     }
     const bool changed = ctx->ds_upload_flag;
     ctx->ds_upload_flag = false;
+    ctx->upload_event_pending = false;
+    ctx->upload_held = false;
     if (changed && (ctx->flag_persist != NULL)) {
         ctx->flag_persist(ctx->flag_self, false);
     }
@@ -375,35 +382,50 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
 
     /* 复位 DS 集合：它是主站可备份/恢复的参数集，也是库当前唯一持有的
        集合标记。纯应用持久化参数由应用自行复位。 */
-    /* `block_default` 可以为 NULL（没有默认值）；此时长度为 0，指针不会被
-     * 解引用，但 `iolink_od_write_value()` 的契约要求非空，所以给一个有效
-     * 对象。 */
+    /* `block_default` 可以为 NULL（无显式默认值）；空串复位需要一个有效指针。 */
     static const uint8_t k_empty_default = 0U;
     const size_t count = ds_entry_count(ctx, IOLINK_OD_STORAGE_DS);
+    int first_error = 0;
     for (size_t i = 0U; i < count; i++) {
         const iolink_od_entry_t* entry = ds_entry_at(ctx, i, IOLINK_OD_STORAGE_DS);
         if (entry == NULL) {
             break;
         }
-        if (entry->handler != (uint8_t) IOLINK_OD_HANDLER_NONE) {
-            continue; /* 内建处理器（含标签）由设备/应用复位。 */
+        if ((entry->handler != (uint8_t) IOLINK_OD_HANDLER_NONE) ||
+            (entry->backend != (uint8_t) IOLINK_OD_BACKEND_STORAGE)) {
+            /* 内建处理器与 HANDLER 后端由设备/应用复位：库不知道它们的
+             * 出厂值。 */
+            continue;
         }
         if (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
-            /* 走统一写路径，让应用通过 on_change 收到“已复位，请落盘”。 */
+            /* STORAGE 字节串的出厂默认值由 block_default 给出；没有显式
+             * 默认值时清零为长度 0（空串），与表项初始化语义一致。 */
             const uint8_t* def =
                 (entry->block_default != NULL) ? entry->block_default : &k_empty_default;
             const size_t def_len = (entry->block_default != NULL) ? (size_t) entry->block_len : 0U;
-            (void) iolink_od_write_value(&od, entry, entry->subindex, def, def_len);
+            const iolink_result_t written =
+                iolink_od_write_value(&od, entry, entry->subindex, def, def_len);
+            if (!iolink_result_succeeded(written) && (first_error == 0)) {
+                first_error = (written.code > 0) ? (int) written.code : -1;
+            }
             continue;
         }
         uint8_t wire[4] = {0U};
         const iolink_result_t encoded =
             iolink_od_encode(entry, entry->scalar_default, wire, sizeof(wire));
-        if (iolink_result_succeeded(encoded)) {
-            (void) iolink_od_write_value(&od, entry, entry->subindex, wire, encoded.len);
+        if (!iolink_result_succeeded(encoded)) {
+            if (first_error == 0) {
+                first_error = (encoded.code > 0) ? (int) encoded.code : -1;
+            }
+            continue;
+        }
+        const iolink_result_t written =
+            iolink_od_write_value(&od, entry, entry->subindex, wire, encoded.len);
+        if (!iolink_result_succeeded(written) && (first_error == 0)) {
+            first_error = (written.code > 0) ? (int) written.code : -1;
         }
     }
-    return 0;
+    return first_error;
 }
 
 int iolink_ds_apply_image(iolink_ds_ctx_t* ctx, const uint8_t* data, size_t len)
@@ -631,7 +653,8 @@ static int ds_cmd_download_start(iolink_ds_ctx_t* ctx)
 static int ds_cmd_download_end(iolink_ds_ctx_t* ctx)
 {
     /* 0324：在 Idle 中收到结束命令属于意外。0322：在 DSIdle_2（设置了
-       DS_UPLOAD_FLAG 的 Idle）中结束仅清除该标志。 */
+       DS_UPLOAD_FLAG 的 Idle）中结束仅清除该标志。Table 100：上传期间
+       收到 DownloadEnd 同样结束该交换并清除 DS_UPLOAD_FLAG。 */
     if (ctx->state == IOLINK_DS_STATE_IDLE) {
         if (ctx->ds_upload_flag) {
             ds_clear_upload_flag(ctx);
@@ -640,8 +663,9 @@ static int ds_cmd_download_end(iolink_ds_ctx_t* ctx)
         return -6;
     }
     if (ctx->state != IOLINK_DS_STATE_DOWNLOADING) {
-        /* 有上传处于活动状态：丢弃它并停止。 */
+        /* 有上传处于活动状态：丢弃它、停止并清除上传请求。 */
         ctx->state = IOLINK_DS_STATE_IDLE;
+        ds_clear_upload_flag(ctx);
         return 0;
     }
 
@@ -693,12 +717,10 @@ int iolink_ds_handle_param_command(iolink_ds_ctx_t* ctx, uint8_t cmd, uint16_t a
         return -1;
     }
 
-    /* 检查下载命令（写入设备）的访问锁 */
-    if ((cmd == IOLINK_CMD_PARAM_DOWNLOAD_START) || (cmd == IOLINK_CMD_PARAM_DOWNLOAD_END)) {
-        if ((access_locks & IOLINK_LOCK_DS) != 0U) {
-            /* DS 逻辑已锁定 */
-            return -2; /* 表示访问被拒绝（用户应映射为 ISDU 错误） */
-        }
+    /* Table 100：DS 锁生效时任何 DS_Command 都被拒绝（0x8023）。 */
+    iolink_ds_apply_access_locks(ctx, access_locks);
+    if ((access_locks & IOLINK_LOCK_DS) != 0U) {
+        return -2; /* 表示访问被拒绝（用户应映射为 ISDU 错误） */
     }
 
     switch (cmd) {
@@ -723,6 +745,12 @@ int iolink_ds_handle_ds_command(iolink_ds_ctx_t* ctx, uint8_t command, uint16_t 
 
     if (ctx == NULL) {
         return -1;
+    }
+
+    /* Table 100：DS 锁生效时任何 DS_Command 都被拒绝，保留值也一样。 */
+    iolink_ds_apply_access_locks(ctx, access_locks);
+    if ((access_locks & IOLINK_LOCK_DS) != 0U) {
+        return -2;
     }
 
     /* 将 Table B.10 的 DS_Command 编码映射为 iolink_ds_handle_param_command()
@@ -807,19 +835,26 @@ uint8_t iolink_ds_state_property(const iolink_ds_ctx_t* ctx)
     if (ctx == NULL) {
         return 0U;
     }
-    switch (ctx->state) {
-        case IOLINK_DS_STATE_UPLOAD_REQ:
-        case IOLINK_DS_STATE_UPLOADING:
-            property = 0x02U; /* 0b01 上传 */
-            break;
-        case IOLINK_DS_STATE_DOWNLOAD_REQ:
-        case IOLINK_DS_STATE_DOWNLOADING:
-            property = 0x04U; /* 0b10 下载 */
-            break;
-        case IOLINK_DS_STATE_IDLE:
-        default:
-            property = 0x00U; /* 0b00 未激活 */
-            break;
+    if ((ctx->access_locks & IOLINK_LOCK_DS) != 0U) {
+        /* Table B.10：位 1-2 = 0b11 表示 Data Storage locked。DS_UPLOAD_FLAG
+         * （位 7）是独立标志，锁定时仍如实上报（事件则被扣住）。 */
+        property = 0x06U;
+    }
+    else {
+        switch (ctx->state) {
+            case IOLINK_DS_STATE_UPLOAD_REQ:
+            case IOLINK_DS_STATE_UPLOADING:
+                property = 0x02U; /* 0b01 上传 */
+                break;
+            case IOLINK_DS_STATE_DOWNLOAD_REQ:
+            case IOLINK_DS_STATE_DOWNLOADING:
+                property = 0x04U; /* 0b10 下载 */
+                break;
+            case IOLINK_DS_STATE_IDLE:
+            default:
+                property = 0x00U; /* 0b00 未激活 */
+                break;
+        }
     }
     if (ctx->ds_upload_flag) {
         property |= 0x80U; /* DS_UPLOAD_FLAG */
@@ -869,8 +904,16 @@ void iolink_ds_request_upload(iolink_ds_ctx_t* ctx)
         /* 尺寸/校验和按当前参数集重建；没有独立的 DS 镜像需要落盘。 */
         iolink_ds_refresh(ctx);
         /* 该通知由设备泵在 ISDU 传输空闲后发布（10.4.2），
-           而不是在命令响应内部发布。 */
-        ctx->upload_event_pending = true;
+           而不是在命令响应内部发布。Table 100：DS 锁生效时不发布
+           DS_UPLOAD_REQ，解锁后由 iolink_ds_apply_access_locks() 补发。 */
+        if ((ctx->access_locks & IOLINK_LOCK_DS) != 0U) {
+            ctx->upload_held = true;
+            ctx->upload_event_pending = false;
+        }
+        else {
+            ctx->upload_held = false;
+            ctx->upload_event_pending = true;
+        }
     }
 }
 

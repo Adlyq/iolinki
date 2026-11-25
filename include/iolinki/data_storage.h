@@ -79,6 +79,8 @@ typedef struct iolink_ds_ctx
     uint32_t master_checksum;                      /**< 主站最近校验过的校验和 */
     bool ds_upload_flag;                           /**< DS_UPLOAD_REQ 挂起（State_Property 位 7） */
     bool upload_event_pending;                     /**< DS_UPLOAD_REQ 通知推迟到 ISDU 空闲后发出 */
+    bool upload_held;                              /**< 标志已置位，但 DS 锁阻止了事件发布 */
+    uint16_t access_locks; /**< 最近一次看到的 DeviceAccessLocks（索引 0x000C） */
     iolink_ds_flag_persist_fn IOLINK_NULLABLE flag_persist; /**< 标志变化通知（可为 NULL）。 */
     iolink_app_t* IOLINK_NULLABLE flag_self; /**< 传给 @ref flag_persist 的上下文。 */
     iolink_app_t* IOLINK_NULLABLE self;      /**< 传给 OD 钩子/后端的应用上下文。 */
@@ -96,12 +98,36 @@ typedef struct iolink_ds_ctx
 #endif
 } iolink_ds_ctx_t;
 
+#if IOLINK_FEATURE_DATA_STORAGE
+/**
+ * @brief 记录当前 DeviceAccessLocks，并在 DS 锁解除后补发被扣住的上传请求事件。
+ *
+ * DS 引擎在每条访问路径（DS 命令、DataStorageIndex、SystemCommand、
+ * DeviceAccessLocks）上调用它，使 @ref iolink_ds_state_property 与
+ * DS_UPLOAD_REQ 的发布使用同一份锁状态：
+ *
+ * - 置位 `IOLINK_LOCK_DS` 时，上传请求只置位 DS_UPLOAD_FLAG，不发布
+ *   DS_UPLOAD_REQ 事件（Table 100）；
+ * - 解除锁定时，被扣住的事件在本次调用中转为待发布（`upload_event_pending`），
+ *   由设备泵在 ISDU 空闲后发布。
+ *
+ * @param ctx DS 上下文（非 NULL）
+ * @param access_locks 当前 DeviceAccessLocks 值
+ */
+static inline void iolink_ds_apply_access_locks(iolink_ds_ctx_t* ctx, uint16_t access_locks)
+{
+    ctx->access_locks = access_locks;
+    if (((access_locks & IOLINK_LOCK_DS) == 0U) && ctx->upload_held) {
+        ctx->upload_held = false;
+        ctx->upload_event_pending = true;
+    }
+}
+
 /**
  * @brief 初始化数据存储引擎
  *
  * @param ctx 要初始化的 DS 上下文
  */
-#if IOLINK_FEATURE_DATA_STORAGE
 void iolink_ds_init(iolink_ds_ctx_t* ctx);
 
 /**
@@ -214,7 +240,8 @@ int iolink_ds_abort(iolink_ds_ctx_t* ctx);
  * @param ctx DS 上下文
  * @param cmd 系统命令（0x01-0x06）
  * @param access_locks 当前访问锁状态（索引 0x000C）
- * @return int 0：成功，-1：忙，-2：访问被拒绝，-3：未知
+ * @return int 0：成功，-1：忙，-2：访问被拒绝（置位 DS 锁时对所有 DS 命令），
+ *         -3：未知
  */
 int iolink_ds_handle_param_command(iolink_ds_ctx_t* ctx, uint8_t cmd, uint16_t access_locks);
 
@@ -297,22 +324,35 @@ const uint8_t* IOLINK_NULLABLE iolink_ds_get_image(iolink_ds_ctx_t* ctx,
                                                    size_t* IOLINK_NULLABLE out_len);
 
 /**
- * @brief 把 DS 集合的表项恢复为表项默认值（仅 RAM）。
+ * @brief 把 DS 集合中由库管理默认值的表项恢复为表项默认值（仅 RAM）。
  *
- * 三个标签（0x0018-0x001A）也是应用的 DS 表项，按普通表项复位。复位走统一
- * 写路径，应用通过各表项的 `on_change` 收到“已复位、请落盘”通知；库本身
- * 不写 NVM。
+ * 只复位 `handler == IOLINK_OD_HANDLER_NONE` 且
+ * `backend == IOLINK_OD_BACKEND_STORAGE` 的 DS 表项；三个标签
+ * （0x0018-0x001A）也是应用的 STORAGE DS 表项，按普通表项复位。
+ * `IOLINK_OD_BACKEND_HANDLER` 表项（计算型对象）不归库管理：本函数跳过
+ * 它们并保持当前值，由应用在 `iolink_reset_type_t` 的
+ * `IOLINK_RESET_FACTORY` / `IOLINK_RESET_BACK_TO_BOX` 通知中恢复。
+ *
+ * 复位走统一写路径，应用通过各表项的 `on_change` 收到“已复位、请落盘”通知；
+ * 库本身不写 NVM。
+ *
+ * 按表项顺序逐项处理：某个表项的编码或写入失败时记录第一个错误并继续
+ * 处理其余表项，因此失败之前已经生效的表项保持复位值，失败之后的表项
+ * 仍会尽力复位。全部处理完后返回第一个错误码（正值是 ISDU ErrorCode，
+ * 负值是内部错误）；0 表示全部成功。
  *
  * @param ctx DS 上下文
- * @return int 0 成功。
+ * @return int 0 成功；否则是第一个编码/写入失败的代码。
  */
 int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx);
 
 /**
  * @brief 读取 State_Property 八位组（Table B.10 subindex 02）。
  *
- * 位 1-2 编码 DS 状态（Inactive/Upload/Download）；位 7 是
- * DS_UPLOAD_FLAG（表示存在待处理的数据存储上传请求）。
+ * 位 1-2 编码 DS 状态：`0b00` Inactive、`0b01` Upload、`0b10` Download，
+ * 置位 `IOLINK_LOCK_DS` 时为 `0b11` Data Storage locked；位 7 是
+ * DS_UPLOAD_FLAG（表示存在待处理的数据存储上传请求）。锁状态来自
+ * @ref iolink_ds_apply_access_locks 记录的值。
  *
  * @param ctx DS 上下文
  * @return uint8_t State_Property 值。
@@ -361,7 +401,8 @@ const iolink_od_entry_t* IOLINK_NULLABLE iolink_ds_param_entry(const iolink_ds_c
  *
  * 当参数集在本地发生变化（teach-in、Application Reset、
  * ParamDownloadStore）时调用。主站会观察 State_Property 的第 7 位和/或
- * DS_UPLOAD_REQ 事件；该标志在上传/下载结束时清除。
+ * DS_UPLOAD_REQ 事件；该标志在上传/下载结束时清除。置位 `IOLINK_LOCK_DS`
+ * 时只置位标志，事件在解锁后补发（Table 100）。
  *
  * @param ctx DS 上下文
  */
@@ -369,6 +410,9 @@ void iolink_ds_request_upload(iolink_ds_ctx_t* ctx);
 
 /**
  * @brief 清除待处理的数据存储上传请求（DS_UPLOAD_FLAG = false）。
+ *
+ * 同时丢弃尚未发布的事件（`upload_event_pending`），因此清除之后不会再有
+ * 迟到的 DS_UPLOAD_REQ。
  *
  * @param ctx DS 上下文
  */
