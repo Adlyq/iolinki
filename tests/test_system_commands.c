@@ -32,10 +32,44 @@ static iolink_test_env_t g_test_env;
 
 /* 表项默认值超出自身范围：工厂复位写路径以 0x30 拒绝。 */
 static uint8_t g_factory_fail_value;
+
+#define FACTORY_HANDLER_IDX 0x0071U
+static uint8_t g_factory_handler_value[4];
+static uint8_t g_factory_handler_len;
+
+static iolink_result_t factory_handler_read(iolink_app_t* IOLINK_NULLABLE self,
+                                            const iolink_od_entry_t* entry, uint8_t* out,
+                                            size_t cap)
+{
+    (void) self;
+    (void) entry;
+    const size_t n = (g_factory_handler_len < cap) ? g_factory_handler_len : cap;
+    (void) memcpy(out, g_factory_handler_value, n);
+    return iolink_result_ok((uint16_t) n);
+}
+
+static iolink_result_t factory_handler_write(iolink_app_t* IOLINK_NULLABLE self,
+                                             const iolink_od_entry_t* entry, uint8_t subindex,
+                                             const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) subindex;
+    if (len > sizeof(g_factory_handler_value)) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+    (void) memcpy(g_factory_handler_value, data, len);
+    g_factory_handler_len = (uint8_t) len;
+    return iolink_result_ok(0U);
+}
+
 static const iolink_od_entry_t k_factory_fail_entries[] = {
     IOLINK_OD_SCALAR_STORAGE(0x0070U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
                              IOLINK_OD_STORAGE_DS, 5U, 10U, 1U, "FailingDefault",
                              &g_factory_fail_value),
+    IOLINK_OD_BYTES_HANDLER(FACTORY_HANDLER_IDX, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+                            IOLINK_OD_STORAGE_DS, sizeof(g_factory_handler_value), "FactoryHandler",
+                            factory_handler_read, factory_handler_write),
 };
 static const iolink_od_app_t k_factory_fail_app = {
     .entries = k_factory_fail_entries,
@@ -582,6 +616,138 @@ static void test_restore_factory_settings_resets_access_locks(void** state)
     assert_int_equal(iolink_ds_state_property(&ds), 0x00U);
 }
 
+/* Table 101：Device reset（0x80）不改变 Access locks。 */
+static void test_device_reset_preserves_access_locks(void** state)
+{
+    (void) state;
+    iolink_isdu_ctx_t ctx;
+    iolink_ds_ctx_t ds;
+    const uint16_t locks = IOLINK_LOCK_DS | IOLINK_LOCK_PARAM;
+
+    iolink_ds_init(&ds);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env), locks);
+    iolink_ds_apply_access_locks(&ds, locks);
+
+    iolink_isdu_init(&ctx);
+    test_isdu_bind_params(&ctx, &g_test_env);
+    ctx.ds_ctx = &ds;
+    uint8_t resp[2] = {0U};
+    assert_int_equal(send_system_command(&ctx, IOLINK_CMD_DEVICE_RESET), 1);
+    iolink_isdu_process(&ctx);
+    assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
+    assert_true(ctx.reset_pending);
+    assert_int_equal(iolink_device_info_ctx_get_access_locks(test_env_info(&g_test_env)), locks);
+    assert_int_equal(ds.access_locks, locks);
+    assert_int_equal(iolink_ds_state_property(&ds), 0x06U);
+}
+
+/* Table 101：Application reset（0x81）把 Access locks 恢复为交付值；若交付
+ * 值含 DS 锁，它触发的上传请求只扣住事件、不立即发布。 */
+static void test_application_reset_restores_delivery_lock_and_holds_event(void** state)
+{
+    (void) state;
+    iolink_device_info_t identity = *iolink_test_identity();
+    iolink_device_info_ctx_t info;
+    iolink_test_params_t params;
+    iolink_ds_ctx_t ds;
+    iolink_events_ctx_t events;
+    iolink_isdu_ctx_t ctx;
+
+    identity.access_locks = IOLINK_LOCK_DS;
+    assert_int_equal(iolink_device_info_ctx_init(&info, &identity), 0);
+    test_params_init(&params, &info);
+    iolink_ds_init(&ds);
+    iolink_ds_bind_sources(&ds, test_params_od(&params), NULL);
+    iolink_events_init(&events);
+
+    iolink_isdu_init(&ctx);
+    ctx.od = test_params_od(&params);
+    ctx.device_info = &info;
+    ctx.ds_ctx = &ds;
+    ctx.event_ctx = &events;
+
+    /* 运行期锁为 0，交付值（configured）为 DS 锁。 */
+    iolink_device_info_ctx_set_access_locks(&info, 0U);
+    iolink_ds_apply_access_locks(&ds, 0U);
+
+    uint8_t resp[2] = {0U};
+    assert_int_equal(send_system_command(&ctx, IOLINK_CMD_APPLICATION_RESET), 1);
+    iolink_isdu_process(&ctx);
+    assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
+
+    assert_true(ctx.app_reset_pending);
+    assert_int_equal(iolink_device_info_ctx_get_access_locks(&info), IOLINK_LOCK_DS);
+    assert_int_equal(ds.access_locks, IOLINK_LOCK_DS);
+    assert_true(ds.ds_upload_flag);
+    assert_true(ds.upload_held);
+    assert_false(ds.upload_event_pending);
+    assert_int_equal(iolink_ds_state_property(&ds), 0x86U);
+    assert_false(iolink_events_pending(&events));
+}
+
+/* Table 101：0x82/0x83 在复位前丢弃活动块上传，不残留 UPLOAD_REQ/UPLOADING；
+ * 同时清除 DS 标志/事件并把 Access locks 恢复为交付值，后续参数写恢复。 */
+static void test_factory_reset_discards_active_upload(void** state)
+{
+    (void) state;
+    const uint8_t commands[] = {IOLINK_CMD_RESTORE_FACTORY_SETTINGS, IOLINK_CMD_BACK_TO_BOX};
+    uint8_t resp[2] = {0U};
+
+    for (size_t i = 0U; i < sizeof(commands); i++) {
+        iolink_isdu_ctx_t ctx;
+        iolink_ds_ctx_t ds;
+        iolink_events_ctx_t events;
+
+        iolink_ds_init(&ds);
+        iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+        iolink_events_init(&events);
+        iolink_isdu_init(&ctx);
+        test_isdu_bind_params(&ctx, &g_test_env);
+        ctx.ds_ctx = &ds;
+        ctx.event_ctx = &events;
+
+        /* 活动上传：休眠在 UPLOAD_REQ。 */
+        assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_START), 1);
+        iolink_isdu_process(&ctx);
+        assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
+        assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOAD_REQ);
+
+        /* 上传期间加锁，确认复位还负责恢复 Access locks。 */
+        iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env),
+                                                IOLINK_LOCK_DS | IOLINK_LOCK_PARAM);
+        iolink_ds_apply_access_locks(&ds, IOLINK_LOCK_DS | IOLINK_LOCK_PARAM);
+        assert_int_equal(iolink_ds_state_property(&ds), 0x06U);
+
+        iolink_isdu_init(&ctx);
+        test_isdu_bind_params(&ctx, &g_test_env);
+        ctx.ds_ctx = &ds;
+        ctx.event_ctx = &events;
+        assert_int_equal(send_system_command(&ctx, commands[i]), 1);
+        iolink_isdu_process(&ctx);
+        assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
+
+        assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+        assert_int_equal(iolink_ds_state_property(&ds), 0x00U);
+        assert_false(ds.ds_upload_flag);
+        assert_false(ds.upload_held);
+        assert_false(ds.upload_event_pending);
+        assert_false(iolink_events_pending(&events));
+        assert_int_equal(iolink_device_info_ctx_get_access_locks(test_env_info(&g_test_env)), 0U);
+
+        /* 锁已回到交付值：普通参数写不再被 0x8023 拒绝。 */
+        iolink_isdu_init(&ctx);
+        test_isdu_bind_params(&ctx, &g_test_env);
+        ctx.ds_ctx = &ds;
+        ctx.event_ctx = &events;
+        assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U,
+                                                 (const uint8_t*) "OK", 2U),
+                         1);
+        iolink_isdu_process(&ctx);
+        assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
+    }
+}
+
 /* 工厂复位返回非 0 时，0x82 只回否定应答（0x36），不再继续复位流程。 */
 static void test_restore_factory_settings_failure_returns_temp_unavailable(void** state)
 {
@@ -591,6 +757,8 @@ static void test_restore_factory_settings_failure_returns_temp_unavailable(void*
     iolink_ds_init(&ds);
     iolink_ds_bind_sources(&ds, &k_factory_fail_app, NULL);
     g_factory_fail_value = 3U;
+    g_factory_handler_len = 2U;
+    (void) memcpy(g_factory_handler_value, "AB", 2U);
 
     iolink_isdu_init(&ctx);
     test_isdu_bind_params(&ctx, &g_test_env);
@@ -602,6 +770,9 @@ static void test_restore_factory_settings_failure_returns_temp_unavailable(void*
     assert_int_equal(resp[0], 0x80U);
     assert_int_equal(resp[1], IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
     assert_int_equal(g_factory_fail_value, 3U);
+    assert_false(ctx.factory_reset_pending);
+    assert_int_equal(g_factory_handler_len, 2U);
+    assert_memory_equal(g_factory_handler_value, "AB", 2U);
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
 }
 
@@ -1679,6 +1850,13 @@ int main(void)
                                         test_teardown),
         cmocka_unit_test_setup_teardown(test_restore_factory_settings_resets_access_locks,
                                         test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_device_reset_preserves_access_locks, test_setup,
+                                        test_teardown),
+        cmocka_unit_test_setup_teardown(
+            test_application_reset_restores_delivery_lock_and_holds_event, test_setup,
+            test_teardown),
+        cmocka_unit_test_setup_teardown(test_factory_reset_discards_active_upload, test_setup,
+                                        test_teardown),
         cmocka_unit_test_setup_teardown(
             test_restore_factory_settings_failure_returns_temp_unavailable, test_setup,
             test_teardown),

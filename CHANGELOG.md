@@ -53,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DS_Command` (0x01-0x06, Break included) answers `0x8023`
   (`WRITE_PROTECTED`), and `DS_UPLOAD_REQ` is withheld while
   `DS_UPLOAD_FLAG` still sets; the held event fires when the lock clears.
-- SystemCommand 0x80/0x81 discard an active block transfer before the response
+- SystemCommand 0x80-0x83 discard an active block transfer before the response
   (Table 101).
 - `iolink_ds_factory_reset()` restores only `IOLINK_OD_BACKEND_STORAGE`
   entries; `IOLINK_OD_BACKEND_HANDLER` entries keep their runtime value and are
@@ -1271,35 +1271,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IOLINK_OD_BYTES_HANDLER[_EX]`. The `_STORAGE` variants bind an application
   variable and check its width (or `sizeof(buf) >= block_len`) at compile time;
   the `_EX` suffix adds `validate`/`on_change` hooks.
-- Completed writes: `validate` may reject before the value changes; a failing
-  `on_change` rolls a STORAGE scalar back to its previous value. OctetString
-  writes are not rolled back (avoid copying up to `block_len` on the main-pump
-  stack), so reject those in `validate`.
+- Completed writes: `validate` may reject before the value changes;
+  `on_change` runs after the value is committed and cannot reject or roll it
+  back. Rejecting values must happen in `validate`.
 - `iolink_od_app_t` is now `{entries, count, user}`; `user` goes to hooks and
   HANDLER callbacks. The built-in standard table uses internal
   `IOLINK_OD_BUILTIN_*` macros, and "not a built-in" is
   `IOLINK_OD_HANDLER_NONE`.
 
 ### Changed (single parameter image)
-- Persistence now has one answer: every entry whose `storage` has
-  `IOLINK_OD_STORAGE_PERSIST` is serialized into the PARAMS region, and the
-  whole set is rewritten once per `WRITE_STORE` write (via
-  `iolink_od_ctx_t::flush`). A failed image write answers with
-  `IOLINK_RESULT_IO` and rolls a STORAGE scalar back.
-- `IOLINK_OD_STORAGE_NVM` becomes the bitmask
-  `IOLINK_OD_STORAGE_DS | IOLINK_OD_STORAGE_PERSIST` (independent bits:
-  DS-only parameters are restored by the master, PERSIST-only ones are local).
 - The separately stored Data Storage image is gone: `Data_Storage_Size`,
   `Parameter_Checksum`, uploads and the backup are regenerated from the current
-  values. NVM holds only the parameter image and `DS_UPLOAD_FLAG`;
-  `iolink_ds_verify()` and the `IOLINK_STORAGE_DS_*` macros are removed.
-- `iolink_ds_save_persistent()` / `iolink_ds_load_persistent()` /
-  `iolink_ds_factory_reset()` are the persistence entry points. Boot restores
-  values through `iolink_od_restore_value()` (no hooks, no write-back); factory
-  reset clears the tags and restores every PERSIST entry from its table default.
-- Startup no longer builds a DS image; it loads the parameter image and calls
-  `iolink_ds_refresh()`. A RAM-only context (`storage == NULL`) still serves DS
-  but never persists.
+  values. `iolink_ds_verify()` and the `IOLINK_STORAGE_DS_*` macros are removed.
+- Startup no longer builds a DS image; `iolink_ds_refresh()` derives the size and
+  checksum from the current parameter values. The library does not own or load
+  a persistence image; applications restore their own variables before use.
 - `iolink_params_ctx_t` loses its storage binding and the `persist` argument:
   the tag context is a RAM value store, not a second persistence path.
 - Storage layout is now `PARAMS | DS_UPLOAD_FLAG`, with a new magic

@@ -103,14 +103,29 @@ static void test_conformance_reset_observation(void** state)
     assert_int_equal(obs->last_reset_reason, CONFORMANCE_RESET_APPLICATION);
     assert_true(conformance_device_is_default_state(&app));
 
-    conformance_device_note_factory_reset(&app);
+    /* 真实 0x82 通知由 on_reset 记录；紧随其后的 host 钩子只消费该通知，
+     * 不重复计数。 */
+    iolink_isdu_execute_system_command(test_dll_isdu(&app.device),
+                                       IOLINK_CMD_RESTORE_FACTORY_SETTINGS);
+    conformance_device_process(&app);
     assert_int_equal(obs->factory_reset_count, 1U);
     assert_int_equal(obs->last_reset_reason, CONFORMANCE_RESET_FACTORY);
+    conformance_device_note_factory_reset(&app);
+    assert_int_equal(obs->factory_reset_count, 1U);
+    assert_true(conformance_device_is_default_state(&app));
+
+    /* 连续的 CLI factoryreset 每次都计数。 */
+    conformance_device_note_factory_reset(&app);
+    assert_int_equal(obs->factory_reset_count, 2U);
     assert_true(conformance_device_is_default_state(&app));
 
     conformance_device_note_back_to_box(&app);
     assert_int_equal(obs->back_to_box_count, 1U);
     assert_int_equal(obs->last_reset_reason, CONFORMANCE_RESET_BACK_TO_BOX);
+    assert_true(conformance_device_is_default_state(&app));
+
+    conformance_device_note_back_to_box(&app);
+    assert_int_equal(obs->back_to_box_count, 2U);
     assert_true(conformance_device_is_default_state(&app));
 
     assert_int_equal(conformance_device_power_cycle(&app, &k_noop_phy, NULL), 0);

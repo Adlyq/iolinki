@@ -100,14 +100,14 @@ typedef struct iolink_ds_ctx
 
 #if IOLINK_FEATURE_DATA_STORAGE
 /**
- * @brief 记录当前 DeviceAccessLocks，并在 DS 锁解除后补发被扣住的上传请求事件。
+ * @brief 记录当前 DeviceAccessLocks，并收敛待发布的上传请求事件。
  *
  * DS 引擎在每条访问路径（DS 命令、DataStorageIndex、SystemCommand、
  * DeviceAccessLocks）上调用它，使 @ref iolink_ds_state_property 与
  * DS_UPLOAD_REQ 的发布使用同一份锁状态：
  *
  * - 置位 `IOLINK_LOCK_DS` 时，上传请求只置位 DS_UPLOAD_FLAG，不发布
- *   DS_UPLOAD_REQ 事件（Table 100）；
+ *   DS_UPLOAD_REQ 事件（Table 100）；已经待发布的事件也在这时转回扣住状态；
  * - 解除锁定时，被扣住的事件在本次调用中转为待发布（`upload_event_pending`），
  *   由设备泵在 ISDU 空闲后发布。
  *
@@ -116,8 +116,19 @@ typedef struct iolink_ds_ctx
  */
 static inline void iolink_ds_apply_access_locks(iolink_ds_ctx_t* ctx, uint16_t access_locks)
 {
+    if (ctx == NULL) {
+        return;
+    }
     ctx->access_locks = access_locks;
-    if (((access_locks & IOLINK_LOCK_DS) == 0U) && ctx->upload_held) {
+    if ((access_locks & IOLINK_LOCK_DS) != 0U) {
+        /* 加锁方向也收敛：锁下不允许已排队的 DS_UPLOAD_REQ 继续发布。 */
+        if (ctx->upload_event_pending) {
+            ctx->upload_event_pending = false;
+            ctx->upload_held = true;
+        }
+        return;
+    }
+    if (ctx->upload_held) {
         ctx->upload_held = false;
         ctx->upload_event_pending = true;
     }

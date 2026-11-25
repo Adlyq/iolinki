@@ -212,7 +212,8 @@ NVM。`iolink_ds_serialize()` 把内容流式写入调用方缓冲（整包读�
 `Device reset`（0x80）和 `Application reset`（0x81）在应答前丢弃正在进行的块传输
 （Table 101）；0x80 不改变 Access locks，0x81 把 Access locks 恢复为交付值，
 并分别以 `IOLINK_RESET_DEVICE` / `IOLINK_RESET_APPLICATION` 通知应用；其中
-0x81 还会置位 `DS_UPLOAD_FLAG` 并请求上传。
+0x81 还会置位 `DS_UPLOAD_FLAG` 并请求上传。`Restore factory settings`
+（0x82）和 `Back-to-box`（0x83）同样在复位前丢弃任何活动的上传或下载块传输。
 
 ### 4.4 访问锁下的 DS 行为
 

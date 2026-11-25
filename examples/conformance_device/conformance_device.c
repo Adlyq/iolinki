@@ -109,11 +109,13 @@ static void conformance_reset_handler(iolink_app_t* IOLINK_NULLABLE self, iolink
             /* Factory settings restore the parameters and clear the tags. */
             conformance_defaults(app);
             conformance_observe_reset(app, CONFORMANCE_RESET_FACTORY);
+            app->reset_observation.factory_reset_notified = true;
             break;
         case IOLINK_RESET_BACK_TO_BOX:
             /* Delivery values equal the factory defaults for this example. */
             conformance_defaults(app);
             conformance_observe_reset(app, CONFORMANCE_RESET_BACK_TO_BOX);
+            app->reset_observation.back_to_box_notified = true;
             break;
         case IOLINK_RESET_DEVICE:
         default:
@@ -184,6 +186,8 @@ int conformance_device_power_cycle(conformance_device_t* app, const iolink_phy_a
         app->reset_observation.valid = true;
         app->reset_observation.startup_count++;
         app->reset_observation.last_reset_reason = CONFORMANCE_RESET_POWER_ON;
+        app->reset_observation.factory_reset_notified = false;
+        app->reset_observation.back_to_box_notified = false;
         app->local_change_count = local_change_count;
     }
     return rc;
@@ -309,10 +313,13 @@ void conformance_device_note_factory_reset(conformance_device_t* app)
         return;
     }
     conformance_defaults(app);
-    /* The library already reports 0x82 through on_reset. This host-side hook
-     * only supplies the observation when that path did not run, so a fixture
-     * call after the real notification must not count the reset twice. */
-    if (app->reset_observation.last_reset_reason != CONFORMANCE_RESET_FACTORY) {
+    /* The library already reports 0x82 through on_reset. The host-side hook
+     * only supplies the observation when that path did not run; a real
+     * notification is consumed once so a later CLI call still counts. */
+    if (app->reset_observation.factory_reset_notified) {
+        app->reset_observation.factory_reset_notified = false;
+    }
+    else {
         conformance_observe_reset(app, CONFORMANCE_RESET_FACTORY);
     }
 }
@@ -323,7 +330,10 @@ void conformance_device_note_back_to_box(conformance_device_t* app)
         return;
     }
     conformance_defaults(app);
-    if (app->reset_observation.last_reset_reason != CONFORMANCE_RESET_BACK_TO_BOX) {
+    if (app->reset_observation.back_to_box_notified) {
+        app->reset_observation.back_to_box_notified = false;
+    }
+    else {
         conformance_observe_reset(app, CONFORMANCE_RESET_BACK_TO_BOX);
     }
 }

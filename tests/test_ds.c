@@ -163,14 +163,59 @@ static void test_ds_boot_lock_holds_upload_event(void** state)
     assert_false(ds->upload_event_pending);
     assert_false(iolink_events_pending(events));
 
-    /* 解锁补发被扣住的 DS_UPLOAD_REQ。 */
-    iolink_ds_apply_access_locks(ds, 0U);
+    /* 通过真实 ISDU 写 0x000C = 0x0000 解锁，补发被扣住的 DS_UPLOAD_REQ。 */
+    iolink_isdu_ctx_t* isdu = test_dll_isdu(&dev.ctx);
+    static const uint8_t zero_locks[2] = {0x00U, 0x00U};
+    uint8_t resp[2] = {0U};
+    assert_int_equal(isdu_send_write_request(isdu, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, zero_locks,
+                                             sizeof(zero_locks)),
+                     1);
+    iolink_isdu_process(isdu);
+    assert_int_equal(isdu_collect_response(isdu, resp, sizeof(resp)), 0);
+    iolink_isdu_od_read(isdu, IOLINK_FLOWCTRL_IDLE, NULL, 0U);
+    assert_int_equal(ds->access_locks, 0U);
     assert_false(ds->upload_held);
     assert_true(ds->upload_event_pending);
     iolink_device_process(&dev.ctx);
     assert_true(iolink_events_pop(events, &ev));
     assert_int_equal(ev.code, IOLINK_EVENTCODE_DS_UPLOAD_REQUEST);
     assert_int_equal(iolink_ds_state_property(ds) & 0x06U, 0U);
+}
+
+/* 加锁方向同样收敛：本地请求上传后、事件尚未发布时加 DS 锁，必须把它
+ * 转回 upload_held，锁下 process 不发 DS_UPLOAD_REQ；解锁后才补发。 */
+static void test_ds_lock_holds_pending_upload_event(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    iolink_event_t ev;
+
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init(&dev, NULL, NULL), 0);
+
+    iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+    iolink_events_ctx_t* events = iolink_device_get_events_ctx(&dev.ctx);
+    assert_non_null(ds);
+    assert_non_null(events);
+
+    iolink_ds_request_upload(ds);
+    assert_true(ds->upload_event_pending);
+    assert_false(ds->upload_held);
+
+    iolink_ds_apply_access_locks(ds, IOLINK_LOCK_DS);
+    assert_false(ds->upload_event_pending);
+    assert_true(ds->upload_held);
+    assert_int_equal(iolink_ds_state_property(ds), 0x86U);
+    iolink_device_process(&dev.ctx);
+    assert_false(iolink_events_pending(events));
+
+    iolink_ds_apply_access_locks(ds, 0U);
+    assert_false(ds->upload_held);
+    assert_true(ds->upload_event_pending);
+    iolink_device_process(&dev.ctx);
+    assert_true(iolink_events_pop(events, &ev));
+    assert_int_equal(ev.code, IOLINK_EVENTCODE_DS_UPLOAD_REQUEST);
 }
 
 /* 同一个挂起事件只投递一次：连续两次设备泵调用不会重复产生
@@ -255,6 +300,32 @@ static void test_ds_commands_unlocked(void** state)
     ret = iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_END, 0);
     assert_int_equal(ret, 0);
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+}
+
+static void test_ds_download_end_clears_flag_during_upload(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+
+    iolink_ds_init(&ds);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+
+    /* DS_UPLOAD_FLAG 置位后进入活动上传。 */
+    iolink_ds_request_upload(&ds);
+    assert_true(ds.ds_upload_flag);
+    assert_int_equal(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_UPLOAD_START, 0U), 0);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOAD_REQ);
+    iolink_ds_process(&ds);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOADING);
+    assert_int_equal(iolink_ds_state_property(&ds) & 0x80U, 0x80U);
+
+    /* Table 100：上传期间收到 DownloadEnd 结束交换并清除标志。 */
+    assert_int_equal(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_END, 0U), 0);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+    assert_false(ds.ds_upload_flag);
+    assert_false(ds.upload_held);
+    assert_false(ds.upload_event_pending);
+    assert_int_equal(iolink_ds_state_property(&ds), 0x00U);
 }
 
 static void test_ds_param_round_trip(void** state)
@@ -989,6 +1060,14 @@ static void test_ds_legacy_sub0_is_runtime_compat(void** state)
     assert_int_equal(ds_fixture_write_sub0_with_caps(&f, &legacy, f.ds.image,
                                                      (uint8_t) f.ds.image_len, ack, sizeof(ack)),
                      0);
+
+    /* Table 100：DS 锁同样拒绝旧式整镜像恢复。 */
+    iolink_device_info_ctx_set_access_locks(&f.info, IOLINK_LOCK_DS);
+    const int locked_len = ds_fixture_write_sub0_with_caps(
+        &f, &legacy, f.ds.image, (uint8_t) f.ds.image_len, ack, sizeof(ack));
+    assert_int_equal(locked_len, 2);
+    assert_int_equal(ack[0], 0x80U);
+    assert_int_equal(ack[1], IOLINK_ISDU_ERROR_WRITE_PROTECTED);
 }
 
 /* 0077：通过 Data Storage Index（Index_List）完成完整上传，校验
@@ -1333,9 +1412,11 @@ int main(void)
         cmocka_unit_test(test_ds_state_transitions),
         cmocka_unit_test(test_ds_auto_processed_by_device_pump),
         cmocka_unit_test(test_ds_boot_lock_holds_upload_event),
+        cmocka_unit_test(test_ds_lock_holds_pending_upload_event),
         cmocka_unit_test(test_ds_upload_req_delivered_once),
         cmocka_unit_test(test_ds_commands_locked),
         cmocka_unit_test(test_ds_commands_unlocked),
+        cmocka_unit_test(test_ds_download_end_clears_flag_during_upload),
         cmocka_unit_test(test_ds_param_round_trip),
         cmocka_unit_test(test_ds_bound_params_restore_device_context_only),
         cmocka_unit_test(test_ds_apply_rejects_truncated),

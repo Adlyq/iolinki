@@ -47,6 +47,8 @@ typedef struct
     uint32_t factory_reset_count;     /**< Application-level 0x82 completion hooks. */
     uint32_t back_to_box_count;       /**< Application-level 0x83 completion hooks. */
     conformance_reset_reason_t last_reset_reason; /**< Most recent observed transition. */
+    bool factory_reset_notified;                  /**< A real 0x82 on_reset awaits the host hook. */
+    bool back_to_box_notified;                    /**< A real 0x83 on_reset awaits the host hook. */
     bool valid;                                   /**< Counters have been initialised. */
 } conformance_reset_observation_t;
 

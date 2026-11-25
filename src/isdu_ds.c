@@ -56,6 +56,12 @@ static size_t isdu_append_ds_index_list(iolink_ds_ctx_t* ds, uint8_t* buf, size_
 static void isdu_ds_write_sub0(iolink_isdu_ctx_t* ctx, iolink_ds_ctx_t* ds)
 {
     if (isdu_cap(ctx, IOLINK_CAP_DS_LEGACY_SUB0)) {
+        /* Table 100：Data Storage 锁生效时整镜像恢复同样被拒绝，
+           不能绕过 DS_Command 的锁判定。 */
+        if ((ds->access_locks & IOLINK_LOCK_DS) != 0U) {
+            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+            return;
+        }
         /* V1.1 之前的整镜像载荷（兼容位 IOLINK_CAP_DS_LEGACY_SUB0）。 */
         const int rc = iolink_ds_apply_image(ds, ctx->buffer, ctx->buffer_idx);
         if (rc != 0) {
