@@ -156,13 +156,31 @@ static void tx_reset(void)
 }
 
 /* 读取捕获长度即算一次查看：每次读取消费一次尚未查看的交付，
- * group teardown 核对"交付 == 查看"。 */
+ * group teardown 核对"交付 == 查看"。没有新交付时返回 0（B1）。 */
 static size_t tx_observed_len(void)
 {
-    if (tx_asserted < tx_delivered) {
-        tx_asserted++;
+    if (tx_asserted >= tx_delivered) {
+        return 0U;
     }
+    tx_asserted++;
     return tx_n;
+}
+
+/** @brief 核对最近一次交付的完整应答：payload + 独立计算的 A.1.6 CKS。 */
+static int assert_reply_bytes(const uint8_t* payload, size_t payload_len)
+{
+    if (tx_observed_len() != (payload_len + 1U)) {
+        return 1;
+    }
+    for (size_t i = 0U; i < payload_len; i++) {
+        if (tx_q[i] != payload[i]) {
+            return 2;
+        }
+    }
+    if (tx_q[payload_len] != test_expected_checksum6(tx_q, payload_len)) {
+        return 3;
+    }
+    return 0;
 }
 
 static uint8_t int_active(iolink_app_t* IOLINK_NULLABLE self)
@@ -276,29 +294,26 @@ static int test_eager_isdu_snapshot(void)
     make_frame(0xF0U, IOLINK_MSEQ_TYPE_2, frame, sizeof(frame));
     tx_reset();
     exchange(&dll, frame, sizeof(frame), 0U);
-    if (tx_observed_len() != 3U) {
-        return 2; /* 两个 OD 八位组 + CKS */
-    }
-    if ((tx_q[0] != 0xD4U) || (tx_q[1] != 0x12U)) {
-        return 3;
+    /* 两个 OD 八位组 + CKS：完整字节由独立 CKS 实现校验。 */
+    const uint8_t start_reply[2] = {0xD4U, 0x12U};
+    if (assert_reply_bytes(start_reply, sizeof(start_reply)) != 0) {
+        return 2;
     }
 
     /* COUNT 1 读：MC = RW | ISDU | COUNT 1 = 0xE1 -> 接下来的两个八位组。 */
     make_frame(0xE1U, IOLINK_MSEQ_TYPE_2, frame, sizeof(frame));
     tx_reset();
     exchange(&dll, frame, sizeof(frame), 0U);
-    if (tx_observed_len() != 3U) {
+    const uint8_t count_reply[2] = {0x34U, 0xF2U};
+    if (assert_reply_bytes(count_reply, sizeof(count_reply)) != 0) {
         return 4;
-    }
-    if ((tx_q[0] != 0x34U) || (tx_q[1] != 0xF2U)) {
-        return 5;
     }
 
     /* 重复的 COUNT 会重发前一段（相同的两个八位组）。 */
     make_frame(0xE1U, IOLINK_MSEQ_TYPE_2, frame, sizeof(frame));
     tx_reset();
     exchange(&dll, frame, sizeof(frame), 0U);
-    if ((tx_observed_len() != 3U) || (tx_q[0] != 0x34U) || (tx_q[1] != 0xF2U)) {
+    if (assert_reply_bytes(count_reply, sizeof(count_reply)) != 0) {
         return 8;
     }
 
@@ -306,25 +321,42 @@ static int test_eager_isdu_snapshot(void)
     make_frame(0xE3U, IOLINK_MSEQ_TYPE_2, frame, sizeof(frame));
     tx_reset();
     exchange(&dll, frame, sizeof(frame), 0U);
-    if ((tx_observed_len() < 1U) || (tx_q[0] != 0x00U)) {
+    const uint8_t no_service_reply[2] = {0x00U, 0x00U}; /* 2 OD + CKS */
+    if (assert_reply_bytes(no_service_reply, sizeof(no_service_reply)) != 0) {
         return 9;
     }
 
-    /* Busy START。 */
-    test_set_isdu_published(test_dll_main(&dll), IOLINK_ISDU_PUB_WORD(0U, 1U, 0U));
+    /* B16：Busy 由主泵快照生产端产出，而不是直接写发布字。
+     * dll_dispatch_od() 对读帧调用 iolink_isdu_od_read()；引擎正在执行
+     * （SERVICE_EXECUTE）时它发布 {len=0, busy=1}。 */
+    test_isdu_ctx(test_dll_main(&dll))->state = ISDU_STATE_SERVICE_EXECUTE;
+    uint8_t busy_od[2] = {0U, 0U};
+    iolink_isdu_od_read(test_isdu_ctx(test_dll_main(&dll)), IOLINK_FLOWCTRL_START, busy_od,
+                        sizeof(busy_od));
+    if ((IOLINK_ISDU_PUB_BUSY(test_isdu_published(test_dll_main_const(&dll))) != 1U) ||
+        (IOLINK_ISDU_PUB_LEN(test_isdu_published(test_dll_main_const(&dll))) != 0U)) {
+        return 10;
+    }
     make_frame(0xF0U, IOLINK_MSEQ_TYPE_2, frame, sizeof(frame));
     tx_reset();
     exchange(&dll, frame, sizeof(frame), 0U);
-    if ((tx_observed_len() < 1U) || (tx_q[0] != 0x01U)) {
+    const uint8_t busy_reply[2] = {0x01U, 0x00U};
+    if (assert_reply_bytes(busy_reply, sizeof(busy_reply)) != 0) {
         return 6;
     }
 
-    /* No Service START（没有已暂存的响应）。 */
-    test_set_isdu_published(test_dll_main(&dll), IOLINK_ISDU_PUB_WORD(0U, 0U, 0U));
+    /* B16：No Service 同样由主泵快照生产端产出：引擎空闲且没有待处理
+     * 请求时，dll_isdu_sync_snapshot() 在下一轮主泵发布 {len=0, busy=0}。 */
+    test_isdu_ctx(test_dll_main(&dll))->state = ISDU_STATE_IDLE;
+    iolink_dll_process(&dll.main);
+    if ((IOLINK_ISDU_PUB_BUSY(test_isdu_published(test_dll_main_const(&dll))) != 0U) ||
+        (IOLINK_ISDU_PUB_LEN(test_isdu_published(test_dll_main_const(&dll))) != 0U)) {
+        return 11;
+    }
     make_frame(0xF0U, IOLINK_MSEQ_TYPE_2, frame, sizeof(frame));
     tx_reset();
     exchange(&dll, frame, sizeof(frame), 0U);
-    if ((tx_observed_len() < 1U) || (tx_q[0] != 0x00U)) {
+    if (assert_reply_bytes(no_service_reply, sizeof(no_service_reply)) != 0) {
         return 7;
     }
 

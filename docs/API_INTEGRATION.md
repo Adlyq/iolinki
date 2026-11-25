@@ -230,7 +230,7 @@ PHY 不提供该能力。
 | `tx_octet` | TX BYTE 模式 | 送入一个应答 octet。 |
 | `tx_frame` | TX FRAME 模式 | 发送完整应答，通常使用 DMA。 |
 | `tx_done` | TX BYTE 模式 | 发完最后一字节后释放线路；RX BYTE 的 gap 也会用它释放接收引擎。TX FRAME 下该成员不存在，由 PHY 自己在传输完成中断里收尾。 |
-| `tx_busy` | TX FRAME 可选 | 线路仍被占用时返回非 0；库据此推迟 ISR 应答，并由数据 ISR 在入口发现线路空闲时释放 PD-in 缓冲租约。必须只读、非阻塞、可从数据 ISR 调用，主泵从不轮询它。为 NULL 时缓冲租约持续到下一次 capture 复用。 |
+| `tx_busy` | TX FRAME 可选 | 线路仍被占用时返回非 0；库据此推迟 ISR 应答，并由数据 ISR 在入口、主泵在回收 PD-in 租约时读取它。必须只读、非阻塞、可从数据 ISR 调用，主泵仅在回收租约时读取（不是周期轮询）。为 NULL 时缓冲租约持续到下一次 capture 复用。 |
 | `int_active` | ISR 泵需要 | 数据中断电平；`dll_isr_process()` 在它或 RX 能力缺失时直接返回，不泵送。 |
 | `request_service` | ISR/SMP 档必需 | 主上下文暂存应答后唤醒数据 ISR。`ISR`/`SMP` 档下具备 TX 能力的 PHY 缺少它会被初始化拒绝；`SINGLE` 档没有数据 ISR，主上下文直接驱动 TX 钩子，此时它只在设置 `IOLINK_STACK_FLAG_REQUIRE_ISR_TX` 时必需。 |
 | `response_timer_start/stop` | 可选 | 硬件 t_A 定时器。为 NULL 时使用软件时间戳。 |
@@ -642,10 +642,10 @@ storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员
 `iolink_od_write_value()` 接收请求的子索引，强制 `max_subindex`（越界 `0x80 0x11`），
 并以上限 `block_len` 拒绝超长 OctetString（`0x33`）。写入顺序固定为：线长/范围/
 `validate` 钩子 → 语义动作 → `on_change` 钩子；`TRIGGER` 语义只执行 `on_change`，
-值本身不保存。标量的 `on_change` 返回错误时变量回滚到写前值；OctetString 不回滚，
-需要在写入前拒绝时使用 `validate`。`iolink_od_restore_value()` 跳过
-`validate`/`on_change`，供下载恢复和出厂复位使用。字节串需要一个数组和一个
-`uint8_t` 长度变量，库只按长度复制原始字节，不添加 NUL。
+值本身不保存。`on_change` 是提交后的通知，不能否决写入或回滚；`validate` 是唯一的
+拒绝点。`iolink_od_restore_value()` 跳过 `validate`/`on_change`，供下载恢复和出厂
+复位使用。字节串需要一个数组和一个 `uint8_t` 长度变量，库只按长度复制原始字节，
+不添加 NUL。
 
 **初始化自检**：`IOLINK_FEATURE_VALIDATE`（默认 1）打开时，`iolink_device_init()`
 在绑定子系统之前走一遍应用表，拒绝应用表项复用内建 handler、datatype/access/
@@ -823,7 +823,8 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
 和写入时机都由应用决定。完整约定与示例见 [STORAGE.md](STORAGE.md)。
 
 写路径（`iolink_od_write_value()`）固定为：线长/范围/`validate` → 语义动作 →
-`on_change`。返回值使用 `iolink_result_t`（`include/iolinki/result.h`）：
+`on_change` 通知。`iolink_od_write_value()` 的返回值使用 `iolink_result_t`
+（`include/iolinki/result.h`）：
 
 - `code == 0`：成功，`len` 为读取的字节数（写操作为 0）；
 - `code < 0`：内部错误，不进入线上协议（`IOLINK_RESULT_NOT_HANDLED` /
@@ -833,11 +834,12 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
 应用需要做的是：
 
 1. 给需要落盘的参数加 `on_change`。`IOLINK_OD_WRITE_STORE` 的写入只改应用变量
-   （`STORAGE` 后端零 shadow）或调用 `HANDLER` 的 `write`；钩子返回成功才算写入完成，
-   标量返回错误时会回滚到写前值，OctetString 不回滚（需要拒绝时用 `validate`）。
+   （`STORAGE` 后端零 shadow）或调用 `HANDLER` 的 `write`；钩子在值提交后收到通知，
+   不能否决写入，需要拒绝时用 `validate`。
 2. 在钩子里把已接受的 `data`/`len` 编码到自己的 NVM，或在钩子里排队延迟写入。
    `on_change` 只看到表项，不接收请求的子索引；需要区分数组元素时按
-   `entry->subindex`/`max_subindex` 判断。
+   `entry->subindex`/`max_subindex` 判断。保存失败只能由应用重试或标记，不会再改变
+   已经发出的应答。
 3. 在启动时用自己的持久化内容初始化参数变量（`iolink_device_init()` 之前或之后均可），
    再调用 `iolink_ds_refresh()` 让 `Data_Storage_Size`/`Parameter_Checksum` 反映恢复后
    的参数集。库不会读取 NVM，也不会在启动时恢复任何参数。
@@ -906,8 +908,9 @@ DS 是对象字典的投影：参数集合就是标准表与应用表中 `storag
 - **下载**：块下载期间写请求由 `iolink_ds_stage_param()` 暂存；`ParamDownloadEnd`
   先对整份镜像做无副作用预校验（记录结构、线长、范围、表项 `validate`），全部通过
   后才逐条通过 `iolink_od_write_value()` 写回，每条记录触发该表项的 `on_change`。
-  预校验失败时不会写入任何参数；逐条写回阶段仍可能失败，此时前缀记录已经生效，库
-  不提供跨参数事务。未知索引会被跳过，以便替换设备缺少已备份参数时仍能恢复。
+  预校验失败时不会写入任何参数；逐条写回阶段仍可能因后端写入失败而中断，此时前缀
+  记录已经生效，库不提供跨参数事务；`on_change` 只是提交后通知，不参与失败判定。
+  未知索引会被跳过，以便替换设备缺少已备份参数时仍能恢复。
 - **`DS_UPLOAD_FLAG`**：只保存在 RAM，置位/清除时机与启动恢复的完整契约见
   [STORAGE.md 第 5 节](STORAGE.md#5-ds_upload_flag-持久化钩子)。
 - **出厂复位**：`iolink_ds_factory_reset()` 只恢复 DS 集合中的应用表项，不写 NVM。

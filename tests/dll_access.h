@@ -102,7 +102,33 @@ static inline iolink_dll_state_t test_dll_state(const iolink_dll_main_t* dll)
 /** @brief 直接设定 DLL 状态（白盒前置条件，不触发任何迁移动作）。 */
 static inline void test_dll_set_state(iolink_dll_main_t* dll, iolink_dll_state_t state)
 {
-    dll->shared.b_state = state;
+    (void) dll_state_commit(&dll->shared, state, NULL, NULL);
+    dll->main_seen_state = state;
+}
+
+/** @brief 模拟数据 ISR 单独迁移：只写共享区，不更新 main_seen_state。
+ *
+ *  该入口与 `dll_set_state_shared()` 一致，因此 STARTUP 迁移会置起主泵
+ *  必须交付的一次性指示，而主泵的副作用仍要等下一次 `iolink_dll_process()`
+ *  的 `dll_sync_isr_state_side_effects()`/flush 才会应用。
+ */
+void dll_set_state_shared(iolink_dll_shared_t* shared, iolink_dll_state_t new_state);
+
+static inline void test_isr_set_state(iolink_dll_main_t* dll, iolink_dll_state_t state)
+{
+    dll_set_state_shared(&dll->shared, state);
+}
+
+/** @brief 当前状态迁移序号（自由计数）。 */
+static inline uint16_t test_state_seq(const iolink_dll_main_t* dll)
+{
+    return dll->shared.i_state_seq;
+}
+
+/** @brief 覆盖状态迁移序号（白盒：构造旧邮箱帧/回绕前置条件）。 */
+static inline void test_set_state_seq(iolink_dll_main_t* dll, uint16_t seq)
+{
+    dll->shared.i_state_seq = seq;
 }
 
 /* =====================================================================
@@ -386,6 +412,12 @@ static inline void test_set_isdu_restart_pending(iolink_dll_main_t* dll, uint8_t
     dll->shared.i_isdu_restart_pending = pending;
 }
 
+/** @brief ISR 触发的 ISDU 重启请求（ISR -> 主泵，一次性）。 */
+static inline uint8_t test_isdu_restart_pending(const iolink_dll_main_t* dll)
+{
+    return dll->shared.i_isdu_restart_pending;
+}
+
 /* =====================================================================
  * 事件引擎与活动时间戳
  * ===================================================================== */
@@ -460,22 +492,10 @@ static inline uint8_t test_isr_fallback_pending(const iolink_dll_main_t* dll)
     return dll->shared.i_isr_fallback_pending;
 }
 
-/** @brief ISR 收到 0x97 DeviceStartup，主泵须完成协议错误记账。 */
-static inline uint8_t test_isr_device_startup_requested(const iolink_dll_main_t* dll)
+/** @brief ISR 收到的 0x97 DeviceStartup 待处理计数，主泵须逐个完成协议错误记账。 */
+static inline uint16_t test_isr_device_startup_requested(const iolink_dll_main_t* dll)
 {
     return dll->shared.i_isr_device_startup_requested;
-}
-
-/** @brief ISR 已进入 STARTUP，主上下文须上报该事件。 */
-static inline uint8_t test_startup_notification_pending(const iolink_dll_main_t* dll)
-{
-    return dll->shared.i_startup_notification_pending;
-}
-
-/** @brief 覆盖 "STARTUP 通知待上报" 标志。 */
-static inline void test_set_startup_notification_pending(iolink_dll_main_t* dll, uint8_t pending)
-{
-    dll->shared.i_startup_notification_pending = pending;
 }
 
 /** @brief ISR 已处理启动探测：清除 T_DSIO。 */

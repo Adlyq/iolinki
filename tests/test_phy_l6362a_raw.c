@@ -49,7 +49,12 @@ static void boot(void)
 static uint8_t* rx_dma_buffer(void)
 {
     uintptr_t base = (uintptr_t) &mock_dma1_channel1;
-    uintptr_t addr = (base & ~(uintptr_t) 0xFFFFFFFFULL) | (uintptr_t) DMA1_Channel1->CMAR;
+    uintptr_t addr;
+
+    /* Only hw_init() programs CMAR; reading it before boot() would rebuild a
+     * pointer from a zero register and touch an unmapped address. */
+    assert_int_not_equal(DMA1_Channel1->CMAR, 0U);
+    addr = (base & ~(uintptr_t) 0xFFFFFFFFULL) | (uintptr_t) DMA1_Channel1->CMAR;
     return (uint8_t*) addr;
 }
 
@@ -59,6 +64,17 @@ static void rx_deliver(uint32_t start, const uint8_t* data, uint32_t len)
     assert_true((start + len) <= TEST_RX_DMA_SIZE);
     memcpy(rx_dma_buffer() + start, data, len);
     DMA1_Channel1->CNDTR = TEST_RX_DMA_SIZE - (start + len);
+}
+
+/** 模拟 RTOR 到期：硬件在最后一个停止位后置位 RTOF 并取走 USART 向量。
+ *
+ * 注入只在 RTOR 确实配置后才代表一个真实的硬件事件；缺了 RTOR 的驱动
+ * 在真板上根本不会产生该中断，因此这里先断言配置，避免测试用注入把它掩盖。 */
+static void rx_frame_end_irq(uint32_t extra_isr)
+{
+    assert_int_equal(IOD_UART->RTOR, 1U);
+    IOD_UART->ISR = USART_ISR_RTOF | extra_isr;
+    phy_l6362a_raw_rx_irq();
 }
 
 static uint32_t expected_gap_arr(uint32_t baud)
@@ -141,6 +157,8 @@ static void test_api_and_hw_init(void** state)
     /* UART：9 位、偶校验、RX 超时、RX DMA 与错误中断。 */
     assert_int_equal(IOD_UART->BRR, expected_brr(IOLINK_COM_HZ));
     assert_int_equal(IOD_UART->CR2, USART_CR2_RTOEN);
+    /* RTO counts one bit time after the stop bit: the RX frame delimiter. */
+    assert_int_equal(IOD_UART->RTOR, 1U);
     assert_int_equal(IOD_UART->CR3, USART_CR3_EIE | USART_CR3_DMAR);
     assert_int_equal(IOD_UART->CR1, expected_cr1());
     assert_int_equal(IOD_UART->ICR, USART_ICR_PECF | USART_ICR_FECF | USART_ICR_NECF |
@@ -197,8 +215,7 @@ static void test_rx_frame(void** state)
 
     /* 正常帧：DMA 写入了四个八位字节，RTOF 界定其结束。 */
     rx_deliver(0U, frame_a, sizeof(frame_a));
-    IOD_UART->ISR = USART_ISR_RTOF;
-    phy_l6362a_raw_rx_irq();
+    rx_frame_end_irq(0U);
     assert_int_not_equal(IOD_UART->ICR & USART_ICR_RTOCF, 0U);
     assert_int_equal(s_phy->int_active(NULL), 1U);
     assert_int_equal(s_phy->detect_wakeup(NULL), 1);
@@ -219,11 +236,9 @@ static void test_rx_frame(void** state)
 
     /* 前一帧尚未读取时完成的帧会被丢弃。 */
     rx_deliver(4U, frame_b, sizeof(frame_b));
-    IOD_UART->ISR = USART_ISR_RTOF;
-    phy_l6362a_raw_rx_irq();
+    rx_frame_end_irq(0U);
     rx_deliver(6U, frame_c, sizeof(frame_c));
-    IOD_UART->ISR = USART_ISR_RTOF;
-    phy_l6362a_raw_rx_irq();
+    rx_frame_end_irq(0U);
 
     frame = s_phy->rx_frame(NULL, &status, &len);
     assert_non_null(frame);
@@ -233,8 +248,7 @@ static void test_rx_frame(void** state)
 
     /* 帧期间出现接收错误会报告为 CHK，而非 DATA_READY。 */
     rx_deliver(9U, frame_d, sizeof(frame_d));
-    IOD_UART->ISR = USART_ISR_RTOF | USART_ISR_PE;
-    phy_l6362a_raw_rx_irq();
+    rx_frame_end_irq(USART_ISR_PE);
     assert_int_not_equal(IOD_UART->ICR & USART_ICR_PECF, 0U);
     frame = s_phy->rx_frame(NULL, &status, &len);
     assert_non_null(frame);
@@ -255,15 +269,15 @@ static void test_rx_frame_wraps(void** state)
     uint8_t status;
     uint8_t len;
     const uint8_t* frame;
-    uint8_t* dma = rx_dma_buffer();
+    uint8_t* dma;
     uint32_t i;
 
     boot();
     s_phy->set_mode(NULL, IOLINK_PHY_MODE_SDCI);
+    dma = rx_dma_buffer();
 
     rx_deliver(0U, first, sizeof(first));
-    IOD_UART->ISR = USART_ISR_RTOF;
-    phy_l6362a_raw_rx_irq();
+    rx_frame_end_irq(0U);
     frame = s_phy->rx_frame(NULL, &status, &len);
     assert_true(frame != NULL && len == sizeof(first));
 
@@ -277,8 +291,7 @@ static void test_rx_frame_wraps(void** state)
     dma[3] = 0x33U;
     DMA1_Channel1->CNDTR = TEST_RX_DMA_SIZE - 3U; /* 写索引为 3 */
 
-    IOD_UART->ISR = USART_ISR_RTOF;
-    phy_l6362a_raw_rx_irq();
+    rx_frame_end_irq(0U);
     frame = s_phy->rx_frame(NULL, &status, &len);
     assert_non_null(frame);
     assert_ptr_not_equal(frame, dma); /* 已线性化到影子缓冲区 */
@@ -381,12 +394,24 @@ static void test_tx_frame_completes_pending_hardware(void** state)
      * 必须完成挂起的应答（等待 TC、释放 TX_EN），然后
      * 干净地启动，而不是叠加在其之上。 */
     DMA1_Channel2->CCR &= ~DMA_CCR_EN;
+    DMA1->ISR = DMA_ISR_TCIF2; /* completion flag still pending */
     IOD_UART->ISR = USART_ISR_TC;
     assert_int_equal(s_phy->tx_frame(NULL, second, sizeof(second)), 0);
     assert_int_equal(mock_txen_level, GPIO_PIN_SET);
     assert_int_equal(DMA1_Channel2->CMAR, (uint32_t) (uintptr_t) second);
     assert_int_equal(DMA1_Channel2->CNDTR, sizeof(second));
     assert_int_not_equal(DMA1_Channel2->CCR & DMA_CCR_EN, 0U);
+
+    /* The inline completion must acknowledge the stale channel flag, not leave
+     * it for the deferred vector to replay against the frame just started. */
+    assert_int_not_equal(DMA1->IFCR & DMA_IFCR_CTCIF2, 0U);
+    /* Hardware clears ISR when IFCR is written; only then is the deferred
+     * vector a no-op. */
+    DMA1->ISR &= ~DMA_ISR_TCIF2;
+    phy_l6362a_raw_tx_dma_irq();
+    assert_int_equal(mock_txen_level, GPIO_PIN_SET);
+    assert_int_not_equal(DMA1_Channel2->CCR & DMA_CCR_EN, 0U);
+    assert_int_not_equal(IOD_UART->CR3 & USART_CR3_DMAT, 0U);
 }
 
 static void test_tx_dma_irq_tc_timeout_releases_line(void** state)
@@ -443,8 +468,7 @@ static void test_mode_wakeup_and_irq_feeds(void** state)
 
     s_phy->set_mode(NULL, IOLINK_PHY_MODE_SDCI);
     rx_deliver(0U, payload, sizeof(payload));
-    IOD_UART->ISR = USART_ISR_RTOF;
-    phy_l6362a_raw_rx_irq();
+    rx_frame_end_irq(0U);
     assert_int_equal(s_phy->int_active(NULL), 1U);
 
     /* 重新进入 SIO 会冲刷陈旧帧，并丢弃在那里

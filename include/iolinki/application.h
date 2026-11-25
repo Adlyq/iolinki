@@ -108,11 +108,22 @@ typedef struct
         iolink_app_t* IOLINK_NULLABLE self); /**< 主站通信恢复 */
 
     /**
-     * @brief 主站通过 SystemCommand 0x80/0x81 请求复位。
+     * @brief 主站通过 SystemCommand 0x80-0x83 请求复位。
      *
-     * 在主上下文中运行；协议栈不会自行重启设备，动作由应用决定。
-     * NULL 表示应用不处理复位请求。
-     * @param type `IOLINK_RESET_DEVICE` 或 `IOLINK_RESET_APPLICATION`
+     * 在主上下文中运行，由 `iolink_device_process()` 在对应命令的肯定 ISDU
+     * 应答生成之后投递一次；协议栈不会自行重启设备，0x80/0x81 的动作由应用
+     * 决定。NULL 表示应用不处理复位请求。
+     *
+     * - `IOLINK_RESET_DEVICE`（0x80）：设备复位请求，应用决定是否重启 MCU。
+     * - `IOLINK_RESET_APPLICATION`（0x81）：应用复位请求；库同时置位
+     *   `DS_UPLOAD_FLAG` 并请求上传，通信继续。
+     * - `IOLINK_RESET_FACTORY`（0x82）：库已把 DS 集合恢复为出厂默认值，清除
+     *   `DS_UPLOAD_FLAG` 并复位诊断，应用据此恢复自己的参数与 tag；通信继续。
+     * - `IOLINK_RESET_BACK_TO_BOX`（0x83）：库已恢复交付默认值，清除
+     *   `DS_UPLOAD_FLAG` 并复位诊断，应用恢复自己的交付状态；其后通信在至少
+     *   3 个 MasterCycle 后停止（`IOLINK_DLL_STATE_COMM_DISABLED`），直到重新上电。
+     *
+     * @param type 复位类型，见 ::iolink_reset_type_t
      */
     void (*IOLINK_NULLABLE on_reset)(iolink_app_t* IOLINK_NULLABLE self, iolink_reset_type_t type);
 } iolink_device_app_t;

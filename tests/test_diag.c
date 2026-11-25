@@ -54,6 +54,17 @@ static uint8_t diag_pending_source(const iolink_events_ctx_t* events, uint16_t c
     return IOLINK_DIAG_SRC_NONE;
 }
 
+/** @brief @p code 是否占有一个活动条件槽位。 */
+static bool diag_pending_present(const iolink_events_ctx_t* events, uint16_t code)
+{
+    for (uint8_t i = 0U; i < IOLINK_EVENT_PENDING_MAX; i++) {
+        if (events->pending[i].active && (events->pending[i].code == code)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /** @brief 独立于实现的 Table D.1 期望表。 */
 static const struct
 {
@@ -290,11 +301,13 @@ static void test_isr_pulse_ignores_level_sources(void** state)
     assert_int_equal(events.count, 0U);
 }
 
-/* 槽位耗尽：新条件被丢弃并计数，已有条件不受影响。 */
+/* 槽位耗尽：第 9 个条件被丢弃并计数；原 8 项的槽位、顺序与 DDS 视图
+ * 都不被覆盖。 */
 static void test_pending_exhaustion_counts_drop(void** state)
 {
     (void) state;
     iolink_events_ctx_t events;
+    uint16_t codes[IOLINK_EVENT_PENDING_MAX + 1U];
     uint8_t triggered = 0U;
     const uint8_t total = (uint8_t) (IOLINK_EVENT_PENDING_MAX + 1U);
     diag_events_init(&events);
@@ -305,6 +318,7 @@ static void test_pending_exhaustion_counts_drop(void** state)
         if (desc->type == IOLINK_EVENT_TYPE_NOTIFICATION) {
             continue;
         }
+        codes[triggered] = desc->code;
         iolink_event_trigger(&events, desc->code, desc->type);
         /* 清空线上队列，确保瓶颈只可能是 pending 生命周期表。 */
         iolink_event_t queued_event;
@@ -315,6 +329,24 @@ static void test_pending_exhaustion_counts_drop(void** state)
     }
     assert_int_equal(triggered, total);
     assert_int_equal(iolink_events_get_dropped_count(&events), 1U);
+    assert_int_equal(events.pending_count, IOLINK_EVENT_PENDING_MAX);
+
+    /* 前 8 个条件仍在各自的槽位里，没有被第 9 个覆盖。 */
+    for (uint8_t i = 0U; i < (uint8_t) IOLINK_EVENT_PENDING_MAX; i++) {
+        assert_true(events.pending[i].active);
+        assert_true(events.pending[i].present);
+        assert_int_equal(events.pending[i].code, codes[i]);
+        assert_true(diag_pending_present(&events, codes[i]));
+    }
+    assert_false(diag_pending_present(&events, codes[IOLINK_EVENT_PENDING_MAX]));
+
+    /* DDS 仍描述原来的 8 项（顺序与 pending[] 一致），第 9 项不进入。 */
+    iolink_diag_dds_entry_t entries[IOLINK_EVENT_PENDING_MAX];
+    assert_int_equal(iolink_diag_dds_snapshot(&events, entries, IOLINK_EVENT_PENDING_MAX),
+                     IOLINK_EVENT_PENDING_MAX);
+    for (uint8_t i = 0U; i < (uint8_t) IOLINK_EVENT_PENDING_MAX; i++) {
+        assert_int_equal(entries[i].code, codes[i]);
+    }
     assert_true(iolink_diag_device_status(&events) >= 2U);
 }
 

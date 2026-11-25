@@ -51,11 +51,14 @@ static void test_device_init_critical_hook(void** state)
     config.device_info = &k_test_identity;
 
     /* 不含异步上下文的配置文件（SINGLE）从不引用
-     * 临界区钩子，因此那里缺少 port 不再是致命错误。 */
+     * 临界区钩子，因此那里缺少 port 不再是致命错误，初始化必须
+     * 真正成功，而不是"换一个错误码失败"。 */
 #if IOLINK_NEED_CRITICAL
+    assert_int_equal(IOLINK_NEED_CRITICAL, 1);
     assert_int_equal(iolink_device_init(&ctx, &config), IOLINK_DEVICE_INIT_ERR_CRITICAL);
 #else
-    assert_int_not_equal(iolink_device_init(&ctx, &config), IOLINK_DEVICE_INIT_ERR_CRITICAL);
+    assert_int_equal(IOLINK_NEED_CRITICAL, 0);
+    assert_int_equal(iolink_device_init(&ctx, &config), IOLINK_DEVICE_INIT_OK);
 #endif
 }
 

@@ -59,9 +59,19 @@ static void test_full_stack_lifecycle(void** state)
     mock_phy_feed_byte(ck);
     mock_phy_feed_chk();
 
-    /* 设备响应：OD + CK = 2 字节 */
+    /* 设备响应：OD + CK = 2 字节。无事件、PD 无效位的完整字节。 */
     test_io_cycle(&dev.ctx);
     assert_tx_len(2);
+    {
+        const uint8_t reply[2] = {0x00U, 0xC0U};
+        size_t tx_len = 0U;
+        const uint8_t* tx = mock_phy_tx(&tx_len);
+        assert_int_equal(tx_len, 2U);
+        assert_int_equal(tx[0], reply[0]);
+        /* CKS = PD-invalid 位 | checksum6(OD, 状态位)。 */
+        const uint8_t cks_octets[2] = {reply[0], 0x40U};
+        assert_int_equal(tx[1], (uint8_t) (0x40U | test_expected_checksum6(cks_octets, 2U)));
+    }
 
     /*** 步骤 3：事件触发 ***/
     iolink_events_ctx_t* evt_ctx = iolink_device_get_events_ctx(&dev.ctx);
@@ -75,9 +85,16 @@ static void test_full_stack_lifecycle(void** state)
     mock_phy_feed_byte(idle_ck);
     mock_phy_feed_chk();
 
-    /* 设备发送带 Event 位设置的响应（Type-0 写：仅 CKS） */
+    /* 设备发送带 Event 位设置的响应（Type-0 写：仅 CKS）。 */
     test_io_cycle(&dev.ctx);
     assert_tx_len(1);
+    {
+        const uint8_t cks[1] = {0xC0U}; /* Event 位 + PD 无效位 */
+        size_t tx_len = 0U;
+        const uint8_t* tx = mock_phy_tx(&tx_len);
+        assert_int_equal(tx_len, 1U);
+        assert_int_equal(tx[0], (uint8_t) (0xC0U | test_expected_checksum6(cks, 1U)));
+    }
 
     assert_true(iolink_events_pending(evt_ctx));
 }

@@ -87,11 +87,80 @@ static void test_diag_paths_add_no_critical_section(void** state)
     assert_int_equal(g_exit_count, 0);
 }
 
+/* iolink_events_reset() 是唯一一处把整个诊断条件表清零的入口；ISR 可能
+ * 同时写 `diag.isr_pulse[]`，所以它必须包一次临界区（与复位请求一起
+ * 消费挂起的一次性脉冲）。 */
+static void test_events_reset_takes_critical_section(void** state)
+{
+    (void) state;
+    iolink_events_ctx_t ctx;
+    iolink_events_init(&ctx);
+    iolink_event_trigger(&ctx, 0x1000U, IOLINK_EVENT_TYPE_ERROR);
+    iolink_diag_pulse_isr(&ctx, IOLINK_DIAG_SRC_COMM_CRC);
+    assert_int_equal(ctx.diag.isr_pulse[IOLINK_DIAG_SRC_COMM_CRC], 1U);
+
+    g_enter_count = 0;
+    g_exit_count = 0;
+    iolink_events_reset(&ctx);
+#if IOLINK_NEED_CRITICAL
+    assert_int_equal(g_enter_count, 1);
+    assert_int_equal(g_exit_count, 1);
+#else
+    /* SINGLE 档不引用临界区符号。 */
+    assert_int_equal(g_enter_count, 0);
+    assert_int_equal(g_exit_count, 0);
+#endif
+
+    assert_false(iolink_events_flag(&ctx));
+    assert_int_equal(ctx.count, 0U);
+    assert_int_equal(ctx.pending_count, 0U);
+    /* 复位在临界区内完成整表清零：挂起的 ISR 脉冲不会在复位后复活。 */
+    assert_int_equal(ctx.diag.isr_pulse[IOLINK_DIAG_SRC_COMM_CRC], 0U);
+    iolink_diag_service(&ctx, 0U);
+    assert_int_equal(ctx.count, 0U);
+    assert_int_equal(ctx.pending_count, 0U);
+}
+
+/* iolink_diag_service() 只在确实有待处理 ISR 脉冲时进入一次临界区完成
+ * 读-清；空扫描不取临界区。 */
+static void test_diag_service_pulse_takes_critical_section(void** state)
+{
+    (void) state;
+    iolink_events_ctx_t ctx;
+    iolink_events_init(&ctx);
+
+    /* 空扫描：只读 volatile 字节，不进入临界区。 */
+    g_enter_count = 0;
+    g_exit_count = 0;
+    iolink_diag_service(&ctx, 0U);
+    assert_int_equal(g_enter_count, 0);
+    assert_int_equal(g_exit_count, 0);
+
+    iolink_diag_pulse_isr(&ctx, IOLINK_DIAG_SRC_COMM_CRC);
+    g_enter_count = 0;
+    g_exit_count = 0;
+    iolink_diag_service(&ctx, 0U);
+#if IOLINK_NEED_CRITICAL
+    assert_int_equal(g_enter_count, 1);
+    assert_int_equal(g_exit_count, 1);
+#else
+    assert_int_equal(g_enter_count, 0);
+    assert_int_equal(g_exit_count, 0);
+#endif
+
+    /* 临界区内的读-清必须消费脉冲并产生唯一事件。 */
+    assert_int_equal(ctx.diag.isr_pulse[IOLINK_DIAG_SRC_COMM_CRC], 0U);
+    assert_int_equal(ctx.pending_count, 1U);
+    assert_int_equal(ctx.count, 1U);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_event_locking),
         cmocka_unit_test(test_diag_paths_add_no_critical_section),
+        cmocka_unit_test(test_events_reset_takes_critical_section),
+        cmocka_unit_test(test_diag_service_pulse_takes_critical_section),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

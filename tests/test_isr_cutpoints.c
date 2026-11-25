@@ -53,6 +53,7 @@ static bool publish_frame(iolink_dll_ctx_t* ctx, uint8_t tag, uint8_t len)
     }
     rec->len = len;
     rec->eager = (uint8_t) (tag & 1U);
+    rec->state_seq = test_state_seq(test_dll_main(ctx));
     for (uint8_t i = 0U; i < len; i++) {
         rec->data[i] = (uint8_t) (tag + i);
     }

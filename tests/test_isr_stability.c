@@ -50,6 +50,7 @@ static void push_mailbox(iolink_dll_ctx_t* ctx, const uint8_t* frame, uint8_t le
     }
     rec->len = len;
     rec->eager = 0U;
+    rec->state_seq = test_state_seq(test_dll_main(ctx));
     (void) memcpy(rec->data, frame, len);
     iolink_ring_publish(test_in_frame_ring(test_dll_main(ctx)));
 }
@@ -152,8 +153,8 @@ static int run_cycles(iolink_dll_ctx_t* ctx, unsigned cycles, uint64_t step_us)
         if (!iolink_ring_is_empty(test_in_frame_ring_const(main))) {
             return 1; /* 邮箱未被消费 */
         }
-        if (test_timeout_errors(main) != 0U) {
-            return 2; /* 空闲监控被触发 */
+        if (ctx->main.idle_timeouts != 0U) {
+            return 2; /* 1 s 空闲监控被触发（不是 t_A 的 timeout_errors） */
         }
         if (ctx->main.crc_errors != 0U) {
             return 3;
@@ -213,14 +214,14 @@ static int run_all(void)
     /* 场景 B：跨越 32 位毫秒时间戳回绕。 */
     now_us = ((uint64_t) UINT32_MAX - 5U) * 1000U;
     test_set_last_activity_ms(test_dll_main(&ctx), ((uint32_t) (now_us / 1000U)));
-    test_set_timeout_errors(test_dll_main(&ctx), 0U);
+    ctx.main.idle_timeouts = 0U;
     if (run_cycles(&ctx, 20U, 600000U) != 0) {
         return 20;
     }
     if (test_dll_state(test_dll_main_const(&ctx)) != IOLINK_DLL_STATE_OPERATE) {
         return 21;
     }
-    if (test_timeout_errors(test_dll_main_const(&ctx)) != 0U) {
+    if (ctx.main.idle_timeouts != 0U) {
         return 22;
     }
     if (tx_frame_count() != 60020U) {

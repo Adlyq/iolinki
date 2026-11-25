@@ -27,7 +27,8 @@ struct iolink_dll_main
 {
     iolink_dll_shared_t shared;
 
-    volatile uint32_t master_last_activity_ms; /**< 主泵最后一次采纳活动标志时的时间戳 */
+    volatile uint32_t master_last_activity_us; /**< 主泵最后一次采纳活动标志时的时间戳（us，
+                                                    低 32 位；判定只用无符号差值） */
 
     uint8_t master_lost_cycles; /**< 判定 master_lost 前可错过的周期数；0 = 禁用 */
 
@@ -38,8 +39,9 @@ struct iolink_dll_main
     bool log_locked; /**< 编译进 ISR 日志时，日志汇点已由初始化配置固定：
                           之后再改写会与数据 ISR 的日志读取竞争。 */
 
-    uint32_t master_lost_activity_ms; /**< 上次武装 MASTER_LOST 时的活动时间戳
-                                           （用于识别新活动边沿） */
+    volatile uint32_t master_last_activity_ms; /**< 上述时间戳的毫秒投影。设备层在绑定应用
+                                                    时钟后重写它，ISR 观测读取它；丢失判定只读
+                                                    us 字段。 */
 
     volatile bool back_to_box_pending; /**< 已请求 Back-to-box；正在倒计帧数 */
 
@@ -59,6 +61,16 @@ struct iolink_dll_main
 
     iolink_dll_state_t last_notified_state; /**< 已交付给 state_cb 的状态
                                                   （仅主上下文） */
+
+    iolink_dll_state_t main_seen_state; /**< 主上下文已应用过副作用的状态；
+                                             与 b_state 不同表示数据 ISR 单独
+                                             完成了迁移（仅主上下文） */
+
+    uint16_t frame_state_seq; /**< 当前邮箱帧入队时的状态迁移序号快照
+                                   （与 @ref iolink_dll_shared_t::i_state_seq 比较） */
+
+    bool frame_state_active; /**< 正在处理邮箱帧：按序号判断状态是否已被 ISR 取代
+                                  （仅主上下文） */
 
     uint8_t isr_tx_next; /**< 主泵下一个填充的槽位（0/1） */
 
@@ -159,6 +171,23 @@ bool dll_time_passed(uint64_t now_us, uint64_t deadline_us);
 /** @brief 该 timer 已装载且已到期。 */
 bool dll_timer_due(const iolink_dll_main_t* ctx, iolink_timer_id_t id, uint64_t now_us);
 /** @} */
+
+/**
+ * @brief 当前邮箱帧的状态写入是否已被更新的迁移取代。
+ *
+ * 每个邮箱记录携带入队时的 `i_state_seq` 快照。主上下文在消费时把它存进
+ * @ref iolink_dll_main_t::frame_state_seq 并打开 @ref
+ * iolink_dll_main_t::frame_state_active。处理期间每次 `dll_set_state()` 都
+ * 重新比较，因此单帧处理中 ISR 再迁移一次也会让后续状态写入被跳过，而不是
+ * 只在消费时采样一次。
+ *
+ * 主上下文自己成功提交状态后会把 `frame_state_seq` 追到本次提交的序号
+ * （见 `dll_set_state()`），所以同一帧内的连续主上下文迁移不会被误判为旧帧。
+ */
+static inline bool dll_frame_state_stale(const iolink_dll_main_t* ctx)
+{
+    return ctx->frame_state_active && (ctx->frame_state_seq != ctx->shared.i_state_seq);
+}
 
 IOLINK_ASSUME_NONNULL_END
 #endif /* IOLINK_DLL_MAIN_H */

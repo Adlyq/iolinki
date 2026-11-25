@@ -60,6 +60,22 @@ static uint8_t chk_pending;
 #endif
 static unsigned timer_a_starts;
 static unsigned timer_a_stops;
+/* B3：Timer A 启动 -> Timer A 停止（应答开始）-> Timer B 启动（帧结束）。
+ * 只记录顺序，不依赖计数器的绝对值。 */
+#define TIMER_EVENT_A_START 1U
+#define TIMER_EVENT_A_STOP 2U
+#define TIMER_EVENT_B_START 3U
+/* 应答 CKS 的状态位：bit6 = PD 无效（A.1.6/A.1.5）。 */
+#define TEST_CKS_PD_INVALID 0x40U
+static uint8_t timer_events[8];
+static size_t timer_event_n;
+
+static void timer_event_log(uint8_t event)
+{
+    if (timer_event_n < sizeof(timer_events)) {
+        timer_events[timer_event_n++] = event;
+    }
+}
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_BYTE
 static uint8_t tx_active;       /* 一个应答正在发送（tx_done 交付） */
 static unsigned tx_done_calls;  /* tx_done 只在 TX BYTE 存在 */
@@ -166,12 +182,14 @@ static void tx_reset(void)
 }
 
 /* 读取捕获长度即算一次查看：每次读取消费一次尚未查看的交付，
- * group teardown 核对"交付 == 查看"。 */
+ * group teardown 核对"交付 == 查看"。没有新交付时返回 0，绝不把上一帧的
+ * 陈旧长度当成"本次应答"（B1）。 */
 static size_t tx_observed_len(void)
 {
-    if (tx_asserted < tx_delivered) {
-        tx_asserted++;
+    if (tx_asserted >= tx_delivered) {
+        return 0U;
     }
+    tx_asserted++;
     return tx_n;
 }
 
@@ -179,18 +197,63 @@ static void timer_a_start(iolink_app_t* IOLINK_NULLABLE self)
 {
     (void) self;
     timer_a_starts++;
+    timer_event_log(TIMER_EVENT_A_START);
 }
 
 static void timer_a_stop(iolink_app_t* IOLINK_NULLABLE self)
 {
     (void) self;
     timer_a_stops++;
+    timer_event_log(TIMER_EVENT_A_STOP);
 }
 
 static void timer_b_start(iolink_app_t* IOLINK_NULLABLE self)
 {
     (void) self;
+    timer_event_log(TIMER_EVENT_B_START);
     TEST_TIMER_B_STARTED();
+}
+
+/**
+ * @brief 按 A.1.6 独立计算 CKS：CKS = flags | checksum6(acc ^ flags)。
+ *
+ * @p flags 是应答的状态位（bit7 事件、bit6 PD 无效）；普通数据应答为 0，
+ * 使 MasterCommand 使 PD 失效的 ACK 为 0x40。
+ */
+static uint8_t expected_cks(const uint8_t* payload, size_t payload_len, uint8_t flags)
+{
+    uint8_t acc = 0x52U;
+    for (size_t i = 0U; i < payload_len; i++) {
+        acc = (uint8_t) (acc ^ payload[i]);
+    }
+    return (uint8_t) (flags | test_expected_checksum6_from_acc((uint8_t) (acc ^ flags)));
+}
+
+/**
+ * @brief 核对最近一次交付的完整应答：payload 字节 + 独立计算的 A.1.6 CKS。
+ *
+ * 读取即算一次查看（B1/B2）。返回 0 表示字节完全一致。
+ */
+static int assert_reply_bytes_flags(const uint8_t* payload, size_t payload_len, uint8_t flags)
+{
+    if (tx_observed_len() != (payload_len + 1U)) {
+        return 1;
+    }
+    for (size_t i = 0U; i < payload_len; i++) {
+        if (tx_q[i] != payload[i]) {
+            return 2;
+        }
+    }
+    if (tx_q[payload_len] != expected_cks(tx_q, payload_len, flags)) {
+        return 3;
+    }
+    return 0;
+}
+
+/** @brief 普通数据应答（没有状态位）。 */
+static int assert_reply_bytes(const uint8_t* payload, size_t payload_len)
+{
+    return assert_reply_bytes_flags(payload, payload_len, 0U);
 }
 
 /* 仅当 PHY 能报告唤醒（dll_phy_has_wakeup()）时，DLL 才会启用 FALLBACK 迁移；
@@ -412,6 +475,7 @@ static int test_type0_isdu_read_fast_path(void)
     uint8_t frame[2];
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_MC_RW_MASK | IOLINK_FLOWCTRL_START),
                frame, sizeof(frame));
+    tx_reset();
     feed_chk(frame, sizeof(frame));
     test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
@@ -421,7 +485,8 @@ static int test_type0_isdu_read_fast_path(void)
     tx_frame_sync();
 #endif
 
-    if ((tx_observed_len() != 2U) || (tx_q[0] != 0x11U)) {
+    const uint8_t expected_isdu[1] = {0x11U};
+    if (assert_reply_bytes(expected_isdu, sizeof(expected_isdu)) != 0) {
         return 2;
     }
     if (!iolink_ring_is_empty(test_in_frame_ring(main))) {
@@ -450,7 +515,8 @@ static int test_0053_reserved_flowctrl_no_service(void)
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
         tx_frame_sync();
 #endif
-        if ((tx_observed_len() != 2U) || (tx_q[0] != 0x00U)) {
+        const uint8_t no_service[1] = {0x00U};
+        if (assert_reply_bytes(no_service, sizeof(no_service)) != 0) {
             return (int) (fc - 0x10U);
         }
         /* ISR 只回 0x00；传输层复位经一次性标志交给主泵。 */
@@ -466,8 +532,9 @@ static int test_0053_reserved_flowctrl_no_service(void)
 }
 
 /* SDCI_TC_0309：重复的 FlowCTRL 必须重发前一段，且
- * 下一个新 FlowCTRL 必须从响应中断处继续。 */
-static uint8_t type0_isdu_exchange(iolink_dll_ctx_t* dll, uint8_t fc)
+ * 下一个新 FlowCTRL 必须从响应中断处继续。
+ * 返回 0 表示应答字节与 CKS 都正确；*out 为第一个应答八位组。 */
+static int type0_isdu_exchange(iolink_dll_ctx_t* dll, uint8_t fc, uint8_t* out)
 {
     iolink_dll_main_t* const main = test_dll_main(dll);
     uint8_t frame[2];
@@ -490,9 +557,15 @@ static uint8_t type0_isdu_exchange(iolink_dll_ctx_t* dll, uint8_t fc)
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
 #endif
-    /* 返回首字节即为查看该应答：把交付标记为已断言。 */
-    (void) tx_observed_len();
-    return tx_q[0];
+    /* 读取即算一次查看，并核对完整应答字节（含独立计算的 CKS）。 */
+    if (tx_observed_len() != 2U) {
+        return 1;
+    }
+    if (tx_q[1] != test_expected_checksum6(tx_q, 1U)) {
+        return 2;
+    }
+    *out = tx_q[0];
+    return 0;
 }
 
 static int test_0309_isdu_segment_repeat(void)
@@ -501,6 +574,7 @@ static int test_0309_isdu_segment_repeat(void)
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
     init_type0_ctx(&dll);
+    uint8_t first_byte = 0U;
 
     uint8_t response[40];
     response[0] = 0xD1U;
@@ -518,26 +592,28 @@ static int test_0309_isdu_segment_repeat(void)
         return 6;
     }
 
-    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_START) != response[0]) {
+    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_START, &first_byte) != 0 ||
+        first_byte != response[0]) {
         return 1;
     }
-    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_START) != response[0]) {
+    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_START, &first_byte) != 0 ||
+        first_byte != response[0]) {
         return 2;
     }
 
     for (uint8_t i = 1U; i < sizeof(response); i++) {
         const uint8_t fc = (uint8_t) (i & IOLINK_FLOWCTRL_COUNT_MASK);
-        if (type0_isdu_exchange(&dll, fc) != response[i]) {
+        if (type0_isdu_exchange(&dll, fc, &first_byte) != 0 || first_byte != response[i]) {
             return 3;
         }
         if ((i == 1U) || (i == 20U) || (i == (sizeof(response) - 1U))) {
-            if (type0_isdu_exchange(&dll, fc) != response[i]) {
+            if (type0_isdu_exchange(&dll, fc, &first_byte) != 0 || first_byte != response[i]) {
                 return 4;
             }
         }
     }
 
-    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_IDLE) != 0x00U) {
+    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_IDLE, &first_byte) != 0 || first_byte != 0x00U) {
         return 5;
     }
     return 0;
@@ -550,6 +626,7 @@ static int test_0068_aborted_read_response(void)
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
     init_type0_ctx(&dll);
+    uint8_t first_byte = 0U;
 
     uint8_t response[16];
     response[0] = 0xD1U;
@@ -562,19 +639,24 @@ static int test_0068_aborted_read_response(void)
     (void) memcpy(test_isdu_ctx(main)->resp_buf, response, sizeof(response));
     iolink_dll_process(&dll.main);
 
-    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_START) != response[0]) {
+    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_START, &first_byte) != 0 ||
+        first_byte != response[0]) {
         return 1;
     }
-    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_ABORT) != 0x00U) {
+    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_ABORT, &first_byte) != 0 || first_byte != 0x00U) {
         return 2;
     }
-    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_IDLE) != 0x00U) {
+    if (type0_isdu_exchange(&dll, IOLINK_FLOWCTRL_IDLE, &first_byte) != 0 || first_byte != 0x00U) {
         return 3;
     }
     return 0;
 }
 
-/* PREOPERATE 下的 Type-0 page 读由 ISR 直接应答。 */
+/* PREOPERATE 下的 Type-0 page 读由 ISR 直接应答。
+ *
+ * B7：读非 0 地址（0x08 = DPP1 VendorID 低字节），期望值是表 B.1 的
+ * 独立字面量 0xD2（绑定身份 vendor_id = 1234 = 0x04D2），不通过被测的
+ * 页访问器推导期望。 */
 static int test_type0_page_read_fast_path(void)
 {
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0052");
@@ -583,7 +665,9 @@ static int test_type0_page_read_fast_path(void)
     init_type0_ctx(&dll);
 
     uint8_t frame[2];
-    make_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK), frame, sizeof(frame));
+    make_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK | 0x08U), frame,
+               sizeof(frame));
+    tx_reset();
     feed_chk(frame, sizeof(frame));
     test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
@@ -593,8 +677,8 @@ static int test_type0_page_read_fast_path(void)
     tx_frame_sync();
 #endif
 
-    const uint8_t expected = iolink_isdu_direct_param_page1_octet(test_isdu_ctx(main), 0U);
-    if ((tx_observed_len() != 2U) || (tx_q[0] != expected)) {
+    const uint8_t expected_page[1] = {0xD2U};
+    if (assert_reply_bytes(expected_page, sizeof(expected_page)) != 0) {
         return 1;
     }
     /* 该帧由 ISR 完全处理：计入消费，不进入邮箱。 */
@@ -625,6 +709,7 @@ static int test_type0_isdu_write_fast_path(void)
     frame[1] = IOLINK_MSEQ_TYPE_0;
     frame[2] = 0x14U; /* ISDU 服务八位组 */
     frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, sizeof(frame)));
+    tx_reset();
     feed_chk(frame, sizeof(frame));
     test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
@@ -634,8 +719,8 @@ static int test_type0_isdu_write_fast_path(void)
     tx_frame_sync();
 #endif
 
-    if (tx_observed_len() != 1U) {
-        return 1; /* 仅 CKS */
+    if (assert_reply_bytes(NULL, 0U) != 0) {
+        return 1; /* 仅 CKS，且 CKS 与独立计算一致 */
     }
     /* ISR 直接在 shared.b_isdu 中累计写请求（ST 的 StackBaseOdWrite 分工）：
      * 一个 Type-0 八位组只推进位置，不执行服务。 */
@@ -663,6 +748,7 @@ static void push_mailbox(iolink_dll_ctx_t* dll, const uint8_t* frame, uint8_t le
     }
     rec->len = len;
     rec->eager = 0U;
+    rec->state_seq = test_state_seq(main);
     (void) memcpy(rec->data, frame, len);
     iolink_ring_publish(test_in_frame_ring(main));
 }
@@ -681,6 +767,7 @@ static int test_mailbox_drop(void)
     for (uint8_t i = 0U; i < IOLINK_MBX_SLOTS; i++) {
         push_mailbox(&dll, frame, (uint8_t) sizeof(frame));
     }
+    tx_reset();
     feed(frame, sizeof(frame));
     test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
@@ -695,7 +782,8 @@ static int test_mailbox_drop(void)
     }
     /* 即时应答不再依赖邮箱：邮箱满只会丢弃主泵的副本，
      * 不得抑制应答。 */
-    if (tx_observed_len() != 2U) {
+    const uint8_t od_placeholder[1] = {0x00U};
+    if (assert_reply_bytes(od_placeholder, sizeof(od_placeholder)) != 0) {
         return 2;
     }
     return 0;
@@ -722,11 +810,8 @@ static int test_mailbox_frame_refreshes_activity(void)
         push_mailbox(&dll, frame, (uint8_t) sizeof(frame));
         iolink_dll_process(&dll.main);
 
-        /* 邮箱帧属于活跃流量：它不得触发空闲计时器。
-           显式检查保证在设置 NDEBUG 时该测试仍然有效。 */
-        if (IOLINK_STAT_TOTAL(&dll.main, b_timeout_errors, timeout_errors) != 0U) {
-            return 1;
-        }
+        /* 邮箱帧属于活跃流量：它不得触发 1 s 空闲计时器（idle_timeouts，
+            不是 t_A 的 timeout_errors）。 */
         if (test_dll_state(main) == IOLINK_DLL_STATE_STARTUP) {
             return 2;
         }
@@ -752,6 +837,7 @@ static int test_eager_reject(void)
     make_type2_process_read(frame, sizeof(frame));
     frame[1] ^= 0x01U; /* 破坏校验和 */
 
+    tx_reset();
     feed(frame, sizeof(frame));
     test_isr_pump(main);
 
@@ -760,6 +846,13 @@ static int test_eager_reject(void)
     }
     if (tx_observed_len() != 0U) {
         return 2; /* 损坏的帧不会得到即时应答 */
+    }
+    /* B4：坏帧之后没有在途/暂存的 TX，也不会建立 PD-in 租约。 */
+    if ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
+        return 7;
+    }
+    if (test_pd_in_captured(main) != 0xFFU) {
+        return 8;
     }
     if (iolink_ring_count(test_in_frame_ring(main)) != 1U) {
         return 3; /* 已发布，以便主泵校验或回退 */
@@ -777,6 +870,15 @@ static int test_eager_reject(void)
     if (stats.isr_eager_rejects != 1U) {
         return 6;
     }
+    /* 坏 CRC 的非 Type-0 帧不是主站活动证据：既不在完成路径置位，也不在
+     * 随后的 t_A 到期路径置位（缺失应答时 Timer A 必然到期）。 */
+    if (test_isr_master_activity(main) != 0U) {
+        return 7;
+    }
+    test_isr_rx_timeout(main);
+    if (test_isr_master_activity(main) != 0U) {
+        return 8;
+    }
     return 0;
 }
 
@@ -790,6 +892,7 @@ static int test_valid_eager(void)
     uint8_t frame[2];
     make_type2_process_read(frame, sizeof(frame));
 
+    tx_reset();
     feed(frame, sizeof(frame));
     test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
@@ -808,8 +911,9 @@ static int test_valid_eager(void)
         (rec->eager != 1U)) {
         return 2;
     }
-    /* 过程数据 READ 应答：OD 占位 + CKS。 */
-    if (tx_observed_len() != 2U) {
+    /* 过程数据 READ 应答：OD 占位 + CKS，字节必须完整。 */
+    const uint8_t od_placeholder[1] = {0x00U};
+    if (assert_reply_bytes(od_placeholder, sizeof(od_placeholder)) != 0) {
         return 3;
     }
     /* ISR 应答了，但帧仍进入邮箱由主泵做副作用：不算消费，只算交接。 */
@@ -842,6 +946,7 @@ static int test_isdu_write_bad_crc_not_consumed(void)
                     sizeof(frame));
     frame[1] ^= 0x01U; /* 破坏 CKT 校验和 */
 
+    tx_reset();
     feed(frame, sizeof(frame));
     test_isr_pump(main);
 
@@ -850,6 +955,11 @@ static int test_isdu_write_bad_crc_not_consumed(void)
     }
     if ((test_isr_eager_rejects(main) != 1U) || !iolink_ring_is_empty(test_in_frame_ring(main))) {
         return 2;
+    }
+    /* B4：坏 CRC 之后没有在途/暂存的 TX，也没有 PD-in 租约。 */
+    if ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U) ||
+        (test_pd_in_captured(main) != 0xFFU) || (tx_observed_len() != 0U)) {
+        return 3;
     }
     return 0;
 }
@@ -939,7 +1049,8 @@ static int test_type0_commands_fast_path(void)
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
 #endif
-    if ((test_dll_state(main) != IOLINK_DLL_STATE_ESTAB_COM) || (tx_observed_len() != 1U)) {
+    if ((test_dll_state(main) != IOLINK_DLL_STATE_ESTAB_COM) ||
+        (assert_reply_bytes_flags(NULL, 0U, TEST_CKS_PD_INVALID) != 0)) {
         return 1;
     }
 
@@ -958,7 +1069,7 @@ static int test_type0_commands_fast_path(void)
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
 #endif
-    if ((test_dll_state(main) != IOLINK_DLL_STATE_OPERATE) || (tx_observed_len() != 1U)) {
+    if ((test_dll_state(main) != IOLINK_DLL_STATE_OPERATE) || (assert_reply_bytes(NULL, 0U) != 0)) {
         return 2;
     }
 
@@ -978,7 +1089,8 @@ static int test_type0_commands_fast_path(void)
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
 #endif
-    if ((test_dll_state(main) != IOLINK_DLL_STATE_FALLBACK) || (tx_observed_len() != 1U) ||
+    const int fallback_ack = assert_reply_bytes(NULL, 0U);
+    if ((test_dll_state(main) != IOLINK_DLL_STATE_FALLBACK) || (fallback_ack != 0) ||
         (test_isr_fallback_pending(main) == 0U) || dll_timer_armed(&dll.main, IOLINK_TIMER_T_FBD)) {
         return 3;
     }
@@ -1000,7 +1112,9 @@ static int test_type0_commands_fast_path(void)
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
 #endif
-    if ((test_dll_state(main) != IOLINK_DLL_STATE_PREOPERATE) || (tx_observed_len() != 2U)) {
+    const size_t probe_len = tx_observed_len();
+    if ((test_dll_state(main) != IOLINK_DLL_STATE_PREOPERATE) || (probe_len != 2U) ||
+        (tx_q[1] != expected_cks(tx_q, 1U, 0U))) {
         return 4;
     }
     /* 四帧都由 ISR 定案：0x99/0x98 回 CKS、0x5A 回 CKS、探测回 OD/CKS。 */
@@ -1040,11 +1154,16 @@ static int test_fallback_clear_is_staged(void)
         (test_fallback_clear_request(main) != 0U)) {
         return 2; /* 主泵未实施已暂存的清除 */
     }
+    /* TX BYTE 每次进入只送一个八位组：排空到帧末（tx_done 交付）后才算
+     * 一次完整应答。 */
+    while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
+        test_isr_pump(main);
+    }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
 #endif
-    if (tx_observed_len() != 1U) {
-        return 3; /* ISR 仍以仅 CKS 确认该命令 */
+    if (assert_reply_bytes_flags(NULL, 0U, TEST_CKS_PD_INVALID) != 0) {
+        return 3; /* ISR 仍以仅 CKS 确认该命令，且 CKS 正确 */
     }
     return 0;
 }
@@ -1075,7 +1194,7 @@ static int test_device_startup_deferred_to_main(void)
 #endif
     if ((test_dll_state(main) != IOLINK_DLL_STATE_PREOPERATE) ||
         (test_isr_device_startup_requested(main) == 0U) ||
-        (dll.main.invalid_frames != invalid_before) || (tx_observed_len() != 1U)) {
+        (dll.main.invalid_frames != invalid_before) || (assert_reply_bytes(NULL, 0U) != 0)) {
         return 1; /* ISR 提前改状态、漏记账或漏确认 */
     }
 
@@ -1103,6 +1222,7 @@ static int test_consume_frame_activity_is_main_only(void)
 
     uint8_t frame[2];
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK), frame, sizeof(frame));
+    tx_reset();
     feed_chk(frame, sizeof(frame));
     test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
@@ -1111,7 +1231,8 @@ static int test_consume_frame_activity_is_main_only(void)
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     tx_frame_sync();
 #endif
-    if (tx_observed_len() != 2U) {
+    const uint8_t page_octet_0[1] = {0x00U}; /* DPP1 0x00 未写入 -> 0 */
+    if (assert_reply_bytes(page_octet_0, sizeof(page_octet_0)) != 0) {
         return 1;
     }
     if (test_isr_frames_consumed(main) != 1U) {
@@ -1137,8 +1258,70 @@ static int test_consume_frame_activity_is_main_only(void)
     return 0;
 }
 
+/* R17 回归：邮箱被填满后，最新一帧的 PD-out 仍必须生效。
+ *
+ * 数据 ISR 在每次合法的非 Type-0 帧上发布 PD-out 快照（latest wins），
+ * 主泵随后应用最新一代。邮箱只有 IOLINK_MBX_SLOTS 个槽：第 5 帧在邮箱
+ * 满时被丢弃，但它的 PD-out 已进入快照，因此不能丢。 */
+static void pump_isr_only(iolink_device_ctx_t* ctx)
+{
+    /* 不运行主泵：邮箱保持填满。BYTE 传输每次进入推进一个八位组。 */
+    for (unsigned i = 0U; i < 32U; i++) {
+        iolink_device_process_isr(ctx);
+    }
+}
+
+static int test_mailbox_full_keeps_latest_pd_out(void)
+{
+    const iolink_stack_config_t config = {
+        .m_seq_type = IOLINK_M_SEQ_TYPE_2_V, .od_width = 1, .pd_in_len = 2, .pd_out_len = 2};
+    iolink_test_device_t dev;
+    uint8_t expected_out[2] = {0U, 0U};
+
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init(&dev, &config, NULL), 0);
+    move_to_operate_ctx(&dev.ctx);
+
+    /* 5 个连续的过程读帧，各带不同的 PD-out。 */
+    for (uint8_t i = 0U; i < (uint8_t) (IOLINK_MBX_SLOTS + 1U); i++) {
+        uint8_t frame[4];
+        frame[0] = (uint8_t) (IOLINK_MC_CHANNEL_PROCESS | IOLINK_MC_RW_MASK);
+        frame[1] = IOLINK_MSEQ_TYPE_2;
+        frame[2] = (uint8_t) (0xA0U + i);
+        frame[3] = (uint8_t) (0xB0U + i);
+        frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, sizeof(frame)));
+        for (size_t b = 0U; b < sizeof(frame); b++) {
+            mock_phy_feed_byte(frame[b]);
+        }
+        mock_phy_feed_chk();
+        pump_isr_only(&dev.ctx);
+        mock_phy_ignore_tx();
+        expected_out[0] = frame[2];
+        expected_out[1] = frame[3];
+    }
+
+    /* 前 4 帧进入邮箱，第 5 帧被丢弃。 */
+    if (test_isr_mailbox_drops(test_dll(&dev.ctx)) != 1U) {
+        return 1;
+    }
+    if (iolink_ring_count(test_in_frame_ring(test_dll(&dev.ctx))) != IOLINK_MBX_SLOTS) {
+        return 2;
+    }
+
+    /* 一轮主泵只消费一个邮箱槽，但快照的 latest-wins 语义让最新 PD-out
+     * （属于被丢弃的第 5 帧）生效。 */
+    iolink_device_process(&dev.ctx);
+    uint8_t out[2] = {0U, 0U};
+    const int n = iolink_device_pd_output_read(&dev.ctx, out, sizeof(out));
+    if ((n != 2) || (out[0] != expected_out[0]) || (out[1] != expected_out[1])) {
+        return 3;
+    }
+    return 0;
+}
+
 /* 阶段 4a：Timer A 在第一个八位组上启动，并在应答前停止；
- * 应答完成时启动 Timer B。 */
+ * 应答完成时启动 Timer B。B3：断言精确次数与先后顺序，不只"非零"。 */
 static int test_timer_interlock(void)
 {
     iolink_dll_ctx_t dll;
@@ -1146,11 +1329,13 @@ static int test_timer_interlock(void)
     init_type0_ctx(&dll);
     timer_a_starts = 0U;
     timer_a_stops = 0U;
+    timer_event_n = 0U;
     TEST_TIMER_B_RESET();
 
     uint8_t frame[2];
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_MC_RW_MASK | IOLINK_FLOWCTRL_START),
                frame, sizeof(frame));
+    tx_reset();
     feed_chk(frame, sizeof(frame));
     test_isr_pump(main);
     while ((test_isr_tx_pending(main) != 0U) || (test_isr_tx_active(main) != 0U)) {
@@ -1160,19 +1345,31 @@ static int test_timer_interlock(void)
     tx_frame_sync();
 #endif
 
-    if (tx_observed_len() != 2U) {
-        return 2; /* ISDU 读应答：第一个响应八位组 + CKS */
+    /* ISDU 读应答：第一个响应八位组 + CKS。 */
+    const uint8_t expected_isdu[1] = {0x11U};
+    if (assert_reply_bytes(expected_isdu, sizeof(expected_isdu)) != 0) {
+        return 2;
     }
-    if ((timer_a_starts == 0U) ||
-        (timer_a_stops == 0U)
-#if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_BYTE
-        /* TX BYTE 在发送完最后一字节时由库重启 Timer B；TX FRAME 的
-         * 帧结束由 PHY 的 DMA 完成中断自行处理，库不可观测。 */
-        || (timer_b_starts == 0U)
-#endif
-    ) {
+
+    /* Timer A 恰好启动一次（帧首）、停止一次（应答开始）；TX BYTE 下应答
+     * 完成时 Timer B 恰好启动一次。顺序固定为 A 启 -> A 停 -> B 启。 */
+    if ((timer_a_starts != 1U) || (timer_a_stops != 1U)) {
         return 1;
     }
+#if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_BYTE
+    if (timer_b_starts != 1U) {
+        return 3;
+    }
+    if ((timer_event_n != 3U) || (timer_events[0] != TIMER_EVENT_A_START) ||
+        (timer_events[1] != TIMER_EVENT_A_STOP) || (timer_events[2] != TIMER_EVENT_B_START)) {
+        return 4;
+    }
+#else
+    if ((timer_event_n != 2U) || (timer_events[0] != TIMER_EVENT_A_START) ||
+        (timer_events[1] != TIMER_EVENT_A_STOP)) {
+        return 5;
+    }
+#endif
     return 0;
 }
 
@@ -1345,6 +1542,7 @@ IOLINK_TEST_RC(test_0068_aborted_read_response)
 IOLINK_TEST_RC(test_type0_page_read_fast_path)
 IOLINK_TEST_RC(test_type0_isdu_write_fast_path)
 IOLINK_TEST_RC(test_type0_commands_fast_path)
+IOLINK_TEST_RC(test_mailbox_full_keeps_latest_pd_out)
 IOLINK_TEST_RC(test_timer_interlock)
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_BYTE
 IOLINK_TEST_RC(test_rx_timeout)
@@ -1391,6 +1589,7 @@ int main(void)
         cmocka_unit_test(iolink_case_test_type0_page_read_fast_path),
         cmocka_unit_test(iolink_case_test_type0_isdu_write_fast_path),
         cmocka_unit_test(iolink_case_test_type0_commands_fast_path),
+        cmocka_unit_test(iolink_case_test_mailbox_full_keeps_latest_pd_out),
         cmocka_unit_test(iolink_case_test_timer_interlock),
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_BYTE
         cmocka_unit_test(iolink_case_test_rx_timeout),

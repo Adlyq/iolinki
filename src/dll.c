@@ -273,16 +273,17 @@ static void dll_events_apply_isr_reset(iolink_dll_main_t* ctx)
  */
 void dll_set_state_shared(iolink_dll_shared_t* shared, iolink_dll_state_t new_state)
 {
-    if (shared->b_state == new_state) {
+    iolink_dll_state_t previous;
+    if (!dll_state_commit(shared, new_state, &previous, NULL)) {
         return;
     }
     /* ISR 驱动的迁移只在显式启用 ISR 日志时输出。 */
-    IOLINK_LOG_ISR_DEBUG(&shared->c_log, "dll state (isr) %u -> %u", (unsigned) shared->b_state,
+    IOLINK_LOG_ISR_DEBUG(&shared->c_log, "dll state (isr) %u -> %u", (unsigned) previous,
                          (unsigned) new_state);
-    /* 单次对齐存储：数据 ISR 可能随时读取该状态，且
-     * 两个上下文都可能转换它（ISR 快速路径为 t_A 这么做）。 */
-    shared->b_state = new_state;
     if (new_state == IOLINK_DLL_STATE_STARTUP) {
+        /* T11/T12：ISR 单独完成 STARTUP 迁移时，主泵的下一次 flush 必须先
+         * 交付 DL_Mode.ind(STARTUP)，即使状态已继续前进到 PREOPERATE。 */
+        shared->i_isr_startup_pending = 1U;
         /* A.6.4：排队的事件在通信被中断时会被丢弃，或被取消。事件引擎的
            写状态归主上下文，因此 ISR 侧的迁移只登记复位请求，由主泵在
            投递回调之前应用。条件表清空后，下一轮 PHY 采样会对仍存在的
@@ -290,7 +291,6 @@ void dll_set_state_shared(iolink_dll_shared_t* shared, iolink_dll_state_t new_st
 #if IOLINK_FEATURE_EVENTS
         iolink_events_reset_request(&shared->b_events);
 #endif
-        shared->i_startup_notification_pending = 1U;
         shared->i_isdu_restart_pending = 1U;
         /* 半截写请求随重启作废：否则恢复后的分段继续拿旧的
          * `last_flowctrl` 比较，会把每一段都判成乱序。已收齐但主泵尚未
@@ -303,18 +303,33 @@ void dll_set_state_shared(iolink_dll_shared_t* shared, iolink_dll_state_t new_st
 
 void dll_set_state(iolink_dll_main_t* ctx, iolink_dll_state_t new_state)
 {
-    if (ctx->shared.b_state == new_state) {
+    iolink_dll_state_t previous;
+    uint16_t sequence = 0U;
+    bool changed;
+    if (ctx->frame_state_active) {
+        /* 序号检查与提交在同一个临界区：单帧处理期间 ISR 再迁移一次也不会
+         * 让旧帧在检查之后写回更早的状态。 */
+        changed = dll_state_commit_if_seq(&ctx->shared, ctx->frame_state_seq, new_state, &previous,
+                                          &sequence);
+    }
+    else {
+        changed = dll_state_commit(&ctx->shared, new_state, &previous, &sequence);
+    }
+    if (!changed) {
         return;
     }
-    IOLINK_LOG_INFO(&ctx->shared.c_log, "dll state %u -> %u", (unsigned) ctx->shared.b_state,
+    if (ctx->frame_state_active) {
+        /* 本次迁移由主上下文完成：把快照追到自己的提交序号，避免同一帧内
+         * 的后续迁移被误判为 ISR 抢先。 */
+        ctx->frame_state_seq = sequence;
+    }
+    ctx->main_seen_state = new_state;
+    IOLINK_LOG_INFO(&ctx->shared.c_log, "dll state %u -> %u", (unsigned) previous,
                     (unsigned) new_state);
-    ctx->shared.b_state = new_state;
     if (new_state == IOLINK_DLL_STATE_OPERATE) {
         /* 主站丢失监控仅在 OPERATE 内有意义；
          * 启动序列可能合法地暂停数个周期。 */
-        ctx->master_last_activity_ms = dll_time_ms(&ctx->shared);
-        ctx->master_lost_count = 0U;
-        ctx->master_lost = false;
+        dll_mark_master_activity_ts(ctx);
     }
     if (new_state == IOLINK_DLL_STATE_STARTUP) {
         /* A.6.4：主上下文迁移立即清空事件引擎的写状态。 */
@@ -331,6 +346,39 @@ void dll_set_state(iolink_dll_main_t* ctx, iolink_dll_state_t new_state)
     iolink_dll_flush_state_callbacks(ctx);
 }
 
+/**
+ * @brief 补做数据 ISR 单独完成的状态迁移所对应的主上下文副作用。
+ *
+ * 数据 ISR 只调用 @ref dll_set_state_shared 写共享状态，主上下文的
+ * master-lost 簿记与事件/ISDU 复位不会随之运行。主泵在每轮开始时比较
+ * `main_seen_state`：不同说明有迁移被 ISR 抢先完成——
+ *  - 进入 OPERATE：把主站丢失计数清零并刷新活动时间戳（重入稳定 OPERATE
+ *    时设备层随后补发 on_master_online）；
+ *  - 进入 STARTUP：立即应用事件复位并作废在途 ISDU 写/读传输层。
+ *
+ * 若 ISR 在两次主泵调用之间连续迁移（例如 STARTUP -> PREOPERATE），
+ * STARTUP 的复位请求仍由 `i_isdu_restart_pending` 与事件引擎的复位请求
+ * 携带，本函数只看最终状态。
+ */
+void dll_sync_isr_state_side_effects(iolink_dll_main_t* ctx)
+{
+    const iolink_dll_state_t current = dll_state_load(&ctx->shared);
+    if (current == ctx->main_seen_state) {
+        return;
+    }
+    ctx->main_seen_state = current;
+    if (current == IOLINK_DLL_STATE_OPERATE) {
+        dll_mark_master_activity_ts(ctx);
+    }
+    else if (current == IOLINK_DLL_STATE_STARTUP) {
+#if IOLINK_FEATURE_EVENTS
+        iolink_events_reset(&ctx->shared.b_events);
+#endif
+        isdu_abandon_write(&ctx->shared.b_isdu);
+        isdu_read_reset(&ctx->shared.b_isdu);
+    }
+}
+
 void iolink_dll_flush_state_callbacks(iolink_dll_main_t* ctx)
 {
     if (ctx == NULL) {
@@ -343,19 +391,21 @@ void iolink_dll_flush_state_callbacks(iolink_dll_main_t* ctx)
     if (ctx->state_cb == NULL) {
         return;
     }
-    /* 来自 ISR 的 STARTUP 转换是一个边沿，不能在主上下文
-     * 观察到更晚的 PREOPERATE 状态时丢失。绝不在中断上下文中
-     * 调用，因此应用钩子不会进入 ISR。 */
-    if (ctx->shared.i_startup_notification_pending != 0U) {
-        if (ctx->last_notified_state != IOLINK_DLL_STATE_STARTUP) {
-            ctx->last_notified_state = IOLINK_DLL_STATE_STARTUP;
-            ctx->state_cb(ctx->state_cb_user, IOLINK_DLL_STATE_STARTUP);
-        }
-        ctx->shared.i_startup_notification_pending = 0U;
+    /* T11/T12：ISR 单独进入 STARTUP 的指示必须到达应用，即使两次 flush 之间
+     * 状态已经继续前进。先交付 STARTUP，再交付当前状态；只保留这一个边沿，
+     * 不恢复全量中间状态 bitmap。 */
+    bool startup_pending;
+    IOLINK_CRITICAL_ENTER();
+    startup_pending = (ctx->shared.i_isr_startup_pending != 0U);
+    ctx->shared.i_isr_startup_pending = 0U;
+    IOLINK_CRITICAL_EXIT();
+    if (startup_pending) {
+        ctx->last_notified_state = IOLINK_DLL_STATE_STARTUP;
+        ctx->state_cb(ctx->state_cb_user, IOLINK_DLL_STATE_STARTUP);
     }
-
-    /* 基于电平的通知：只投递当前状态一次。 */
-    const iolink_dll_state_t state = ctx->shared.b_state;
+    /* 纯电平通知：只交付当前状态一次。中间状态允许被合并，
+     * 稳态下应用最后收到的状态一定等于 b_state。 */
+    const iolink_dll_state_t state = dll_state_load(&ctx->shared);
     if (state == ctx->last_notified_state) {
         return;
     }
@@ -375,29 +425,29 @@ void iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink
     ctx->shared.c_isr = isr;
     dll_set_state(ctx, IOLINK_DLL_STATE_STARTUP);
     ctx->last_notified_state = IOLINK_DLL_STATE_STARTUP;
+    ctx->main_seen_state = IOLINK_DLL_STATE_STARTUP;
+    ctx->frame_state_seq = ctx->shared.i_state_seq;
+    ctx->frame_state_active = false;
     ctx->shared.c_phy = phy;
     /* UART 速率由 PHY 在自己的 init 中按编译期 IOLINK_COM 配置。 */
     /* 先解析实例能力，初始线路模式依赖"PHY 能否观测唤醒"这一位。
      * 设备层随后会用完整的 stack/app 配置重新解析一次。 */
     ctx->shared.c_caps = iolink_caps_resolve(phy, NULL, NULL, NULL);
     ctx->enforce_timing = (iolink_caps_build()->timing_enforce_default != 0U);
-    ctx->master_last_activity_ms = dll_time_ms(&ctx->shared);
+    dll_mark_master_activity_ts(ctx);
     ctx->master_lost_cycles = 0U;
-    ctx->master_lost_count = 0U;
-    ctx->master_lost = false;
 #if IOLINK_LOG_ENABLE_ISR
     ctx->log_locked = false; /* 重新初始化允许按新配置绑定日志汇点 */
 #endif
-    ctx->master_lost_activity_ms = ctx->master_last_activity_ms;
     ctx->next_deadline = 0U;
     for (uint8_t i = 0U; i < (uint8_t) IOLINK_TIMER_COUNT; i++) {
         ctx->timers[i].deadline = 0U;
         ctx->timers[i].id = i;
     }
 
-    /* PD-in 初值：缓冲区 0、有效（应用第一次发布之前），没有命令覆盖。
+    /* PD-in 初值：缓冲区 0、无效（应用第一次发布之前），没有命令覆盖。
      * 发布字与命令字此后分别由主上下文与数据 ISR 单写。 */
-    iolink_atomic_store(&ctx->shared.m_pd_pub, IOLINK_PD_PUB_WORD(0U, true, 0U));
+    iolink_atomic_store(&ctx->shared.m_pd_pub, IOLINK_PD_PUB_WORD(0U, false, 0U));
     iolink_atomic_store(&ctx->shared.b_pd_valid_cmd, 0U);
     ctx->shared.b_pd_in_captured = 0xFFU; /* 无进行中的应答 */
 
@@ -537,7 +587,7 @@ static void dll_apply_isr_deadline_requests(iolink_dll_main_t* ctx)
         ctx->shared.i_isr_fallback_pending = 0U;
         /* 仅在 DL 模式仍为 FALLBACK 时设置：后续命令可能
          * 已离开该模式，此时 T_FBD 截止时间将是虚假的。 */
-        if (ctx->shared.b_state == IOLINK_DLL_STATE_FALLBACK) {
+        if (dll_state_load(&ctx->shared) == IOLINK_DLL_STATE_FALLBACK) {
             /* Table 47 T8/T9：T_FBD 为 3 个 MasterCycleTime，上限 500 ms。
              * 参考点是本次主上下文轮询，比帧结束晚一轮；
              * 这只会延长 T_FBD（绝不缩短它），
@@ -558,7 +608,7 @@ static void dll_apply_isr_deadline_requests(iolink_dll_main_t* ctx)
     if (ctx->shared.b_fallback_clear_request != 0U) {
         ctx->shared.b_fallback_clear_request = 0U;
         /* 已应用非 FALLBACK 的命令：丢弃任何待处理的 T_FBD。 */
-        if (ctx->shared.b_state != IOLINK_DLL_STATE_FALLBACK) {
+        if (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_FALLBACK) {
             dll_timer_cancel(ctx, IOLINK_TIMER_T_FBD);
         }
     }
@@ -611,24 +661,20 @@ static void dll_timer_sync_master_lost(iolink_dll_main_t* ctx)
 {
     const bool was_lost = ctx->master_lost;
     const uint32_t cycle_us = dll_master_cycle_us(ctx);
-    if ((ctx->shared.b_state == IOLINK_DLL_STATE_OPERATE) && (ctx->master_lost_cycles != 0U) &&
-        (cycle_us != 0U)) {
-        if (ctx->master_lost && (ctx->master_lost_activity_ms == ctx->master_last_activity_ms)) {
-            return; /* 已判定丢失且无新活动：保持，不重复装载 */
-        }
-        uint32_t cycle_ms = (cycle_us + 999U) / 1000U;
-        if (cycle_ms == 0U) {
-            cycle_ms = 1U;
-        }
+    if ((dll_state_load(&ctx->shared) == IOLINK_DLL_STATE_OPERATE) &&
+        (ctx->master_lost_cycles != 0U) && (cycle_us != 0U)) {
         if (ctx->master_lost) {
-            /* 新活动边沿：ST StartCallbackTimer 清零计数。 */
-            ctx->master_lost_count = 0U;
-            ctx->master_lost = false;
+            /* 判定丢失后只有新活动能重新武装：活动边沿已由
+             * dll_mark_master_activity_ts() 清零该标志，这里保持即可。 */
+            return;
         }
-        ctx->master_lost_activity_ms = ctx->master_last_activity_ms;
-        const uint64_t deadline = ((uint64_t) ctx->master_last_activity_ms +
-                                   ((uint64_t) ctx->master_lost_cycles * (uint64_t) cycle_ms)) *
-                                  1000U;
+        /* 活动时间戳是 32 位微秒值，只用无符号差值：窗口按 cycle_us
+         * 精确折算，不再向上取整到毫秒。 */
+        const uint64_t now_us = dll_time_us(&ctx->shared);
+        const uint32_t elapsed_us = (uint32_t) now_us - ctx->master_last_activity_us;
+        const uint64_t window_us = (uint64_t) ctx->master_lost_cycles * (uint64_t) cycle_us;
+        const uint64_t deadline =
+            ((uint64_t) elapsed_us >= window_us) ? now_us : now_us + (window_us - elapsed_us);
         dll_timer_arm(ctx, IOLINK_TIMER_MASTER_LOST, deadline);
     }
     else {
@@ -647,7 +693,8 @@ static void dll_timer_sync_master_lost(iolink_dll_main_t* ctx)
 static void dll_timer_expire_master_lost(iolink_dll_main_t* ctx)
 {
     dll_timer_cancel(ctx, IOLINK_TIMER_MASTER_LOST);
-    if ((ctx->shared.b_state != IOLINK_DLL_STATE_OPERATE) || (ctx->master_lost_cycles == 0U)) {
+    if ((dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_OPERATE) ||
+        (ctx->master_lost_cycles == 0U)) {
         return;
     }
     const uint32_t cycle_us = dll_master_cycle_us(ctx);
@@ -656,12 +703,26 @@ static void dll_timer_expire_master_lost(iolink_dll_main_t* ctx)
          * 直接放弃本次判定，不虚构周期。 */
         return;
     }
-    uint32_t cycle_ms = (cycle_us + 999U) / 1000U;
-    if (cycle_ms == 0U) {
-        cycle_ms = 1U;
+
+    /* 同步之后、本判定之前，ISR 可能又记录了一帧主站活动。必须在临界区
+     * 内再消费一次：否则会把刚发生的活动当成静默，先误报丢失，再由下一
+     * 轮的活动刷新补发 online（lost -> online 抖动）。 */
+    bool late_activity = false;
+    IOLINK_CRITICAL_ENTER();
+    if (ctx->shared.i_isr_master_activity != 0U) {
+        ctx->shared.i_isr_master_activity = 0U;
+        late_activity = true;
     }
-    uint32_t elapsed = dll_time_ms(&ctx->shared) - ctx->master_last_activity_ms;
-    uint32_t missed = elapsed / cycle_ms;
+    IOLINK_CRITICAL_EXIT();
+    if (late_activity) {
+        dll_mark_master_activity_ts(ctx);
+        dll_timer_sync_master_lost(ctx); /* 按新时间戳重装窗口 */
+        return;
+    }
+
+    const uint64_t now_us = dll_time_us(&ctx->shared);
+    const uint32_t elapsed_us = (uint32_t) now_us - ctx->master_last_activity_us;
+    uint32_t missed = elapsed_us / cycle_us;
     if (missed > 0xFFU) {
         missed = 0xFFU;
     }
@@ -714,8 +775,8 @@ static void dll_timer_expire_dsio(iolink_dll_main_t* ctx)
 {
     dll_timer_cancel(ctx, IOLINK_TIMER_T_DSIO);
     if ((ctx->phy_mode == IOLINK_PHY_MODE_SIO) ||
-        ((ctx->shared.b_state != IOLINK_DLL_STATE_AWAITING_COMM) &&
-         (ctx->shared.b_state != IOLINK_DLL_STATE_STARTUP))) {
+        ((dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_AWAITING_COMM) &&
+         (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_STARTUP))) {
         return;
     }
     ctx->shared.b_timeout_errors++;
@@ -732,10 +793,10 @@ static void dll_timer_expire_dsio(iolink_dll_main_t* ctx)
 static void dll_timer_expire_fbd(iolink_dll_main_t* ctx)
 {
     dll_timer_cancel(ctx, IOLINK_TIMER_T_FBD);
-    if ((ctx->shared.b_state != IOLINK_DLL_STATE_FALLBACK) &&
-        (ctx->shared.b_state != IOLINK_DLL_STATE_OPERATE) &&
-        (ctx->shared.b_state != IOLINK_DLL_STATE_ESTAB_COM) &&
-        (ctx->shared.b_state != IOLINK_DLL_STATE_PREOPERATE)) {
+    if ((dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_FALLBACK) &&
+        (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_OPERATE) &&
+        (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_ESTAB_COM) &&
+        (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_PREOPERATE)) {
         return;
     }
     IOLINK_LOG_WARN(&ctx->shared.c_log, "fallback timeout: switching to SIO");
@@ -834,7 +895,7 @@ static void dll_timer_expire_t_byte(iolink_dll_main_t* ctx)
 /** @brief T_WU：在唤醒窗口内继续等待第一条报文。 */
 static bool dll_wakeup_window_active(iolink_dll_main_t* ctx)
 {
-    if ((ctx->shared.b_state == IOLINK_DLL_STATE_AWAITING_COMM) && (ctx->enforce_timing)) {
+    if ((dll_state_load(&ctx->shared) == IOLINK_DLL_STATE_AWAITING_COMM) && (ctx->enforce_timing)) {
         return dll_timer_armed(ctx, IOLINK_TIMER_T_WU) &&
                !dll_timer_due(ctx, IOLINK_TIMER_T_WU, dll_time_us(&ctx->shared));
     }
@@ -865,6 +926,11 @@ static void dll_consume_isr_mailbox(iolink_dll_main_t* ctx)
     ctx->req_len = count;
     /* eager 随记录一起携带，因此无需跨帧快照。 */
     ctx->frame_replied_by_isr = record->eager;
+    /* 记录携带入队时的状态序号。若 ISR 在其后已完成更新的迁移，本帧的
+     * 状态写入必须跳过；计数/PD-out 等非状态处理仍照常运行。序号在整个
+     * 单帧处理期间都会参与比较，不是一次性快照。 */
+    ctx->frame_state_seq = record->state_seq;
+    ctx->frame_state_active = true;
     /* 拷贝后释放：ISR 随后可复用该槽位，而另一个
      * 槽位保持完整。无需临界区，因为 ISR 从不
      * 写入 'out' 处的槽位。 */
@@ -875,6 +941,7 @@ static void dll_consume_isr_mailbox(iolink_dll_main_t* ctx)
     ctx->shared.b_last_activity_ms = dll_time_ms(&ctx->shared);
     ctx->shared.b_last_byte_us = (uint32_t) dll_time_us(&ctx->shared);
     dll_process_complete_frame(ctx);
+    ctx->frame_state_active = false;
 }
 
 /**
@@ -933,6 +1000,33 @@ static void dll_timers_dispatch(iolink_dll_main_t* ctx, uint8_t phase)
     dll_next_deadline_recompute(ctx);
 }
 
+/**
+ * @brief 取走数据 ISR 累计的 0x97 DeviceStartup 请求。
+ *
+ * 计数器是自由计数：同一轮内到达的两个 0x97 会留下 2，主泵逐个完成协议
+ * 错误记账，而不是像单 bit 那样合并成一个。读-清必须在临界区内完成，
+ * 否则 ISR 在两条指令之间自增的请求会被清零吞掉。
+ */
+static void dll_take_isr_device_startup_requests(iolink_dll_main_t* ctx)
+{
+    uint16_t pending;
+
+    if (ctx->shared.i_isr_device_startup_requested == 0U) {
+        return; /* 无请求时不取锁；期间的第一次自增留到下一轮处理 */
+    }
+    IOLINK_CRITICAL_ENTER();
+    pending = ctx->shared.i_isr_device_startup_requested;
+    ctx->shared.i_isr_device_startup_requested = 0U;
+    IOLINK_CRITICAL_EXIT();
+
+    while (pending > 0U) {
+        /* 0x97 DeviceStartup 由 ISR 只登记请求（应答已按计划发出）：
+         * 协议错误记账与 STARTUP 迁移都在主上下文中完成。 */
+        dll_protocol_error_to_startup(ctx);
+        pending--;
+    }
+}
+
 /** @brief 主泵主体；公共入口随后投递状态。 */
 static void dll_process_body(iolink_dll_main_t* ctx)
 {
@@ -941,12 +1035,10 @@ static void dll_process_body(iolink_dll_main_t* ctx)
        之前应用，使事件引擎的写状态始终只属于本上下文。 */
     dll_events_apply_isr_reset(ctx);
 #endif
-    if (ctx->shared.i_isr_device_startup_requested != 0U) {
-        /* 0x97 DeviceStartup 由 ISR 只登记请求（应答已按计划发出）：
-         * 协议错误记账与 STARTUP 迁移都在主上下文中完成。 */
-        ctx->shared.i_isr_device_startup_requested = 0U;
-        dll_protocol_error_to_startup(ctx);
-    }
+    /* 数据 ISR 可能已越过主上下文完成迁移：先补做 master-lost 簿记与
+     * 事件/ISDU 复位副作用，再处理本轮请求。 */
+    dll_sync_isr_state_side_effects(ctx);
+    dll_take_isr_device_startup_requests(ctx);
     dll_take_isr_master_activity(ctx);
     dll_apply_isr_consumed_frame(ctx);
     dll_apply_isr_deadline_requests(ctx);
@@ -969,6 +1061,8 @@ static void dll_process_body(iolink_dll_main_t* ctx)
     /* 在上述步骤期间，ISR 中可能已完成一帧。 */
     dll_take_isr_master_activity(ctx);
     dll_apply_isr_consumed_frame(ctx);
+    /* ISDU/诊断服务期间 ISR 也可能完成迁移：在截止时间判定前再对齐一次。 */
+    dll_sync_isr_state_side_effects(ctx);
 
     /* 在延迟活动刷新之后采样，使下面的经过时间减法
      * 不会看到比 now_ms 更新的时间戳。单次时钟采样保持

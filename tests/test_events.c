@@ -87,6 +87,48 @@ static void test_event_queue_overflow(void** state)
     assert_true(iolink_events_pending(&ctx));
 }
 
+/* SDCI_TC_0075：队列满时更严重的 Error 必须挤掉最不严重的事件并排在
+ * 队首；随后到达的低严重度事件被拒绝，不能把 Error 挤出去。 */
+static void test_event_queue_overflow_keeps_error_order(void** state)
+{
+    IOLINK_CONFORMANCE_CASE("SDCI_TC_0075");
+    (void) state;
+    iolink_events_ctx_t ctx;
+    events_init(&ctx);
+
+    const uint16_t base = 0x2000U;
+    for (uint16_t i = 0U; i < (uint16_t) IOLINK_EVENT_QUEUE_SIZE; i++) {
+        iolink_event_trigger(&ctx, (uint16_t) (base + i), IOLINK_EVENT_TYPE_NOTIFICATION);
+    }
+    assert_int_equal(ctx.count, IOLINK_EVENT_QUEUE_SIZE);
+    assert_int_equal(iolink_events_get_dropped_count(&ctx), 0U);
+
+    /* Error：插在队首，最旧的 Notification 被挤掉。 */
+    iolink_event_trigger(&ctx, 0x3000U, IOLINK_EVENT_TYPE_ERROR);
+    assert_int_equal(ctx.count, IOLINK_EVENT_QUEUE_SIZE);
+    assert_int_equal(iolink_events_get_dropped_count(&ctx), 1U);
+
+    /* 低严重度：队尾插入位置已越过容量，必须被拒绝且不改动队列。 */
+    iolink_event_trigger(&ctx, 0x3001U, IOLINK_EVENT_TYPE_NOTIFICATION);
+    assert_int_equal(ctx.count, IOLINK_EVENT_QUEUE_SIZE);
+    assert_int_equal(iolink_events_get_dropped_count(&ctx), 2U);
+
+    iolink_event_t ev;
+    assert_true(iolink_events_pop(&ctx, &ev));
+    assert_int_equal(ev.code, 0x3000U);
+    assert_int_equal(ev.type, IOLINK_EVENT_TYPE_ERROR);
+
+    /* 其余三项保持 FIFO 顺序，且被拒绝的 0x3001 不在队列中。 */
+    for (uint16_t i = 0U; i < (uint16_t) (IOLINK_EVENT_QUEUE_SIZE - 1U); i++) {
+        assert_true(iolink_events_pop(&ctx, &ev));
+        assert_int_equal(ev.code, (uint16_t) (base + i));
+        assert_int_equal(ev.type, IOLINK_EVENT_TYPE_NOTIFICATION);
+        assert_int_not_equal(ev.code, 0x3001U);
+    }
+    assert_false(iolink_events_pop(&ctx, &ev));
+    assert_false(iolink_events_pending(&ctx));
+}
+
 static void test_standard_codes(void** state)
 {
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0069");
@@ -883,6 +925,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_event_queue_flow),
         cmocka_unit_test(test_event_queue_overflow),
+        cmocka_unit_test(test_event_queue_overflow_keeps_error_order),
         cmocka_unit_test(test_standard_codes),
         cmocka_unit_test(test_phy_diagnostic_codes),
         cmocka_unit_test(test_event_peek),

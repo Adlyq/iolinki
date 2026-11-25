@@ -97,6 +97,9 @@ static bool dll_isr_publish_frame(iolink_dll_shared_t* ctx, const uint8_t* frame
     }
     record->len = len;
     record->eager = eager;
+    /* 状态序号快照：主泵据此拒绝旧帧的状态写入，避免把链路倒退到该帧
+     * 入队时的状态。 */
+    record->state_seq = ctx->i_state_seq;
     (void) memcpy(record->data, frame, len);
     iolink_ring_publish(&ctx->i_isr_frame_ring); /* 最后发布 */
     ctx->i_isr_frames_handoff++;
@@ -137,6 +140,16 @@ static inline void dll_isr_complete_frame(iolink_dll_shared_t* ctx, const uint8_
         /* 非法帧不解释内容、不计计划未命中：交给主泵做错误/状态处理。 */
         (void) dll_isr_publish_frame(ctx, frame, len, 0U);
         return;
+    }
+
+    /* PD-out 快照：ISR 可能完全消费该帧（CONSUME），主泵就看不到它，
+     * 因此在这里把主站写下的 PD-out 交给主泵（消费方见 device.c）。
+     * Type-0 不携带 PD-out；长度门已保证 len == 2 + PD-out + OD，这里
+     * 再兜底一次，绝不读出帧外字节。 */
+    const uint8_t pd_out_len = ctx->c_pd_out_len_current;
+    if ((pd_out_len > 0U) && !dll_ckt_is_type0(frame[1]) &&
+        (((uint16_t) IOLINK_M_SEQ_HEADER_LEN + (uint16_t) pd_out_len) <= (uint16_t) len)) {
+        dll_pd_out_publish(ctx, &frame[IOLINK_M_SEQ_HEADER_LEN], pd_out_len);
     }
 
     /* ESTAB_COM 的首帧必须让主泵看到才能完成到 OPERATE 的迁移：
@@ -353,12 +366,14 @@ static void dll_isr_rx_byte_derive_expect(iolink_dll_shared_t* ctx)
 /** @brief RX BYTE：已知长度已完整；将帧交给共享尾部。 */
 static void dll_isr_rx_byte_complete(iolink_dll_shared_t* ctx)
 {
-    /* 长度完整的 M-sequence 证明主站在轮询；主泵
-     * 可能在其监控窗口结束前无法消费邮箱（参见
-     * RX FRAME 分支）。 */
-    ctx->i_isr_master_activity = 1U;
     const bool valid = dll_isr_frame_valid_acc(ctx, ctx->c_isr->isr_rx_buf,
                                                ctx->c_isr->isr_rx_expect, ctx->c_isr->isr_rx_acc);
+    /* 与 RX FRAME 统一：只有校验和与 M-sequence 类型都合法，才证明主站在
+     * 轮询。坏帧只计数/诊断（由 dll_isr_complete_frame 与主泵完成），不得
+     * 刷新主站活动，否则损坏帧会让"主站丢失"永远不触发。 */
+    if (valid) {
+        ctx->i_isr_master_activity = 1U;
+    }
     dll_isr_complete_frame(ctx, ctx->c_isr->isr_rx_buf, ctx->c_isr->isr_rx_expect, valid);
     dll_isr_rx_byte_reset(ctx);
 }

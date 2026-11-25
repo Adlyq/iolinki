@@ -1,6 +1,7 @@
 struct,field,category,writer,reader,note
 iolink_dll_shared_t,c_isr,c_,init,both,组装箱绑定；init 写入后两个上下文只读该指针
 iolink_dll_shared_t,b_state,b_,both,both,当前 DLL 状态；两个上下文都会迁移
+iolink_dll_shared_t,i_state_seq,i_,both,both,状态迁移序号；每次 b_state 变化时在临界区内自增，帧邮箱记录携带快照用于拒绝旧帧状态写入
 iolink_dll_shared_t,i_isr_isdu_write_gen,i_,isr,main,ISR 发布已接受的写 START/ABORT 序号
 iolink_dll_shared_t,c_phy,c_,init,both,已绑定的 PHY API；两个上下文只读
 iolink_dll_shared_t,c_caps,c_,init,both,实例能力位；init 解析后只读
@@ -15,8 +16,8 @@ iolink_dll_shared_t,i_isr_fallback_pending,i_,isr,main,ISR 接受 FALLBACK 的�
 iolink_dll_shared_t,b_fallback_clear_request,b_,both,main,已应用非 FALLBACK 命令；主泵清 0 并取消 T_FBD
 iolink_dll_shared_t,i_isr_cycle_served,i_,isr,main,ISR 已服务一个周期的交接标志；主泵清除
 iolink_dll_shared_t,i_isdu_restart_pending,i_,isr,main,ISR 进入 STARTUP 的复位请求；主泵消费并清除
-iolink_dll_shared_t,i_startup_notification_pending,i_,isr,main,ISR 进入 STARTUP 的待投递复位通知；主泵投递后清 0
-iolink_dll_shared_t,i_isr_device_startup_requested,i_,isr,main,ISR 收到 0x97 的一次性请求；主泵完成协议错误记账与 STARTUP 迁移后清 0
+iolink_dll_shared_t,i_isr_startup_pending,i_,isr,main,ISR 单独进入 STARTUP 的一次性指示；主泵先交付 STARTUP 再交付当前状态后清除
+iolink_dll_shared_t,i_isr_device_startup_requested,i_,isr,main,ISR 累计收到的 0x97 请求计数；主泵在临界区内取走并逐个完成协议错误记账与 STARTUP 迁移
 iolink_dll_shared_t,c_m_seq_type,c_,init,both,支持的 M 序列类型
 iolink_dll_shared_t,c_pd_in_len,c_,init,both,输入过程数据长度
 iolink_dll_shared_t,c_od_width,c_,init,both,OPERATE 的 OD 宽度 m
@@ -58,6 +59,9 @@ iolink_dll_shared_t,b_timeout_errors,b_,both,main,ISR 经统计宏自增；主�
 iolink_dll_shared_t,c_log,c_,init,both,日志汇点；init 绑定后两个上下文只读
 iolink_dll_shared_t,i_isr_len_gate_rejects,i_,isr,main,因请求长度与当前配置不符被整帧丢弃的次数（RX FRAME 长度门 / RX BYTE 截断帧）
 iolink_dll_shared_t,i_isr_len_gate_last,i_,isr,main,最近一次长度门拒绝的 {len/expected} 打包样本
+iolink_dll_shared_t,m_pd_out_gen_applied,m_,main,main,主泵已应用的 PD-out 快照代号；只在出现更新快照时拷贝（ISR 不读）
+iolink_dll_shared_t,i_isr_pd_out,i_,isr,main,PD-out latest-wins 双缓冲快照；ISR 每个携带 PD-out 的合法非 Type-0 帧覆盖未发布槽位
+iolink_dll_shared_t,i_isr_pd_out_pub,i_,isr,main,PD-out 快照发布字 {slot/ gen}；读到新代号的读者必读到对应字节
 iolink_dll_shared_t,i_isdu_flowctrl_aborts,i_,isr,main,ISDU 写因 FlowCTRL 缺口被中止的次数（Table 54 ISDUError）
 iolink_dll_isr_t,stack_tick_pending,i_,isr,main,Timer B 授权标志；ISR 置位，主上下文在服务窗口消费并清除
 iolink_dll_isr_t,isr_isdu_last_flowctrl,i_,isr,isr,ISR 单写单读的 FlowCTRL 记忆；dll_isr_reset() 复位为 0xFF

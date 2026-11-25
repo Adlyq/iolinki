@@ -36,6 +36,9 @@
 
 void dll_set_state(iolink_dll_main_t* ctx, iolink_dll_state_t new_state);
 
+/** @brief 补做数据 ISR 单独完成的状态迁移对应的主上下文副作用。 */
+void dll_sync_isr_state_side_effects(iolink_dll_main_t* ctx);
+
 /** @brief 主上下文侧应用 MasterCommand（ISR 侧用 @ref dll_apply_master_command ）。 */
 bool dll_apply_master_command_main(iolink_dll_main_t* ctx, uint8_t cmd);
 

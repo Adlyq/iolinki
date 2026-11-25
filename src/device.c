@@ -21,6 +21,7 @@
 #include "iolinki/internal/device_wiring.h"
 #include "iolinki/internal/wiring.h"
 #include "dll_internal.h"
+#include "dll_isr_internal.h"
 #include "od_internal.h"
 #include <string.h>
 
@@ -342,6 +343,11 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
     iolink_ds_bind_sources(&ctx->dll.main.ds, config->od, config->app->self);
     /* 按当前参数集刷新 Size/Checksum，使 0x0003 在首次上传前有效。 */
     iolink_ds_refresh(&ctx->dll.main.ds);
+    /* 开机锁来自设备身份（索引 0x000C 的交付值）。DS 引擎不自行读取
+     * device_info，因此在绑定完成后显式同步一次，使首次 State_Property
+     * 与锁下的事件扣留从启动起就使用同一份锁状态。 */
+    iolink_ds_apply_access_locks(&ctx->dll.main.ds,
+                                 iolink_device_info_ctx_get_access_locks(&ctx->device_info));
 #else
     ctx->dll.main.shared.b_isdu.ds_ctx = NULL;
 #endif
@@ -424,12 +430,17 @@ void iolink_device_set_log(iolink_device_ctx_t* ctx, iolink_log_write_fn IOLINK_
 
 /** 选择一个 ISR 未在流式发送且非活动的 PD 输入缓冲区。
  *
+ * 进入时先回收已结束传输的租约（TX FRAME 且 PHY 提供 tx_busy()）：主站静默
+ * 期间没有中断，租约只能由主上下文按"线路空闲"释放；没有 tx_busy() 的
+ * PHY 无法观测传输结束，租约保留到下一次捕获，由 3 个缓冲区吸收。
+ *
  * @return 缓冲区索引；当其他所有缓冲区仍被
  *         data ISR 租用时返回 0xFF。调用方随后必须保留当前 PD 输入，并在
  *         后续周期重试：写入已租用的缓冲区会破坏线上的应答。
  */
-static uint8_t device_pd_in_free_index(const iolink_dll_main_t* dll)
+static uint8_t device_pd_in_free_index(iolink_dll_main_t* dll)
 {
+    dll_pd_lease_reclaim(&dll->shared);
     const uint8_t active = IOLINK_PD_PUB_ACTIVE(dll_pd_pub_load(&dll->shared));
     const uint8_t captured = dll->shared.b_pd_in_captured;
     for (uint8_t i = 0U; i < IOLINK_PD_IN_BUFFERS; i++) {
@@ -512,10 +523,10 @@ static void device_notify_master_lost(iolink_device_ctx_t* ctx)
     if (ctx->config == NULL) {
         return;
     }
-    if (ctx->dll.main.shared.b_state != IOLINK_DLL_STATE_OPERATE) {
-        /* 启动/预操作暂停不是丢失事件。离开 OPERATE 时
-           抑制该边沿并忘记任何过期状态。 */
-        ctx->master_lost_last = false;
+    if (dll_state_load(&ctx->dll.main.shared) != IOLINK_DLL_STATE_OPERATE) {
+        /* 启动/预操作暂停不是丢失事件，但不得清除 master_lost_last：
+         * 主站丢失后离开 OPERATE、再重入稳定 OPERATE 时，仍需补发
+         * on_master_online 边沿。 */
         return;
     }
     const bool lost = ctx->dll.main.master_lost;
@@ -555,12 +566,27 @@ static void device_dispatch_resets(iolink_device_ctx_t* ctx)
             app->on_reset(app->self, IOLINK_RESET_APPLICATION);
         }
     }
+    if (ctx->dll.main.shared.b_isdu.factory_reset_pending) {
+        ctx->dll.main.shared.b_isdu.factory_reset_pending = false;
+        IOLINK_LOG_WARN(&ctx->dll.main.shared.c_log, "factory reset requested by master");
+        if (app->on_reset != NULL) {
+            app->on_reset(app->self, IOLINK_RESET_FACTORY);
+        }
+    }
+    if (ctx->dll.main.shared.b_isdu.back_to_box_pending) {
+        ctx->dll.main.shared.b_isdu.back_to_box_pending = false;
+        IOLINK_LOG_WARN(&ctx->dll.main.shared.c_log, "back-to-box requested by master");
+        if (app->on_reset != NULL) {
+            app->on_reset(app->self, IOLINK_RESET_BACK_TO_BOX);
+        }
+    }
 }
 
 /** @brief 在 OPERATE 状态下运行应用过程数据回调。 */
 static void device_run_app_callbacks(iolink_device_ctx_t* ctx)
 {
-    if ((ctx->config == NULL) || (ctx->dll.main.shared.b_state != IOLINK_DLL_STATE_OPERATE)) {
+    if ((ctx->config == NULL) ||
+        (dll_state_load(&ctx->dll.main.shared) != IOLINK_DLL_STATE_OPERATE)) {
         return;
     }
     if (ctx->config->app->on_pd_output != NULL) {
@@ -583,6 +609,31 @@ static void device_run_app_callbacks(iolink_device_ctx_t* ctx)
     }
 }
 
+/** @brief 应用数据 ISR 交接的 PD-out 快照（latest wins）。
+ *
+ * 帧进入主泵时已在分发中写入 `pd_out`；这里再写一次同代数据是幂等的。被
+ * 数据 ISR 完全消费（CONSUME）的帧不进邮箱，只有这条路径能让应用看到
+ * 它们携带的 PD-out。快照按代号只在更新时拷贝，因此没有新帧时不动
+ * `pd_out`。
+ */
+static void device_apply_isr_pd_out(iolink_device_ctx_t* ctx)
+{
+    const uint8_t len = ctx->dll.main.shared.c_pd_out_len_current;
+    uint8_t snapshot[IOLINK_PD_OUT_MAX_SIZE];
+    for (size_t i = 0U; i < sizeof snapshot; i++) {
+        snapshot[i] = 0U;
+    }
+
+    if (len == 0U) {
+        return;
+    }
+    const uint8_t taken = dll_pd_out_take(&ctx->dll.main.shared, snapshot, len);
+    if (taken == 0U) {
+        return;
+    }
+    (void) memcpy(ctx->dll.main.pd_out, snapshot, taken);
+}
+
 void iolink_device_process(iolink_device_ctx_t* ctx)
 {
     if (!device_service_window_ready(ctx)) {
@@ -590,6 +641,10 @@ void iolink_device_process(iolink_device_ctx_t* ctx)
     }
 
     iolink_dll_process(&ctx->dll.main);
+
+    /* 必须在主泵处理完邮箱之后：帧内 PD-out 已经写过一次，这里补上被
+     * ISR 消费的帧，latest-wins 顺序因此与线上顺序一致。 */
+    device_apply_isr_pd_out(ctx);
 
     device_service_events_and_ds(ctx);
 
@@ -682,7 +737,7 @@ bool iolink_device_master_lost(const iolink_device_ctx_t* ctx)
 
 iolink_dll_state_t iolink_device_get_state(const iolink_device_ctx_t* ctx)
 {
-    return ctx->dll.main.shared.b_state;
+    return dll_state_load(&ctx->dll.main.shared);
 }
 
 iolink_phy_mode_t iolink_device_get_phy_mode(const iolink_device_ctx_t* ctx)

@@ -141,6 +141,16 @@ struct iolink_dll_shared
     volatile IOLINK_ATOMIC_UINT_T m_pd_pub; /**< PD-in 发布字 `{active, valid, gen}`
                                               （主上下文单写） */
 
+    /**
+     * @brief 主泵已应用的 PD-out 快照代号（主泵单写）。
+     *
+     * 与本区其它字段方向相反：ISR 不读它，它只记录主泵处理到哪一代
+     * @ref iolink_dll_shared_t::i_isr_pd_out_pub，使
+     * @ref dll_pd_out_take 只在出现新快照时拷贝。归在主泵写的区域，是因为
+     * "谁写"决定并发规则，而写者只有主泵。
+     */
+    volatile IOLINK_ATOMIC_UINT_T m_pd_out_gen_applied;
+
     uint8_t m_master_cycle_time; /**< DPP1 0x01，由主站写入的周期时间字节
                                     （Table B.1/B.3）；0 = 尚未写入 */
 
@@ -209,11 +219,25 @@ struct iolink_dll_shared
     /** @brief ISR 触发了 STARTUP：主泵据此作废在途 ISDU 写并复位读传输层。 */
     volatile uint8_t i_isdu_restart_pending;
 
-    /** @brief ISR 进入了 STARTUP；主上下文必须上报该事件。 */
-    volatile uint8_t i_startup_notification_pending;
+    /**
+     * @brief ISR 已完成一次进入 STARTUP 的迁移（一次性指示）。
+     *
+     * Table 45 T11/T12 要求 DL_Mode.ind(STARTUP) 到达状态机。数据 ISR 在
+     * `dll_set_state_shared()` 成功提交 STARTUP 后置 1；主泵在
+     * `iolink_dll_flush_state_callbacks()` 中先交付 STARTUP、再交付当前状态，
+     * 然后清 0。与其它 ISR -> main 的一次性标志相同：ISR 只置位，主泵只清 0；
+     * 清除前再次置位是幂等的（本轮的 STARTUP 指示已经交付）。
+     */
+    volatile uint8_t i_isr_startup_pending;
 
-    /** @brief ISR 收到 0x97 DeviceStartup：主泵完成协议错误记账与状态迁移。 */
-    volatile uint8_t i_isr_device_startup_requested;
+    /**
+     * @brief ISR 收到的 0x97 DeviceStartup 待处理计数（ISR -> 主泵）。
+     *
+     * ISR 每收到一次 DeviceStartup 就自增一次，主泵在临界区内取走并清零，
+     * 因此同一轮内到达的多个 0x97 不会被合并成一个通知。计数为零表示没有
+     * 待处理请求。
+     */
+    volatile uint16_t i_isr_device_startup_requested;
 
     /**
      * @brief ISDU 读传输层复位请求（ISR -> 主泵，一次性）。
@@ -255,6 +279,24 @@ struct iolink_dll_shared
     uint32_t i_isr_len_gate_last;
 
     /**
+     * @name PD-out latest-wins 快照（ISR 写、主泵读）
+     *
+     * 数据 ISR 对每个携带 PD-out 的合法非 Type-0 帧更新本快照，因此被 ISR
+     * 完全消费（CONSUME）的帧也不会让主站写下的 PD-out 丢失。ISR 总是覆盖
+     * 当前未被发布的那一槽，然后一次原子存储发布 `{slot, gen}`；主泵经
+     * @ref dll_pd_out_take 取走最新一代并写入主上下文的 `pd_out`。双缓冲
+     * 意味着 ISR 从不需要等待主泵：尚未取走的旧快照被下一帧直接覆盖
+     * （latest wins）。
+     *
+     * 纯 DLL 用户（不经 device 层）没有消费方：快照会一直滚动，应用必须
+     * 自己调用 @ref dll_pd_out_take，否则 `pd_out` 只在帧进入主泵的路径上更新。
+     * @{
+     */
+    uint8_t i_isr_pd_out[2][IOLINK_PD_OUT_MAX_SIZE]; /**< 两份 PD-out 快照 */
+    volatile IOLINK_ATOMIC_UINT_T i_isr_pd_out_pub;  /**< `slot[0] | gen[15:8]` */
+    /** @} */
+
+    /**
      * @brief ISDU 写请求因 FlowCTRL 缺口被中止的次数（Table 54 `ISDUError`/T15）。
      *
      * 主站跳过了一段（例如主站 DL 停摆后继续发下一段）时加一：本次 ISDU
@@ -276,6 +318,15 @@ struct iolink_dll_shared
      * ===================================================================== */
 
     volatile iolink_dll_state_t b_state; /**< 当前 DLL 状态 */
+
+    /**
+     * @brief 状态迁移序号（自由计数，两个上下文都在临界区内更新）。
+     *
+     * 每次 `b_state` 实际变化时与它一起自增；帧邮箱记录携带入队时的快照，
+     * 主泵据此判断该帧的状态副作用是否已经被更新的迁移取代。比较、写入与
+     * 自增必须在同一个临界区内完成（见 @ref dll_state_commit）。
+     */
+    volatile uint16_t i_state_seq;
 
     volatile uint32_t b_last_activity_ms; /**< 最后收到字节的时间戳 */
 
@@ -319,6 +370,100 @@ struct iolink_dll_shared
     iolink_events_ctx_t b_events; /**< 诊断事件引擎 */
 #endif
 };
+
+/**
+ * @brief 原子读取当前 DLL 状态（单字节对齐访问）。
+ *
+ * `b_state` 是自然对齐的单字节枚举，读写本身不会撕裂；所有**迁移**仍必须
+ * 通过 @ref dll_state_commit 在临界区内完成“比较 → 写入 → 序号自增”。
+ */
+static inline iolink_dll_state_t dll_state_load(const iolink_dll_shared_t* shared)
+{
+    return (iolink_dll_state_t) shared->b_state;
+}
+
+/**
+ * @brief 在临界区内提交一次状态迁移。
+ *
+ * 比较 `b_state`、写入新值并自增 @ref iolink_dll_shared_t::i_state_seq 是
+ * 一个不可分割的操作：数据 ISR 与主泵都通过本函数迁移，因此帧邮箱里的
+ * 序号快照能可靠地判断“该帧是否已被更新的迁移取代”。
+ *
+ * @param shared   共享区
+ * @param new_state 目标状态
+ * @param[out] old_state 迁移前的状态（可为 NULL）
+ * @param[out] new_seq 迁移后的序号（可为 NULL）
+ * @return 状态确实改变时返回 true
+ */
+static inline bool dll_state_commit(iolink_dll_shared_t* shared, iolink_dll_state_t new_state,
+                                    iolink_dll_state_t* IOLINK_NULLABLE old_state,
+                                    uint16_t* IOLINK_NULLABLE new_seq)
+{
+    iolink_dll_state_t previous;
+    bool changed = false;
+    uint16_t sequence;
+
+    IOLINK_CRITICAL_ENTER();
+    previous = (iolink_dll_state_t) shared->b_state;
+    if (previous != new_state) {
+        shared->b_state = new_state;
+        shared->i_state_seq = (uint16_t) (shared->i_state_seq + 1U);
+        changed = true;
+    }
+    sequence = shared->i_state_seq;
+    IOLINK_CRITICAL_EXIT();
+    if (old_state != NULL) {
+        *old_state = previous;
+    }
+    if (new_seq != NULL) {
+        *new_seq = sequence;
+    }
+    return changed;
+}
+
+/**
+ * @brief 仅当状态序号仍是 @p expected_seq 时提交一次迁移。
+ *
+ * 把"序号检查"与"比较/写入/自增"放进同一个临界区，使消费邮箱帧的主泵不会
+ * 在检查之后、写入之前被 ISR 的新迁移抢先。序号不符时返回 false 且不改状态
+ * （旧帧的状态写入被丢弃），序号相符但状态相同时也返回 false（无事可做）。
+ *
+ * @param shared       共享区
+ * @param expected_seq 主泵为当前帧记录的序号快照
+ * @param new_state    目标状态
+ * @param[out] old_state 迁移前的状态（可为 NULL）
+ * @param[out] new_seq 临界区内的当前序号（可为 NULL）
+ * @return 状态确实改变时返回 true
+ */
+static inline bool dll_state_commit_if_seq(iolink_dll_shared_t* shared, uint16_t expected_seq,
+                                           iolink_dll_state_t new_state,
+                                           iolink_dll_state_t* IOLINK_NULLABLE old_state,
+                                           uint16_t* IOLINK_NULLABLE new_seq)
+{
+    iolink_dll_state_t previous;
+    bool changed = false;
+    uint16_t sequence;
+
+    IOLINK_CRITICAL_ENTER();
+    previous = (iolink_dll_state_t) shared->b_state;
+    sequence = shared->i_state_seq;
+    if (sequence == expected_seq) {
+        if (previous != new_state) {
+            shared->b_state = new_state;
+            shared->i_state_seq = (uint16_t) (shared->i_state_seq + 1U);
+            sequence = shared->i_state_seq;
+            changed = true;
+        }
+    }
+    IOLINK_CRITICAL_EXIT();
+    if (old_state != NULL) {
+        *old_state = previous;
+    }
+    if (new_seq != NULL) {
+        *new_seq = sequence;
+    }
+    return changed;
+}
 
 /**
  * @name PD-in 发布字
@@ -391,6 +536,82 @@ static inline void dll_pd_publish(iolink_dll_shared_t* shared, uint8_t active, b
 {
     const uint8_t gen = (uint8_t) (IOLINK_PD_PUB_GEN(shared->m_pd_pub) + 1U);
     iolink_atomic_store(&shared->m_pd_pub, IOLINK_PD_PUB_WORD(active, valid, gen));
+}
+
+/**
+ * @name PD-out 快照发布字
+ *
+ * `slot[0] | gen[15:8]`。`gen == 0` 表示还没有人发布过快照。数据 ISR 是
+ * @ref iolink_dll_shared_t::i_isr_pd_out_pub 的唯一写者；主泵只读它。
+ * @{
+ */
+#define IOLINK_PD_OUT_PUB_SLOT(word) ((uint8_t) ((word) & 0x01U))
+#define IOLINK_PD_OUT_PUB_GEN(word) ((uint8_t) (((word) >> 8) & 0xFFU))
+#define IOLINK_PD_OUT_PUB_WORD(slot, gen)                \
+    ((IOLINK_ATOMIC_UINT_T) (uint8_t) ((slot) & 0x01U) | \
+     ((IOLINK_ATOMIC_UINT_T) (uint8_t) (gen) << 8))
+/** @} */
+
+/**
+ * @brief 发布一份 PD-out 快照（数据 ISR 单写）。
+ *
+ * ISR 覆盖当前未被发布的槽位，再以一次原子存储发布 `{slot, gen}`：屏障
+ * 由 `iolink_atomic_store()` 提供，读到新代号的读者一定读到对应的字节。
+ * 未被主泵取走的旧快照因此被下一帧直接覆盖（latest wins）。
+ */
+static inline void dll_pd_out_publish(iolink_dll_shared_t* shared, const uint8_t* data, uint8_t len)
+{
+    const IOLINK_ATOMIC_UINT_T pub = iolink_atomic_load(&shared->i_isr_pd_out_pub);
+    const uint8_t slot = (uint8_t) ((IOLINK_PD_OUT_PUB_SLOT(pub) ^ 1U) & 0x01U);
+    uint8_t* dst = shared->i_isr_pd_out[slot];
+
+    if (len > (uint8_t) IOLINK_PD_OUT_MAX_SIZE) {
+        len = (uint8_t) IOLINK_PD_OUT_MAX_SIZE;
+    }
+    for (uint8_t i = 0U; i < len; i++) {
+        dst[i] = data[i];
+    }
+    iolink_atomic_store(&shared->i_isr_pd_out_pub,
+                        IOLINK_PD_OUT_PUB_WORD(slot, (uint8_t) (IOLINK_PD_OUT_PUB_GEN(pub) + 1U)));
+}
+
+/**
+ * @brief 取走最新的 PD-out 快照（主上下文调用）。
+ *
+ * 只拷贝比上次应用更新的那一代，因此同一快照不会被重复应用；代号相同
+ * 表示没有新帧，返回 0 且 @p out 不变。
+ *
+ * 拷贝不需要临界区：写者只会写"当前未被发布"的槽位，所以只要拷贝前后
+ * 的发布字不变，被拷贝的槽位在整段拷贝期间都不是写者的目标；发布字变了
+ * 就重试一次（第二次仍不稳定则放弃，下一轮再取）。8 位代号是自由计数，
+ * 主泵每轮都调用，回绕需要连续 256 帧不被消费才会漏掉一代。
+ *
+ * @return 实际拷贝的字节数（0 = 没有新一代）；调用方只应消费这么多字节。
+ */
+static inline uint8_t dll_pd_out_take(iolink_dll_shared_t* shared, uint8_t* out, uint8_t len)
+{
+    if (len > (uint8_t) IOLINK_PD_OUT_MAX_SIZE) {
+        len = (uint8_t) IOLINK_PD_OUT_MAX_SIZE;
+    }
+    if (len == 0U) {
+        return 0U;
+    }
+    for (uint8_t attempt = 0U; attempt < 2U; attempt++) {
+        const IOLINK_ATOMIC_UINT_T pub = iolink_atomic_load(&shared->i_isr_pd_out_pub);
+        const uint8_t gen = IOLINK_PD_OUT_PUB_GEN(pub);
+        if (gen == (uint8_t) shared->m_pd_out_gen_applied) {
+            return 0U; /* 没有新一代 */
+        }
+        const uint8_t* src = shared->i_isr_pd_out[IOLINK_PD_OUT_PUB_SLOT(pub)];
+        for (uint8_t i = 0U; i < len; i++) {
+            out[i] = src[i];
+        }
+        if (iolink_atomic_load(&shared->i_isr_pd_out_pub) == pub) {
+            shared->m_pd_out_gen_applied = gen;
+            return len;
+        }
+    }
+    return 0U;
 }
 
 /**

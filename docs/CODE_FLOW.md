@@ -155,6 +155,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- | :--- |
 | `iolink_dll_shared_t.c_isr` | `c_` | init | both | 组装箱绑定；init 写入后两个上下文只读该指针 |
 | `iolink_dll_shared_t.b_state` | `b_` | both | both | 当前 DLL 状态；两个上下文都会迁移 |
+| `iolink_dll_shared_t.i_state_seq` | `i_` | both | both | 状态迁移序号；每次 b_state 变化时在临界区内自增，帧邮箱记录携带快照用于拒绝旧帧状态写入 |
 | `iolink_dll_shared_t.i_isr_isdu_write_gen` | `i_` | isr | main | ISR 发布已接受的写 START/ABORT 序号 |
 | `iolink_dll_shared_t.c_phy` | `c_` | init | both | 已绑定的 PHY API；两个上下文只读 |
 | `iolink_dll_shared_t.c_caps` | `c_` | init | both | 实例能力位；init 解析后只读 |
@@ -169,8 +170,8 @@ flowchart LR
 | `iolink_dll_shared_t.b_fallback_clear_request` | `b_` | both | main | 已应用非 FALLBACK 命令；主泵清 0 并取消 T_FBD |
 | `iolink_dll_shared_t.i_isr_cycle_served` | `i_` | isr | main | ISR 已服务一个周期的交接标志；主泵清除 |
 | `iolink_dll_shared_t.i_isdu_restart_pending` | `i_` | isr | main | ISR 进入 STARTUP 的复位请求；主泵消费并清除 |
-| `iolink_dll_shared_t.i_startup_notification_pending` | `i_` | isr | main | ISR 进入 STARTUP 的待投递复位通知；主泵投递后清 0 |
-| `iolink_dll_shared_t.i_isr_device_startup_requested` | `i_` | isr | main | ISR 收到 0x97 的一次性请求；主泵完成协议错误记账与 STARTUP 迁移后清 0 |
+| `iolink_dll_shared_t.i_isr_startup_pending` | `i_` | isr | main | ISR 单独进入 STARTUP 的一次性指示；主泵先交付 STARTUP 再交付当前状态后清除 |
+| `iolink_dll_shared_t.i_isr_device_startup_requested` | `i_` | isr | main | ISR 累计收到的 0x97 请求计数；主泵在临界区内取走并逐个完成协议错误记账与 STARTUP 迁移 |
 | `iolink_dll_shared_t.c_m_seq_type` | `c_` | init | both | 支持的 M 序列类型 |
 | `iolink_dll_shared_t.c_pd_in_len` | `c_` | init | both | 输入过程数据长度 |
 | `iolink_dll_shared_t.c_od_width` | `c_` | init | both | OPERATE 的 OD 宽度 m |
@@ -212,6 +213,9 @@ flowchart LR
 | `iolink_dll_shared_t.c_log` | `c_` | init | both | 日志汇点；init 绑定后两个上下文只读 |
 | `iolink_dll_shared_t.i_isr_len_gate_rejects` | `i_` | isr | main | 因请求长度与当前配置不符被整帧丢弃的次数（RX FRAME 长度门 / RX BYTE 截断帧） |
 | `iolink_dll_shared_t.i_isr_len_gate_last` | `i_` | isr | main | 最近一次长度门拒绝的 {len/expected} 打包样本 |
+| `iolink_dll_shared_t.m_pd_out_gen_applied` | `m_` | main | main | 主泵已应用的 PD-out 快照代号；只在出现更新快照时拷贝（ISR 不读） |
+| `iolink_dll_shared_t.i_isr_pd_out` | `i_` | isr | main | PD-out latest-wins 双缓冲快照；ISR 每个携带 PD-out 的合法非 Type-0 帧覆盖未发布槽位 |
+| `iolink_dll_shared_t.i_isr_pd_out_pub` | `i_` | isr | main | PD-out 快照发布字 {slot/ gen}；读到新代号的读者必读到对应字节 |
 | `iolink_dll_shared_t.i_isdu_flowctrl_aborts` | `i_` | isr | main | ISDU 写因 FlowCTRL 缺口被中止的次数（Table 54 ISDUError） |
 | `iolink_dll_isr_t.stack_tick_pending` | `i_` | isr | main | Timer B 授权标志；ISR 置位，主上下文在服务窗口消费并清除 |
 | `iolink_dll_isr_t.isr_isdu_last_flowctrl` | `i_` | isr | isr | ISR 单写单读的 FlowCTRL 记忆；dll_isr_reset() 复位为 0xFF |
@@ -219,11 +223,13 @@ flowchart LR
 
 表之外只剩几处**不能**用"主上下文独占"概括的归属：
 
-- `master_last_activity_ms`、`master_lost_count`、`master_lost` 位于
-  `iolink_dll_main_t`，刷新归**主上下文**：数据 ISR 只在 RX 完成路径与 Timer A 超时
-  入口置 `shared.i_isr_master_activity`，主泵在 `dll_take_isr_master_activity()` 中
-  消费并调用 `dll_mark_master_activity_ts()` 刷新这三个字段。ISR 计划动作进入
-  OPERATE 时只调用 `dll_set_state_shared()`（写 `shared.b_state`，不触碰簿记）。
+- `master_last_activity_us`（以及 `master_last_activity_ms` 毫秒投影）、
+  `master_lost_count`、`master_lost` 位于
+  `iolink_dll_main_t`，刷新归**主上下文**：数据 ISR 只在 CRC/类型合法的帧完成路径与
+  Timer A 超时入口置 `shared.i_isr_master_activity`，主泵在
+  `dll_take_isr_master_activity()` 中消费并调用 `dll_mark_master_activity_ts()` 刷新这
+  些字段。ISR 计划动作进入 OPERATE 时只调用 `dll_set_state_shared()`（写
+  `shared.b_state`，不触碰簿记）。
 - `invalid_frames` 与 `frame_index` 只由主上下文写：ISR 收到 0x97 DeviceStartup 时
   只置 `shared.i_isr_device_startup_requested`，主泵在 `dll_process_body()` 开头消费
   它并调用 `dll_protocol_error_to_startup()`。
@@ -304,8 +310,10 @@ FRAME 下再调 `dll_isr_release_pd_lease()` 按 `tx_busy()` 释放上一次应�
    命中即提前返回，否则执行 `dll_timers_dispatch(phase 1)` 并在唤醒窗口内再次提前
    返回。只有这两处会跳过邮箱。
 5. `dll_consume_isr_mailbox()` → `dll_process_complete_frame()`（校验与状态机表
-   分发）→ `iolink_dll_flush_state_callbacks()` → `device_service_events_and_ds()` →
-   master-lost 边沿、reset 分发与 `device_run_app_callbacks()`。
+   分发）→ `iolink_dll_flush_state_callbacks()`；随后设备层
+   `device_apply_isr_pd_out()`（latest-wins 取走 PD-out 快照）→
+   `device_service_events_and_ds()` → master-lost 边沿、reset 分发与
+   `device_run_app_callbacks()`。
 
 ### 4.3 关键约束
 
@@ -332,15 +340,24 @@ FRAME 下再调 `dll_isr_release_pd_lease()` 按 `tx_busy()` 释放上一次应�
   "写后立刻读"不会读到旧值。
 - **64 位截止时间只由主上下文写**。ISR 只置一次性标志（`i_isr_dsio_clear`、
   `i_isr_fallback_pending`、`i_isr_master_activity`、`i_isr_isdu_read_reset`、
-  `i_isr_cycle_served`），诊断侧只写 `iolink_conditions_t::isr_pulse[]` 单字节
-  one-shot；这类标志由设置方置 1、只由主泵清 0，重复置位幂等。
+  `i_isr_cycle_served`、`i_isr_startup_pending`），诊断侧只写
+  `iolink_conditions_t::isr_pulse[]` 单字节 one-shot；这类标志由设置方置 1、只由
+  主泵清 0，重复置位幂等。
 - 顺序约束：即时应答在邮箱发布**之前**启动（t_A），记录随后连同 `eager` 标志入环；
   TX BYTE 每次中断只喂一个八位组后让出，TX FRAME 由 PHY 拥有整帧传输；重入用
   `i_in_isr` + `isr_reentry_pending` 延迟到外层调用，保证泵状态只有一个写入者。
 - 状态通知是**电平式**的：`shared.b_state` 立即更新（单字节写，无临界区），
   `iolink_dll_flush_state_callbacks()` 只在"当前状态 ≠ 上次已交付状态"时调用一次
-  回调。ISR 迁移由下一次主上下文 flush 投递并合并为最终状态；例外是 ISR 进入
-  STARTUP 置 `i_startup_notification_pending`，该复位通知优先投递。
+  回调。主上下文迁移立即投递；ISR 迁移由下一次主上下文 flush 投递。除 STARTUP
+  外，两次 flush 之间进入又离开的中间状态被合并。ISR 单独进入 STARTUP 时置一次性
+  `shared.i_isr_startup_pending`，flush 先交付 `DL_Mode.ind(STARTUP)` 再交付当前
+  状态（Table 45 T11/T12），因此 `OPERATE -> STARTUP -> PREOPERATE` 不会丢掉
+  STARTUP 指示。
+- **邮箱旧帧不能倒退状态**：每次 `dll_state_commit()` 在临界区内自增
+  `shared.i_state_seq`，ISR 入队的 `iolink_frame_rec_t` 携带当时的序号。主泵消费
+  时把序号记入当前帧，`dll_set_state()` 在**同一个临界区**内比较序号并提交，因此
+  单帧处理期间 ISR 再迁移也会让旧帧的状态写入被拒绝（计数/PD-out 等非状态副作用
+  仍执行）。
 
 ---
 
@@ -401,7 +418,11 @@ stateDiagram-v2
   用 `DLL_SM_ADMIN_ROWS`。`tools/gen_dll_statemachine.py` 解析这两份宏生成
   mermaid/CSV/覆盖测试与本节表格，`--check` 拒绝过期的表格。
 - `master_lost` 只在 OPERATE 且 `master_lost_cycles != 0` 时计算，超过阈值只置提示位
-  并触发 `on_master_lost`，**不改变状态**。CRC 错误不会单独导致 STARTUP，类型非法在
+  并触发 `on_master_lost`，**不改变状态**。窗口按微秒活动时间戳精确折算
+  `master_lost_cycles × cycle_us`，因此子毫秒 MasterCycleTime 不会被向上取整到毫秒；
+  到期判定前在临界区内再消费一次 ISR 的迟到活动标志，命中就按新时间戳重装窗口，
+  避免把刚发生的活动误报为丢失再补发 online 的抖动。CRC 错误不会单独导致 STARTUP，
+  类型非法在
   OPERATE/ESTAB 只计数并丢帧。`COMM_DISABLED` 把 PHY 置为 `INACTIVE`，直到重新上电。
   无 `detect_wakeup` 的 PHY 直接进入 SDCI，故没有 AWAITING_COMM/T_DSIO 路径；
   `IOLINK_CAP_COMPAT_V10_OP` 关闭时启动期的 0x98/0x99 页写被
@@ -423,7 +444,7 @@ stateDiagram-v2
 | `iolink_dll_on_rx_timeout(shared)` / `iolink_dll_on_stack_tick(shared)` | ISR-only | Timer A 超时 / Timer B tick 入口 |
 | `dll_isr_*()`（`dll_isr_start_staged_tx()` 除外） | ISR-only | 重入状态、RX 组装/校验、PD-in 租约回收、计划查表/取源/动作/执行、ISDU 快照读与写暂存、邮箱发布 |
 | `dll_isr_start_staged_tx(shared)` | 双上下文 | SINGLE 档由 `dll_send()` 调用；ISR 路径由 `dll_isr_tx_pending()` 调用 |
-| `dll_set_state_shared(shared)` | ISR-only | 只写共享区：`state`、STARTUP 时的 `iolink_events_reset_request()`、`i_isdu_restart_pending`、`i_startup_notification_pending`；不 flush 回调 |
+| `dll_set_state_shared(shared)` | ISR-only | 只写共享区：`state`/`i_state_seq`、STARTUP 时的 `iolink_events_reset_request()`、`i_isdu_restart_pending` 与 `i_isr_startup_pending`；不 flush 回调 |
 | `dll_set_state(main)` | 主上下文 | 共享区迁移 + master-lost 簿记 + 事件/ISDU 复位 + `iolink_dll_flush_state_callbacks()` |
 | `dll_mark_master_activity_ts()`、`dll_count_served_cycle()`、`dll_send()` | 主上下文 | 刷新活动时间戳与 master_lost 提示 / 推进 `back_to_box_cycles` / 暂存应答（ISR 正在流式发送时拒绝并计 `b_isr_tx_dropped`） |
 | `dll_apply_master_command(shared)` / `dll_apply_master_command_main(main)` | ISR / 主上下文 | 两侧共用 `dll_master_command_target()`；ISR 写 `b_pd_valid_cmd`，主上下文发布新一代 `m_pd_pub` |
@@ -477,10 +498,10 @@ ISR 还允许调用只读/时序 helper：`dll_req_len_for()`、`iolink_checksum
 | `shared.b_isdu` 写入口（双请求槽 + `req_idx`/`req_total`/`stage_state` + 发布字 `req_pub`） | 数据 ISR | 主上下文（只读发布字） | 原子发布字 `{len, sel, gen, receiving}`；无临界区 | 主泵认领槽（`req_busy_sel`）→ 解析 → `req_ack_gen = gen` → 放开槽；覆盖未接管请求计 `req_overruns` |
 | `shared.b_isdu.dp_page1` + `dp_page1_seq` | 主上下文 | ISR | seqlock（奇数更新/失效、偶数稳定） | 主泵按 DPP1 输入变化重建；ISR 只做索引 + 双读 |
 | `shared.c_reply_plan[]` + `c_reply_plan_off/cnt[4]` + `c_reply_plans_ready` | 初始化（主上下文） | ISR | 就绪标志（编译前撤下、完成后置位） | 表在初始化后不变；ISR 只扫描当前状态切片 |
-| `shared.b_state` + `last_notified_state` + `i_startup_notification_pending` | `shared.b_state` 双上下文；其余主上下文 / ISR 边沿 | 主上下文 | 电平比较 + STARTUP 边沿标志 | 每次 flush 记录已交付状态；ISR 触发 STARTUP 时优先通知 |
+| `shared.b_state` + `last_notified_state` + `i_state_seq` + `i_isr_startup_pending` | `shared.b_state`/`i_state_seq`/`i_isr_startup_pending` 双上下文；`last_notified_state` 主上下文 | 主上下文 | 电平比较 + 迁移序号 + STARTUP 一次性指示 | 每次 flush 记录已交付状态；其余中间状态可合并，STARTUP 指示单独交付 |
 | `events.memory[2][19]` + `memory_pub` | 主上下文 | ISR（CKS 位、Table 58） | 双映像 + 发布索引（写后备、屏障、发布） | ISR 每次只读一个字节，后备映像可在下一次重建时被重写 |
 | `events.reset_req` / `reset_applied` | ISR 置起 / 主泵追上 | ISR（读侧掩码）、主泵 | 请求/已应用握手 | 不等期间 flag/memory 报告"无事件" |
-| `timers[]` + `next_deadline`、`master_last_activity_ms` + `master_lost_count` + `master_lost`、`back_to_box_cycles`、`iolink_conditions_t` | 主上下文 | 主上下文、`iolink_device_master_lost()` | 一次性请求标志 / one-shot 字节；`back_to_box_cycles` 经 `i_isr_cycle_served` 交接 | ISR 只置标志（`i_isr_master_activity`、`i_isr_cycle_served`、`isr_pulse[]`），`iolink_diag_service()` 在临界区消费 |
+| `timers[]` + `next_deadline`、`master_last_activity_us`（+ 毫秒投影）+ `master_lost_count` + `master_lost`、`back_to_box_cycles`、`iolink_conditions_t` | 主上下文 | 主上下文、`iolink_device_master_lost()` | 一次性请求标志 / one-shot 字节；`back_to_box_cycles` 经 `i_isr_cycle_served` 交接 | ISR 只置标志（`i_isr_master_activity`、`i_isr_cycle_served`、`isr_pulse[]`），`iolink_diag_service()` 在临界区消费 |
 | 计数器 | 两个上下文 | 读侧 | — | `SHARED` 共享自增（可能丢一次更新）；`SPLIT` 分上下文求和 |
 
 剩余临界区审计（每处都必须能归类，否则应在所有权表里补一行）：
@@ -496,8 +517,9 @@ ISR 还允许调用只读/时序 helper：`dll_req_len_for()`、`iolink_checksum
 不在表内的路径是刻意的：`iolink_event_clear()`、`iolink_events_peek()`、
 `iolink_events_get_all()`、`iolink_diag_device_status()`、`iolink_diag_dds_snapshot()`
 只访问主上下文独占的 `pending[]`/`queue[]`，数据 ISR 只读 `flag`、`count` 与已发布的
-Table 58 映像；`dll_set_state_shared()` 只写单字节状态与 ISR 侧一次性标志；PD-in 发布
-走单写者发布字；ISDU 写失效用序号比较。因此计数器与状态通知都不需要临界区。
+Table 58 映像；`dll_set_state_shared()` 只写单字节状态与 ISR 侧一次性标志，迁移本身经
+`dll_state_commit()` 在临界区内完成比较/写入/序号自增；PD-in 发布走单写者发布字；
+ISDU 写失效用序号比较。回调投递与计数器读取本身都不需要额外临界区。
 
 ### 6.3 缓冲所有权
 

@@ -422,7 +422,10 @@ uint32_t dll_master_cycle_us(const iolink_dll_main_t* ctx)
  * 见 @ref dll_count_served_cycle 与 `shared.i_isr_cycle_served`）。 */
 void dll_mark_master_activity_ts(iolink_dll_main_t* ctx)
 {
-    ctx->master_last_activity_ms = dll_time_ms(&ctx->shared);
+    const uint64_t now_us = dll_time_us(&ctx->shared);
+    ctx->master_last_activity_us = (uint32_t) now_us;
+    /* 毫秒投影只供设备层初始化种子与 ISR 观测读取；丢失判定用 us 差值。 */
+    ctx->master_last_activity_ms = (uint32_t) (now_us / 1000U);
     ctx->master_lost_count = 0U;
     ctx->master_lost = false;
 }

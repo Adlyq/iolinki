@@ -77,6 +77,31 @@ static void test_initialization_uses_app_clock(void** state)
     assert_int_equal(test_dll(&ctx)->master_last_activity_ms, 1000U);
 }
 
+/* init 之后推进应用时钟：活动时间戳必须跟随新时刻，冻结在初始化快照的
+ * 实现（只读一次时钟并缓存）必须失败。 */
+static void test_activity_follows_advanced_app_clock(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t ctx;
+    static const iolink_device_app_t app = {.self = NULL, .time_us = app_time_us};
+
+    g_app_time_us = 1000000ULL;
+    init_device(&ctx, &app);
+
+    g_app_time_us = 1700000ULL;
+    test_set_isr_master_activity(test_dll(&ctx), 1U);
+    iolink_device_process(&ctx);
+    assert_int_equal(test_dll(&ctx)->master_last_activity_us, 1700000U);
+    assert_int_equal(test_dll(&ctx)->master_last_activity_ms, 1700U);
+
+    /* 再推进一次：每次活动都重新采样，而不是复用首次结果。 */
+    g_app_time_us = 2500000ULL;
+    test_set_isr_master_activity(test_dll(&ctx), 1U);
+    iolink_device_process(&ctx);
+    assert_int_equal(test_dll(&ctx)->master_last_activity_us, 2500000U);
+    assert_int_equal(test_dll(&ctx)->master_last_activity_ms, 2500U);
+}
+
 static void test_event_engine_uses_app_clock(void** state)
 {
     (void) state;
@@ -126,6 +151,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_initialization_uses_app_clock),
+        cmocka_unit_test(test_activity_follows_advanced_app_clock),
         cmocka_unit_test(test_event_engine_uses_app_clock),
         cmocka_unit_test(test_null_clock_is_rejected_at_init),
     };

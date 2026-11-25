@@ -61,6 +61,7 @@ static void test_async_profiles_need_fence_and_critical(void** state)
     assert_int_not_equal(IOLINK_NEED_FENCE, 0);
     assert_int_not_equal(IOLINK_NEED_CRITICAL, 0);
 #else
+    assert_int_equal(IOLINK_CONCURRENCY, IOLINK_CONCURRENCY_SINGLE);
     assert_int_equal(IOLINK_NEED_FENCE, 0);
     assert_int_equal(IOLINK_NEED_CRITICAL, 0);
 #endif

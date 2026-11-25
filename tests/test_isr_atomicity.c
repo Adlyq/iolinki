@@ -27,6 +27,11 @@
 #include "iolinki/port.h"
 #include "iolinki/protocol.h"
 
+/* 主上下文应答暂存的内部入口（B11 cutpoint 直接驱动它）。 */
+void dll_send(iolink_dll_main_t* ctx, const uint8_t* data, size_t len);
+bool dll_frame_drop_if_stopped(iolink_dll_main_t* ctx);
+bool dll_apply_master_command_main(iolink_dll_main_t* ctx, uint8_t cmd);
+
 static iolink_dll_ctx_t s_ctx;
 
 /** @brief @ref s_ctx 的主上下文视图（共享区访问器与 ISR 入口的句柄）。 */
@@ -39,11 +44,29 @@ static iolink_dll_main_t* s_dll_main(void)
 static bool s_in_critical;
 static uint32_t s_crit_enters;
 static uint32_t s_crit_exits;
+/* 临界区入口 cutpoint：一次性回调，用来在“检查 → 发布”之间注入 ISR
+ * 可见的状态变化（B11）。 */
+static void (*s_crit_enter_hook)(void);
+
+/* 状态提交 cutpoint 注入的“更新的 ISR 迁移”。 */
+static iolink_dll_state_t s_stale_isr_state;
+
+static void stale_migration_hook(void)
+{
+    /* 与数据 ISR 走同一入口：只写共享区，不更新 main_seen_state。 */
+    test_isr_set_state(s_dll_main(), s_stale_isr_state);
+}
 
 void iolink_critical_enter(void)
 {
+    void (*hook)(void) = s_crit_enter_hook;
+
     s_crit_enters++;
     s_in_critical = true;
+    if (hook != NULL) {
+        s_crit_enter_hook = NULL;
+        hook();
+    }
 }
 
 void iolink_critical_exit(void)
@@ -272,6 +295,7 @@ static void reset_ctx(void)
     s_crit_enters = 0U;
     s_crit_exits = 0U;
     s_in_critical = false;
+    s_crit_enter_hook = NULL;
 
     iolink_dll_init(&s_ctx.main, &s_ctx.isr, &s_phy);
     bind_test_identity(&s_ctx.main);
@@ -333,8 +357,9 @@ static void test_reply_staging_pokes_phy_outside_critical(void** state)
      * request_service() 钩子必须留在区外（端口钩子可能很慢）。
      * 通过在应答该 DEFER 帧（STARTUP 的 MasterCommand 页写）前后
      * 统计进入次数来固定这一点。
-     * 这一趟只有暂存这一次临界区：mock PHY 没有诊断钩子，DEFER 帧由
-     * 主泵应用命令，时序强制关闭（不产生 t_CYCLE 事件），且邮箱消费不取锁。
+     * 这一趟有两次临界区：STARTUP -> PREOPERATE 的状态提交，以及暂存应答。
+     * mock PHY 没有诊断钩子，DEFER 帧由主泵应用命令，时序强制关闭
+     * （不产生 t_CYCLE 事件），且无 0x97 请求时取走路径不取锁。
      * 本套件在 BYTE/BYTE 配置下运行该测试；FRAME 粒度仅做编译验证。 */
 #if IOLINK_NEED_CRITICAL
     const uint32_t crit_before = s_crit_enters;
@@ -343,7 +368,7 @@ static void test_reply_staging_pokes_phy_outside_critical(void** state)
 
     assert_int_equal(s_service_calls, 1U);
 #if IOLINK_NEED_CRITICAL
-    assert_int_equal(s_crit_enters, crit_before + 1U);
+    assert_int_equal(s_crit_enters, crit_before + 2U);
     assert_false(s_service_in_critical);
 #endif
     assert_int_equal(s_crit_enters, s_crit_exits);
@@ -467,16 +492,61 @@ static void test_isdu_restart_retires_an_unfinished_write(void** state)
     assert_true(iolink_isdu_is_idle(isdu));
 }
 
+/* “ISR 在临界区入口抢占”的 cutpoint：把在途应答标志从 0 翻成 1。
+ * busy 检查若在临界区内，检查会看到 1 并拒绝暂存；若被移到临界区外，
+ * 检查先看到 0，随后发布覆盖在途帧。 */
+static void tx_busy_cutpoint(void)
+{
+    test_set_isr_tx_active(s_dll_main(), 1U);
+}
+
+/* B11：dll_send() 的“ISR 正在发送”检查与暂存发布必须同属一个临界区。
+ * 在临界区入口注入在途帧，检查在区内则拒绝，移到区外则接受。 */
+static void test_tx_busy_check_and_publish_share_one_critical(void** state)
+{
+    (void) state;
+#if IOLINK_NEED_CRITICAL
+    uint8_t payload[1] = {0x5AU};
+
+    reset_ctx();
+    test_set_isr_tx_active(s_dll_main(), 0U);
+    const uint32_t dropped = test_isr_tx_dropped(s_dll_main());
+    const uint8_t slot_before = s_ctx.main.isr_tx_next;
+
+    s_crit_enter_hook = tx_busy_cutpoint;
+    dll_send(s_dll_main(), payload, sizeof(payload));
+
+    /* 检查在临界区内：cutpoint 翻起的 active 被看到，暂存被拒绝。 */
+    assert_int_equal(test_isr_tx_dropped(s_dll_main()), dropped + 1U);
+    assert_int_equal(test_isr_tx_pending(s_dll_main()), 0U);
+    assert_int_equal(s_ctx.main.isr_tx_next, slot_before);
+    assert_null(s_crit_enter_hook); /* cutpoint 确实在临界区内执行过 */
+    assert_int_equal(s_crit_enters, s_crit_exits);
+#else
+    (void) state;
+#endif
+}
+
 static uint32_t s_nested_calls;
+static uint8_t s_nested_rx_before;
+static uint8_t s_nested_rx_after;
+static uint8_t s_nested_pending_after;
+static uint8_t s_nested_in_isr_after;
+
 static void nested_pump_hook(void)
 {
     s_nested_calls++;
+    s_nested_rx_before = (uint8_t) s_rx_calls;
     /* 模拟更高优先级的向量在帧中途调用泵。 */
     test_isr_pump(s_dll_main());
+    s_nested_rx_after = (uint8_t) s_rx_calls;
+    /* 只有外层调用可以做实际工作；嵌套调用必须只登记 pending。 */
+    s_nested_pending_after = s_ctx.isr.isr_reentry_pending;
+    s_nested_in_isr_after = test_isr_in_isr(s_dll_main());
 }
 
-/* 抢占式的泵调用必须让位于外层调用，而不是
- * 重入单写者的 RX/TX 暂存状态。 */
+/* B12：抢占式的泵调用必须真正让位于外层调用（置 pending 并立即返回），
+ * 而不是重入单写者的 RX/TX 暂存状态；外层随后消费该 pending。 */
 static void test_nested_pump_is_deferred(void** state)
 {
     (void) state;
@@ -487,11 +557,20 @@ static void test_nested_pump_is_deferred(void** state)
     make_frame(frame, sizeof(frame));
     feed_frame(frame, sizeof(frame));
     s_nested_calls = 0U;
+    s_nested_rx_before = 0U;
+    s_nested_rx_after = 0U;
+    s_nested_pending_after = 0U;
+    s_nested_in_isr_after = 0U;
     s_timer_start_hook = nested_pump_hook;
 
     test_isr_pump(s_dll_main());
 
     assert_int_equal(s_nested_calls, 1U);
+    /* 嵌套入口没有运行泵：它只登记 pending，外层仍是 ISR 所有者。 */
+    assert_int_equal(s_nested_pending_after, 1U);
+    assert_int_equal(s_nested_in_isr_after, 1U);
+    assert_int_equal(s_nested_rx_after, s_nested_rx_before);
+    /* 外层返回前消费了 pending，最终状态干净。 */
     assert_int_equal(s_ctx.isr.isr_reentry_pending, 0U);
     assert_int_equal(test_isr_in_isr(s_dll_main()), 0U);
     /* 只有外层调用消费了该请求。 */
@@ -562,9 +641,9 @@ static void test_state_notification_is_level_based(void** state)
     assert_int_equal(s_state_count, 1U);
 }
 
-/* 即使下一次启动探测在主泵 flush 之前就把链路推进到 PREOPERATE，
- * ISR 侧的 OPERATE -> STARTUP 复位也必须仍然可被观察到。 */
-static void test_isr_startup_notification_is_not_coalesced(void** state)
+/* R01：通知是纯电平。两次交付之间经过 STARTUP 并离开时，只交付最终
+ * 状态；应用最后收到的状态必须等于 b_state。 */
+static void test_state_notification_merges_intermediate_states(void** state)
 {
     (void) state;
     reset_ctx();
@@ -575,21 +654,141 @@ static void test_isr_startup_notification_is_not_coalesced(void** state)
     s_state_count = 0U;
     s_cb_in_isr = false;
 
-    test_set_isr_in_isr(s_dll_main(), 1U);
-    /* 模拟 dll_set_state_shared() 在数据 ISR 中写的共享字段：
-     * 状态字 + STARTUP 挂起位（ISR 到主泵的边沿通知）。 */
+    /* 模拟 ISR 在两次 flush 之间完成 OPERATE -> STARTUP -> PREOPERATE。 */
     test_dll_set_state(s_dll_main(), IOLINK_DLL_STATE_STARTUP);
-    test_set_startup_notification_pending(s_dll_main(), 1U);
     test_dll_set_state(s_dll_main(), IOLINK_DLL_STATE_PREOPERATE);
-    test_set_isr_in_isr(s_dll_main(), 0U);
 
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+
+    assert_int_equal(s_state_count, 1U);
+    assert_int_equal(s_states[0], IOLINK_DLL_STATE_PREOPERATE);
+    assert_false(s_cb_in_isr);
+    assert_int_equal(s_ctx.main.last_notified_state, test_dll_state(s_dll_main()));
+}
+
+/* R01：STARTUP -> PREOPERATE -> STARTUP 的稳态最终一致。 */
+static void test_state_notification_reaches_final_state(void** state)
+{
+    (void) state;
+    reset_ctx();
+    s_ctx.main.state_cb = state_cb;
+    s_ctx.main.state_cb_user = NULL;
+    s_ctx.main.last_notified_state = IOLINK_DLL_STATE_STARTUP;
+    s_state_count = 0U;
+
+    test_dll_set_state(s_dll_main(), IOLINK_DLL_STATE_PREOPERATE);
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+    assert_int_equal(s_state_count, 1U);
+    assert_int_equal(s_states[0], IOLINK_DLL_STATE_PREOPERATE);
+
+    test_dll_set_state(s_dll_main(), IOLINK_DLL_STATE_STARTUP);
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+    assert_int_equal(s_state_count, 2U);
+    assert_int_equal(s_states[1], IOLINK_DLL_STATE_STARTUP);
+    assert_int_equal(s_ctx.main.last_notified_state, test_dll_state(s_dll_main()));
+
+    /* 没有新迁移：不重复交付。 */
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+    assert_int_equal(s_state_count, 2U);
+}
+
+static iolink_dll_state_t s_cb_next_state;
+static void migrating_state_cb(void* user, iolink_dll_state_t state)
+{
+    (void) user;
+    if (s_state_count < (uint8_t) (sizeof(s_states) / sizeof(s_states[0]))) {
+        s_states[s_state_count++] = state;
+    }
+    if (s_cb_next_state != IOLINK_DLL_STATE_COUNT) {
+        const iolink_dll_state_t next = s_cb_next_state;
+        s_cb_next_state = IOLINK_DLL_STATE_COUNT;
+        test_dll_set_state(s_dll_main(), next);
+    }
+}
+
+/* R01：回调期间发生的迁移不在同一轮内强行补齐；下一次 flush/process
+ * 后仍必须收敛到 b_state。 */
+static void test_state_notification_migration_during_callback(void** state)
+{
+    (void) state;
+    reset_ctx();
+    s_ctx.main.state_cb = migrating_state_cb;
+    s_ctx.main.state_cb_user = NULL;
+    s_ctx.main.last_notified_state = IOLINK_DLL_STATE_STARTUP;
+    s_state_count = 0U;
+    s_cb_next_state = IOLINK_DLL_STATE_PREOPERATE;
+
+    test_dll_set_state(s_dll_main(), IOLINK_DLL_STATE_ESTAB_COM);
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+    assert_int_equal(s_state_count, 1U);
+    assert_int_equal(s_states[0], IOLINK_DLL_STATE_ESTAB_COM);
+    assert_int_equal(test_dll_state(s_dll_main()), IOLINK_DLL_STATE_PREOPERATE);
+
+    /* 下一轮：交付回调期间完成的迁移。 */
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+    assert_int_equal(s_state_count, 2U);
+    assert_int_equal(s_states[1], IOLINK_DLL_STATE_PREOPERATE);
+    assert_int_equal(s_ctx.main.last_notified_state, test_dll_state(s_dll_main()));
+}
+
+/* R01：未绑定回调期间发生的迁移不留在 last_notified_state；晚绑定后的
+ * 第一次 flush 交付当前状态。 */
+static void test_state_notification_late_binding_delivers_current(void** state)
+{
+    (void) state;
+    reset_ctx();
+    s_ctx.main.state_cb = NULL;
+    s_ctx.main.state_cb_user = NULL;
+    s_ctx.main.last_notified_state = IOLINK_DLL_STATE_STARTUP;
+    s_state_count = 0U;
+
+    test_dll_set_state(s_dll_main(), IOLINK_DLL_STATE_OPERATE);
+    iolink_dll_flush_state_callbacks(&s_ctx.main); /* 无回调：不交付 */
+    assert_int_equal(s_state_count, 0U);
+
+    s_ctx.main.state_cb = state_cb;
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+    assert_int_equal(s_state_count, 1U);
+    assert_int_equal(s_states[0], IOLINK_DLL_STATE_OPERATE);
+    assert_int_equal(s_ctx.main.last_notified_state, test_dll_state(s_dll_main()));
+}
+
+/* T11/T12：ISR 单独完成 OPERATE -> STARTUP -> PREOPERATE 时，主泵的 flush
+ * 必须先交付 STARTUP，再交付当前 PREOPERATE；两次 flush 之间重复的 STARTUP
+ * 不能因为最终状态相同而被吞掉。 */
+static void test_isr_startup_indication_precedes_current_state(void** state)
+{
+    (void) state;
+    reset_ctx();
+    s_ctx.main.state_cb = state_cb;
+    s_ctx.main.state_cb_user = NULL;
+    s_ctx.main.last_notified_state = IOLINK_DLL_STATE_OPERATE;
+    s_state_count = 0U;
+    s_cb_in_isr = false;
+
+    /* ISR 单独完成两次迁移，不更新 main_seen_state。 */
+    test_isr_set_state(s_dll_main(), IOLINK_DLL_STATE_STARTUP);
+    test_isr_set_state(s_dll_main(), IOLINK_DLL_STATE_PREOPERATE);
     iolink_dll_flush_state_callbacks(&s_ctx.main);
 
     assert_int_equal(s_state_count, 2U);
     assert_int_equal(s_states[0], IOLINK_DLL_STATE_STARTUP);
     assert_int_equal(s_states[1], IOLINK_DLL_STATE_PREOPERATE);
+    assert_int_equal(s_ctx.main.last_notified_state, IOLINK_DLL_STATE_PREOPERATE);
     assert_false(s_cb_in_isr);
-    assert_int_equal(test_startup_notification_pending(s_dll_main()), 0U);
+
+    /* 下一轮再次由 ISR 进入 STARTUP 并离开：新的指示必须再次交付。 */
+    s_state_count = 0U;
+    test_isr_set_state(s_dll_main(), IOLINK_DLL_STATE_STARTUP);
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+    assert_int_equal(s_state_count, 1U);
+    assert_int_equal(s_states[0], IOLINK_DLL_STATE_STARTUP);
+
+    s_state_count = 0U;
+    test_isr_set_state(s_dll_main(), IOLINK_DLL_STATE_PREOPERATE);
+    iolink_dll_flush_state_callbacks(&s_ctx.main);
+    assert_int_equal(s_state_count, 1U);
+    assert_int_equal(s_states[0], IOLINK_DLL_STATE_PREOPERATE);
 }
 
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
@@ -802,7 +1001,6 @@ static void test_isr_startup_defers_event_reset_to_main(void** state)
     }
 
     assert_int_equal(test_dll_state(s_dll_main()), IOLINK_DLL_STATE_STARTUP);
-    assert_int_equal(test_startup_notification_pending(s_dll_main()), 1U);
     /* ISR 只登记了请求：事件引擎的其余状态仍等主泵处置。 */
     assert_int_not_equal(events->reset_req, events->reset_applied);
     assert_int_equal(events->count, 1U);
@@ -820,16 +1018,183 @@ static void test_isr_startup_defers_event_reset_to_main(void** state)
     assert_true(s_cb_saw_applied_reset);
 }
 
+/** @brief 按数据 ISR 的方式发布一条带状态序号快照的邮箱记录。 */
+static void publish_frame_record(iolink_dll_main_t* main, const uint8_t* frame, uint8_t len,
+                                 uint16_t state_seq, uint8_t eager)
+{
+    iolink_frame_rec_t* rec = (iolink_frame_rec_t*) iolink_ring_claim(test_in_frame_ring(main));
+    assert_non_null(rec);
+    rec->len = len;
+    rec->eager = eager;
+    rec->state_seq = state_seq;
+    (void) memcpy(rec->data, frame, len);
+    iolink_ring_publish(test_in_frame_ring(main));
+}
+
+/* R02：入队后 ISR 已推进状态时，旧邮箱帧只能保留非状态副作用，
+ * 不得把链路写回入队时的目标状态。 */
+static void test_stale_mailbox_frame_cannot_rewind_state(void** state)
+{
+    (void) state;
+    uint8_t frame[3] = {IOLINK_MC_CHANNEL_PAGE, IOLINK_MSEQ_TYPE_0, IOLINK_CMD_DEVICE_PREOPERATE};
+
+    reset_ctx();
+    make_frame(frame, sizeof(frame));
+    test_dll_set_state(s_dll_main(), IOLINK_DLL_STATE_ESTAB_COM);
+    /* 该帧入队于序号 6；当前已前进到 7（模拟 ISR 后续迁移）。 */
+    test_set_state_seq(s_dll_main(), 7U);
+    publish_frame_record(s_dll_main(), frame, sizeof(frame), 6U, 1U);
+
+    iolink_dll_process(&s_ctx.main);
+
+    assert_int_equal(test_dll_state(s_dll_main()), IOLINK_DLL_STATE_ESTAB_COM);
+    assert_int_equal(test_state_seq(s_dll_main()), 7U);
+    /* 非状态副作用仍执行：旧帧仍然清除 T_FBD 的待处理请求。 */
+    assert_int_equal(test_fallback_clear_request(s_dll_main()), 1U);
+}
+
+/* R02（单帧处理期间再迁移）：序号检查必须在状态提交的临界区内完成。
+ * 用临界区入口 cutpoint 模拟 ISR 在“检查之后、写入之前”完成更新迁移，
+ * 旧帧不得把链路写回它入队时的目标状态。 */
+static void test_stale_frame_rechecks_seq_inside_commit(void** state)
+{
+    (void) state;
+    iolink_dll_main_t* dll = s_dll_main();
+
+    reset_ctx();
+    test_dll_set_state(dll, IOLINK_DLL_STATE_ESTAB_COM);
+    const uint16_t enqueue_seq = test_state_seq(dll);
+
+    /* 模拟已消费的邮箱帧：入队序号等于当前值。 */
+    dll->frame_state_seq = enqueue_seq;
+    dll->frame_state_active = true;
+
+    /* 检查通过后、提交进入临界区时 ISR 迁移到 PREOPERATE。 */
+    s_stale_isr_state = IOLINK_DLL_STATE_PREOPERATE;
+    s_crit_enter_hook = stale_migration_hook;
+
+    assert_true(dll_apply_master_command_main(dll, IOLINK_CMD_DEVICE_OPERATE));
+
+    assert_null(s_crit_enter_hook); /* cutpoint 已消费 */
+    assert_int_equal(test_dll_state(dll), IOLINK_DLL_STATE_PREOPERATE);
+    assert_int_equal(test_state_seq(dll), (uint16_t) (enqueue_seq + 1U));
+    dll->frame_state_active = false;
+}
+
+/* Back-to-box 的停止判定：旧邮箱帧被 ISR 的更新迁移取代时，状态没有提交为
+ * COMM_DISABLED，因此不得把 PHY 切到 INACTIVE，也不得丢掉 pending。 */
+static void test_stale_back_to_box_frame_keeps_phy_active(void** state)
+{
+    (void) state;
+    iolink_dll_main_t* dll = s_dll_main();
+
+    reset_ctx();
+    dll->back_to_box_pending = true;
+    dll->back_to_box_cycles = 3U;
+    dll->frame_state_active = true;
+    dll->frame_state_seq = (uint16_t) (test_state_seq(dll) + 1U); /* 序号不符 */
+    const uint32_t mode_before = s_mode_calls;
+
+    assert_true(dll_frame_drop_if_stopped(dll));
+    assert_int_equal(test_dll_state(dll), IOLINK_DLL_STATE_OPERATE);
+    assert_true(dll->back_to_box_pending);
+    assert_int_equal(s_mode_calls, mode_before);
+
+    /* 序号对齐后同一判定真正提交 COMM_DISABLED 并禁用 PHY。 */
+    dll->frame_state_seq = test_state_seq(dll);
+    assert_true(dll_frame_drop_if_stopped(dll));
+    assert_int_equal(test_dll_state(dll), IOLINK_DLL_STATE_COMM_DISABLED);
+    assert_false(dll->back_to_box_pending);
+    assert_int_equal(s_mode_calls, mode_before + 1U);
+    dll->frame_state_active = false;
+}
+
+/* OPERATE 中的 Type-0 页读复位请求落在旧邮箱帧上时，状态写入被序号拒绝，
+ * 但请求本身不得被静默丢弃：组帧错误仍在计数，事件复位与 ISDU 重启语义保留。 */
+static void test_stale_operate_page_reset_preserves_request(void** state)
+{
+    (void) state;
+    uint8_t frame[2] = {(uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_PAGE | 0x02U), 0x00U};
+    iolink_dll_main_t* dll = s_dll_main();
+
+    reset_ctx();
+    test_set_m_seq_type(dll, IOLINK_M_SEQ_TYPE_2_1);
+    test_dll_set_state(dll, IOLINK_DLL_STATE_OPERATE);
+    make_frame(frame, sizeof(frame));
+    const uint32_t framing_before = test_framing_errors(dll);
+    test_set_isdu_restart_pending(dll, 0U);
+
+    /* 帧入队于 6，当前序号已前进到 7（模拟 ISR 后续迁移）。 */
+    test_set_state_seq(dll, 7U);
+    publish_frame_record(dll, frame, sizeof(frame), 6U, 1U);
+
+    iolink_dll_process(&s_ctx.main);
+
+    assert_int_equal(test_dll_state(dll), IOLINK_DLL_STATE_OPERATE);
+    assert_int_equal(test_state_seq(dll), 7U);
+    assert_int_equal(test_framing_errors(dll), framing_before + 1U);
+    assert_int_equal(test_isdu_restart_pending(dll), 1U);
+}
+
+/* R14：连续两个 0x97 必须各计一次协议错误，而不是合并成一个请求。 */
+static void test_two_device_startup_requests_count_twice(void** state)
+{
+    (void) state;
+    uint8_t frame[3] = {IOLINK_MC_CHANNEL_PAGE, IOLINK_MSEQ_TYPE_0, IOLINK_CMD_DEVICE_STARTUP};
+
+    reset_ctx();
+    make_frame(frame, sizeof(frame));
+
+    for (uint8_t i = 0U; i < 2U; i++) {
+        feed_frame(frame, sizeof(frame));
+        test_isr_pump(s_dll_main());
+        while (test_isr_tx_active(s_dll_main()) != 0U) {
+            test_isr_pump(s_dll_main());
+        }
+    }
+    assert_int_equal(test_isr_device_startup_requested(s_dll_main()), 2U);
+
+    const uint32_t invalid_before = s_ctx.main.invalid_frames;
+    iolink_dll_process(&s_ctx.main);
+
+    assert_int_equal(s_ctx.main.invalid_frames, invalid_before + 2U);
+    assert_int_equal(test_isr_device_startup_requested(s_dll_main()), 0U);
+    assert_int_equal(test_dll_state(s_dll_main()), IOLINK_DLL_STATE_STARTUP);
+}
+
+/* R11：初始化后的第一代 PD 发布必须是 valid=false，直到应用真正发布。 */
+static void test_init_publishes_invalid_pd(void** state)
+{
+    (void) state;
+    iolink_dll_ctx_t ctx;
+
+    (void) memset(&ctx, 0, sizeof(ctx));
+    iolink_dll_init(&ctx.main, &ctx.isr, &s_phy);
+
+    assert_false(test_pd_valid(&ctx.main));
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_reply_staging_pokes_phy_outside_critical),
         cmocka_unit_test(test_sio_switch_clears_isr_tx_state),
+        cmocka_unit_test(test_tx_busy_check_and_publish_share_one_critical),
         cmocka_unit_test(test_nested_pump_is_deferred),
         cmocka_unit_test(test_events_are_bound_to_the_isr_depth_flag),
         cmocka_unit_test(test_isdu_restart_retires_an_unfinished_write),
         cmocka_unit_test(test_state_notification_is_level_based),
-        cmocka_unit_test(test_isr_startup_notification_is_not_coalesced),
+        cmocka_unit_test(test_state_notification_merges_intermediate_states),
+        cmocka_unit_test(test_state_notification_reaches_final_state),
+        cmocka_unit_test(test_state_notification_migration_during_callback),
+        cmocka_unit_test(test_state_notification_late_binding_delivers_current),
+        cmocka_unit_test(test_isr_startup_indication_precedes_current_state),
+        cmocka_unit_test(test_stale_mailbox_frame_cannot_rewind_state),
+        cmocka_unit_test(test_stale_frame_rechecks_seq_inside_commit),
+        cmocka_unit_test(test_stale_back_to_box_frame_keeps_phy_active),
+        cmocka_unit_test(test_stale_operate_page_reset_preserves_request),
+        cmocka_unit_test(test_two_device_startup_requests_count_twice),
+        cmocka_unit_test(test_init_publishes_invalid_pd),
         cmocka_unit_test(test_isr_startup_defers_event_reset_to_main),
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
         cmocka_unit_test(test_busy_tx_frame_keeps_frame_for_main),

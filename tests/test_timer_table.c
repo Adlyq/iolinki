@@ -20,6 +20,26 @@
 
 #include "dll_access.h"
 #include "crc_oracle.h"
+#include "iolinki/port.h"
+
+#if IOLINK_NEED_CRITICAL
+/* 临界区入口 cutpoint：在生产代码进入临界区时注入一次"ISR 刚记录活动"。
+ * R18 用例用它把活动压在同步与到期判定之间。 */
+static void (*s_crit_enter_hook)(void);
+
+void iolink_critical_enter(void)
+{
+    void (*hook)(void) = s_crit_enter_hook;
+    if (hook != NULL) {
+        s_crit_enter_hook = NULL;
+        hook();
+    }
+}
+
+void iolink_critical_exit(void)
+{
+}
+#endif
 
 static uint64_t g_now;
 
@@ -162,7 +182,7 @@ static void test_same_instant_priority(void** state)
     ctx.main.min_cycle_time_us = 1000U;
     test_set_master_cycle_time(test_dll_main(&ctx), 0U);
     /* MASTER_LOST 截止时间 = last_activity + 3 × cycle = g_now。 */
-    ctx.main.master_last_activity_ms = (uint32_t) ((g_now - 3000U) / 1000U);
+    ctx.main.master_last_activity_us = (uint32_t) (g_now - 3000U);
     test_set_last_activity_ms(test_dll_main(&ctx), 1000U);
 
     /* 三个 DEADLINE 项同刻（g_now）到期，t_PD 处于过去（门控关闭）。 */
@@ -272,6 +292,7 @@ static void test_t_pd_window_drops_frames(void** state)
     assert_non_null(rec);
     rec->len = 3U;
     rec->eager = 0U;
+    rec->state_seq = test_state_seq(test_dll_main(&ctx));
     rec->data[0] = 0x40U;
     rec->data[1] = 0x40U;
     rec->data[2] = 0x00U;
@@ -291,6 +312,7 @@ static void test_t_pd_window_drops_frames(void** state)
     assert_non_null(rec);
     rec->len = (uint8_t) sizeof(frame);
     rec->eager = 0U;
+    rec->state_seq = test_state_seq(test_dll_main(&ctx));
     (void) memcpy(rec->data, frame, sizeof(frame));
     iolink_ring_publish(test_in_frame_ring(test_dll_main(&ctx)));
 
@@ -304,7 +326,8 @@ static void test_t_pd_window_drops_frames(void** state)
     assert_int_equal(ctx.main.last_response_us, g_now);
 }
 
-/* 超过 2^32 ms（约 49.7 天）后，32 位毫秒时间戳回绕不得误触发。 */
+/* 时钟跨 2^32 单位回绕后，32 位毫秒（idle）与低 32 位微秒（活动）差值
+ * 判定都不得误触发。 */
 static void test_millisecond_wrap(void** state)
 {
     (void) state;
@@ -316,10 +339,10 @@ static void test_millisecond_wrap(void** state)
     test_set_master_cycle_time(test_dll_main(&ctx), 0U);
     ctx.main.master_lost_cycles = 2U;
 
-    /* 现在 = 2^32 ms + 5 s；截断后的毫秒值是 5000。 */
+    /* 现在 = 2^32 ms + 5 s；截断后的毫秒值是 5000，低 32 位微秒值也已回绕。 */
     g_now = ((uint64_t) 0x100000000ULL + 5000ULL) * 1000ULL;
     test_set_last_activity_ms(test_dll_main(&ctx), (uint32_t) (g_now / 1000U) - 200U);
-    ctx.main.master_last_activity_ms = (uint32_t) (g_now / 1000U);
+    ctx.main.master_last_activity_us = (uint32_t) g_now;
     iolink_dll_process(&ctx.main);
     assert_int_equal(ctx.main.idle_timeouts, 0U);
     assert_false(ctx.main.master_lost);
@@ -362,6 +385,79 @@ static void test_idle_deadline_boundary(void** state)
     assert_false(dll_timer_armed(&ctx.main, IOLINK_TIMER_IDLE));
 }
 
+/* MASTER_LOST 到期必须精确落在 last_activity + cycles × cycle_us：亚毫秒
+ * 周期不得向上取整到毫秒，截止前 1 us 也不得提前判定。 */
+static void test_master_lost_deadline_is_microsecond_exact(void** state)
+{
+    (void) state;
+    iolink_dll_ctx_t ctx;
+    init_ctx(&ctx);
+    g_now = 4000000U;
+    test_dll_set_state(test_dll_main(&ctx), IOLINK_DLL_STATE_OPERATE);
+    ctx.main.phy_mode = IOLINK_PHY_MODE_SDCI;
+    ctx.main.min_cycle_time_us = 1000U;
+    test_set_master_cycle_time(test_dll_main(&ctx), 4U); /* 4 ticks = 400 us */
+    ctx.main.master_lost_cycles = 3U;
+    ctx.main.master_last_activity_us = (uint32_t) g_now;
+    ctx.main.master_last_activity_ms = (uint32_t) (g_now / 1000U);
+    test_set_last_activity_ms(test_dll_main(&ctx), (uint32_t) (g_now / 1000U));
+
+    iolink_dll_process(&ctx.main);
+    assert_int_equal(dll_timer_deadline(&ctx.main, IOLINK_TIMER_MASTER_LOST), g_now + 1200U);
+
+    g_now += 1199U;
+    iolink_dll_process(&ctx.main);
+    assert_false(ctx.main.master_lost);
+    assert_true(dll_timer_armed(&ctx.main, IOLINK_TIMER_MASTER_LOST));
+
+    g_now += 1U; /* 正好 1200 us = 3 × 400 us */
+    iolink_dll_process(&ctx.main);
+    assert_true(ctx.main.master_lost);
+    assert_int_equal(ctx.main.master_lost_count, 3U);
+    assert_false(dll_timer_armed(&ctx.main, IOLINK_TIMER_MASTER_LOST));
+}
+
+#if IOLINK_NEED_CRITICAL
+static iolink_dll_main_t* s_late_activity_ctx;
+
+/* 临界区入口注入一次 ISR 活动登记：模拟活动恰好落在同步与到期判定之间。 */
+static void master_activity_cutpoint(void)
+{
+    test_set_isr_master_activity(s_late_activity_ctx, 1U);
+}
+#endif
+
+/* R18：同步之后、到期判定之前到达的 ISR 活动必须在临界区内被消费。
+ * 否则刚发生的活动会被当成静默：先报 lost，再由下一轮补发 online。 */
+static void test_master_lost_expiry_consumes_late_activity(void** state)
+{
+    (void) state;
+#if IOLINK_NEED_CRITICAL
+    iolink_dll_ctx_t ctx;
+    init_ctx(&ctx);
+    g_now = 4000000U;
+    test_dll_set_state(test_dll_main(&ctx), IOLINK_DLL_STATE_OPERATE);
+    ctx.main.phy_mode = IOLINK_PHY_MODE_SDCI;
+    ctx.main.min_cycle_time_us = 1000U;
+    test_set_master_cycle_time(test_dll_main(&ctx), 0U);
+    ctx.main.master_lost_cycles = 3U;
+    /* 上次活动正好在窗口起点：没有迟到活动时本次到期必然判丢失。 */
+    ctx.main.master_last_activity_us = (uint32_t) (g_now - 3000U);
+    test_set_last_activity_ms(test_dll_main(&ctx), (uint32_t) (g_now / 1000U));
+
+    s_late_activity_ctx = test_dll_main(&ctx);
+    s_crit_enter_hook = master_activity_cutpoint;
+    iolink_dll_process(&ctx.main);
+
+    assert_null(s_crit_enter_hook); /* cutpoint 确实在临界区内执行过 */
+    assert_int_equal(test_isr_master_activity(test_dll_main(&ctx)), 0U);
+    assert_false(ctx.main.master_lost);
+    assert_int_equal(ctx.main.master_lost_count, 0U);
+    /* 新活动在 g_now：窗口按新时间戳重装到 g_now + 3 × 1000 us。 */
+    assert_int_equal(dll_timer_deadline(&ctx.main, IOLINK_TIMER_MASTER_LOST), g_now + 3000U);
+#endif
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -373,6 +469,8 @@ int main(void)
         cmocka_unit_test(test_t_byte_rearm_and_cancel),
         cmocka_unit_test(test_t_byte_window_matches_table47),
         cmocka_unit_test(test_t_pd_window_drops_frames),
+        cmocka_unit_test(test_master_lost_deadline_is_microsecond_exact),
+        cmocka_unit_test(test_master_lost_expiry_consumes_late_activity),
         cmocka_unit_test(test_millisecond_wrap),
         cmocka_unit_test(test_idle_deadline_boundary),
     };

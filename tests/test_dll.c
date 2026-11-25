@@ -137,13 +137,71 @@ static void feed_isdu_idle_with_type(uint8_t type_bits)
     feed_frame_bytes(frame, sizeof(frame));
 }
 
-static void deliver_expect_type0_ack(iolink_device_ctx_t* ctx)
+/* Type-0 应答 CKS 的状态位（Figure A.5 / A.1.6）：bit7 = Event，
+ * bit6 = Process Data invalid。整组用例都没有应用侧 PD（或命令覆盖已过代），
+ * 因此设备上报 "PD 无效"；只有 0x98 在当前代抬回有效位。 */
+#define TEST_CKS_EVENT 0x80U
+#define TEST_CKS_PD_INVALID 0x40U
+
+/* 独立于生产代码的完整 CKS：flags | checksum6(payload, flags)。 */
+static uint8_t expected_cks_octet(const uint8_t* payload, size_t payload_len, uint8_t flags)
+{
+    uint8_t buf[IOLINK_OD_MAX_SIZE + 1U];
+    assert_true((payload_len + 1U) <= sizeof(buf));
+    if (payload_len > 0U) {
+        (void) memcpy(buf, payload, payload_len);
+    }
+    buf[payload_len] = flags;
+    return (uint8_t) (flags | test_expected_checksum6(buf, payload_len + 1U));
+}
+
+/* 完整服务应答：[payload...][CKS]，CKS 校验并携带给定状态位（Event 位
+ * 取应答自身携带的动态值，PD 状态位必须与 base_flags 一致）。 */
+static void assert_service_reply(iolink_device_ctx_t* ctx, const uint8_t* expected,
+                                 size_t payload_len, uint8_t base_flags)
+{
+    (void) ctx;
+    assert_tx_len(payload_len + 1U);
+
+    size_t tx_len = 0U;
+    const uint8_t* tx = mock_phy_tx(&tx_len);
+    assert_int_equal(tx_len, payload_len + 1U);
+    for (size_t i = 0U; i < payload_len; i++) {
+        assert_int_equal(tx[i], expected[i]);
+    }
+    const uint8_t flags = (uint8_t) ((tx[payload_len] & TEST_CKS_EVENT) | base_flags);
+    assert_int_equal(tx[payload_len], expected_cks_octet(expected, payload_len, flags));
+}
+
+/* CKS-only ACK：断言精确字节（状态位 + 6 位校验和），而不只是长度。
+ * Event 位是收发期间可能由诊断置位的动态状态，因此从应答本身取该位；
+ * PD 状态位必须与 base_flags 完全一致。 */
+static void deliver_expect_type0_ack_flags(iolink_device_ctx_t* ctx, uint8_t base_flags)
 {
     deliver_frame_to_main(ctx);
     assert_tx_len(1);
+
+    size_t tx_len = 0U;
+    const uint8_t* tx = mock_phy_tx(&tx_len);
+    assert_int_equal(tx_len, 1U);
+    const uint8_t flags = (uint8_t) ((tx[0] & TEST_CKS_EVENT) | base_flags);
+    assert_int_equal(tx[0], expected_cks_octet(NULL, 0U, flags));
 }
 
-static uint8_t deliver_type0_read(iolink_device_ctx_t* ctx)
+static void deliver_expect_type0_ack(iolink_device_ctx_t* ctx)
+{
+    deliver_expect_type0_ack_flags(ctx, TEST_CKS_PD_INVALID);
+}
+
+/* 0x98 在当前代把 PD 有效位置位，ACK 的 bit6 必须为 0。 */
+static void deliver_expect_type0_valid_ack(iolink_device_ctx_t* ctx)
+{
+    deliver_expect_type0_ack_flags(ctx, 0U);
+}
+
+/* Type-0 READ：断言 [OD][CKS] 两个字节，CKS 也必须与该 OD 和给定状态位
+ * 一致。返回 OD 字节供调用方继续比对 DPP1 内容。 */
+static uint8_t deliver_type0_read(iolink_device_ctx_t* ctx, uint8_t base_flags)
 {
     deliver_frame_to_main(ctx);
     assert_tx_len(2);
@@ -151,6 +209,8 @@ static uint8_t deliver_type0_read(iolink_device_ctx_t* ctx)
     size_t tx_len = 0U;
     const uint8_t* tx = mock_phy_tx(&tx_len);
     assert_int_equal(tx_len, 2U);
+    const uint8_t flags = (uint8_t) ((tx[1] & TEST_CKS_EVENT) | base_flags);
+    assert_int_equal(tx[1], expected_cks_octet(&tx[0], 1U, flags));
     return tx[0];
 }
 
@@ -165,11 +225,11 @@ static void deliver_expect_no_reply(iolink_device_ctx_t* ctx)
 }
 
 static void assert_dpp1_octets(iolink_device_ctx_t* ctx, const uint8_t* expected, uint8_t first,
-                               uint8_t last)
+                               uint8_t last, uint8_t base_flags)
 {
     for (uint8_t addr = first; addr <= last; addr++) {
         feed_type0_page_read(addr);
-        const uint8_t value = deliver_type0_read(ctx);
+        const uint8_t value = deliver_type0_read(ctx, base_flags);
         assert_int_equal(value, expected[addr]);
     }
 }
@@ -178,8 +238,7 @@ static void assert_dpp1_octets(iolink_device_ctx_t* ctx, const uint8_t* expected
 static void establish_operate_type0(iolink_device_ctx_t* ctx)
 {
     wake_device(ctx);
-    assert_true((iolink_device_get_state(ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     feed_master_command(IOLINK_CMD_DEVICE_PREOPERATE);
     deliver_expect_type0_ack(ctx);
@@ -190,7 +249,7 @@ static void establish_operate_type0(iolink_device_ctx_t* ctx)
     assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_ESTAB_COM);
 
     feed_master_command(IOLINK_CMD_PROCESS_DATA_OPERATE);
-    deliver_expect_type0_ack(ctx);
+    deliver_expect_type0_valid_ack(ctx);
     assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_OPERATE);
 }
 
@@ -198,11 +257,10 @@ static void establish_operate_type0(iolink_device_ctx_t* ctx)
 static void establish_operate_type21(iolink_device_ctx_t* ctx)
 {
     wake_device(ctx);
-    assert_true((iolink_device_get_state(ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     feed_type0_page_read(0x02U);
-    assert_int_equal(deliver_type0_read(ctx), k_dpp1_type21_com2[0x02]);
+    assert_int_equal(deliver_type0_read(ctx, TEST_CKS_PD_INVALID), k_dpp1_type21_com2[0x02]);
     assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     feed_master_command(IOLINK_CMD_DEVICE_OPERATE);
@@ -222,11 +280,10 @@ static void establish_operate_type21(iolink_device_ctx_t* ctx)
 static void establish_operate_type2v(iolink_device_ctx_t* ctx)
 {
     wake_device(ctx);
-    assert_true((iolink_device_get_state(ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     feed_type0_page_read(0x02U);
-    assert_int_equal(deliver_type0_read(ctx), k_dpp1_type2v_com2[0x02]);
+    assert_int_equal(deliver_type0_read(ctx, TEST_CKS_PD_INVALID), k_dpp1_type2v_com2[0x02]);
     assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     feed_master_command(IOLINK_CMD_DEVICE_OPERATE);
@@ -242,7 +299,7 @@ static void establish_operate_type2v(iolink_device_ctx_t* ctx)
 }
 
 /* 用 TYPE_2_V 的 OPERATE M-sequence（PD-out 2、OD 2）读取一个 DPP1 字节。 */
-static uint8_t read_dpp1_type2v(iolink_device_ctx_t* ctx, uint8_t addr)
+static uint8_t read_dpp1_type2v(iolink_device_ctx_t* ctx, uint8_t addr, const uint8_t* page)
 {
     uint8_t frame[4] = {(uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK | addr),
                         IOLINK_MSEQ_TYPE_2, 0x00U, 0x00U};
@@ -254,6 +311,13 @@ static uint8_t read_dpp1_type2v(iolink_device_ctx_t* ctx, uint8_t addr)
     size_t tx_len = 0U;
     const uint8_t* tx = mock_phy_tx(&tx_len);
     assert_int_equal(tx_len, 5U);
+    /* 完整应答：[OD 2 字节 = 连续两个 DPP1 页字节][PD-in 2 字节 0][CKS]。
+     * 该用例从未发布 PD-in，所以 PD-in 为 0；CKS 携带 "PD 无效"。 */
+    assert_int_equal(tx[1], page[(uint8_t) (addr + 1U)]);
+    assert_int_equal(tx[2], 0x00U);
+    assert_int_equal(tx[3], 0x00U);
+    const uint8_t flags = (uint8_t) ((tx[4] & TEST_CKS_EVENT) | TEST_CKS_PD_INVALID);
+    assert_int_equal(tx[4], expected_cks_octet(tx, 4U, flags));
     return tx[0];
 }
 
@@ -308,7 +372,7 @@ static void test_dll_wakeup_to_preoperate(void** state)
 
     /* 启动探测（T1）：合法的 Type-0 页读以 DPP1 字节应答并进入 PREOPERATE */
     feed_type0_page_read(0x02U);
-    assert_int_equal(deliver_type0_read(&dev.ctx), k_dpp1_type0_com2[0x02]);
+    assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), k_dpp1_type0_com2[0x02]);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 }
 
@@ -330,7 +394,7 @@ static void test_dll_preoperate_to_operate(void** state)
 
     /* PREOPERATE -> ESTAB_COM：0x99 DeviceOperate（Table B.2 页写地址 0）。 */
     feed_type0_page_read(0x02U);
-    (void) deliver_type0_read(&dev.ctx);
+    (void) deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
     feed_master_command(IOLINK_CMD_DEVICE_OPERATE);
     deliver_expect_type0_ack(&dev.ctx);
@@ -368,7 +432,7 @@ static void test_dll_crc_error_keeps_operate(void** state)
 
     /* PREOPERATE -> ESTAB_COM：0x99 DeviceOperate。 */
     feed_type0_page_read(0x02U);
-    (void) deliver_type0_read(&dev.ctx);
+    (void) deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID);
     feed_master_command(IOLINK_CMD_DEVICE_OPERATE);
     deliver_expect_type0_ack(&dev.ctx);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_ESTAB_COM);
@@ -421,7 +485,7 @@ static void test_dll_preoperate_0f_is_plain_type0(void** state)
 
     wake_device(&dev.ctx);
     feed_type0_page_read(0x02U);
-    (void) deliver_type0_read(&dev.ctx);
+    (void) deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     iolink_dll_stats_t before;
@@ -442,7 +506,8 @@ static void test_dll_preoperate_0f_is_plain_type0(void** state)
     assert_int_equal(tx_len, 1U);
     /* 应答按 Figure A.5 的 CKS 布局：flags 位 6-7 + 对 flags 的校验和。 */
     const uint8_t flags = (uint8_t) (tx[0] & 0xC0U);
-    assert_int_equal(flags & 0x80U, 0U); /* 无事件 */
+    assert_int_equal(flags & 0x80U, 0U);          /* 无事件 */
+    assert_int_equal(flags, TEST_CKS_PD_INVALID); /* 应用没有发布 PD：无效位 */
     const uint8_t cks_octets[1] = {flags};
     assert_int_equal(tx[0],
                      (uint8_t) (flags | test_expected_checksum6(cks_octets, sizeof(cks_octets))));
@@ -463,7 +528,7 @@ static void move_type0_to_operate(iolink_device_ctx_t* ctx)
     wake_device(ctx);
 
     feed_type0_page_read(0x02U);
-    (void) deliver_type0_read(ctx);
+    (void) deliver_type0_read(ctx, TEST_CKS_PD_INVALID);
     assert_int_equal(iolink_device_get_state(ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     feed_master_command(IOLINK_CMD_DEVICE_OPERATE);
@@ -476,7 +541,7 @@ static void move_type0_to_operate(iolink_device_ctx_t* ctx)
     mock_phy_feed_byte(idle_ck);
     mock_phy_feed_chk();
     test_io_cycle(ctx);
-    assert_tx_len(1); /* Type-0 写仅回 CKS */
+    assert_service_reply(ctx, NULL, 0U, TEST_CKS_PD_INVALID); /* Type-0 写仅回 CKS */
 }
 
 /* ST rc=2：在 OPERATE 中，与已配置 M-sequence 类型不匹配的 CKT 类型
@@ -539,7 +604,9 @@ static void test_dll_isdu_channel_idle(void** state)
     mock_phy_feed_chk();
 
     test_io_cycle(&dev.ctx);
-    assert_tx_len(2);
+    /* ISDU IDLE 读的应答是完整的 [无服务 0x00][CKS]；CKS 携带 PD 状态位。 */
+    const uint8_t no_service = 0x00U;
+    assert_service_reply(&dev.ctx, &no_service, 1U, TEST_CKS_PD_INVALID);
 
     iolink_dll_stats_t after;
     iolink_device_get_dll_stats(&dev.ctx, &after);
@@ -574,7 +641,9 @@ static void test_dll_diagnosis_channel(void** state)
     mock_phy_feed_chk();
 
     test_io_cycle(&dev.ctx);
-    assert_tx_len(2);
+    /* 无事件时 Table 58 StatusCode 为空（0x00），CKS 携带 PD 状态位。 */
+    const uint8_t empty_status = 0x00U;
+    assert_service_reply(&dev.ctx, &empty_status, 1U, TEST_CKS_PD_INVALID);
 
     iolink_dll_stats_t after;
     iolink_device_get_dll_stats(&dev.ctx, &after);
@@ -609,7 +678,17 @@ static void test_dll_event_flag_in_cks(void** state)
     mock_phy_feed_chk();
 
     test_io_cycle(&dev.ctx);
+    /* StatusCode type 2：bit7 Event Details，bit0 = 活动槽位 1；CKS 的
+     * Event 位同时置位（bit7），PD 无效位保持。事件已被触发，因此这里
+     * 按字面状态位断言完整 [StatusCode][CKS]。 */
+    const uint8_t status_type2 = 0x81U;
     assert_tx_len(2);
+    size_t status_len = 0U;
+    const uint8_t* status_tx = mock_phy_tx(&status_len);
+    assert_int_equal(status_len, 2U);
+    assert_int_equal(status_tx[0], status_type2);
+    const uint8_t status_flags = (uint8_t) (TEST_CKS_EVENT | TEST_CKS_PD_INVALID);
+    assert_int_equal(status_tx[1], expected_cks_octet(&status_tx[0], 1U, status_flags));
 
     /* 清空通道：标志保持置位，直到 StatusCode 写入得到确认。 */
     uint8_t mc_write = (uint8_t) (IOLINK_MC_CHANNEL_DIAGNOSIS); /* WRITE，地址 0 */
@@ -620,7 +699,14 @@ static void test_dll_event_flag_in_cks(void** state)
     }
     mock_phy_feed_chk();
     test_io_cycle(&dev.ctx);
-    assert_tx_len(1); /* Type-0 写仅回 CKS */
+    /* ACK 由 ISR 在应用确认之前发出：Event 位此刻仍为 1（写入已清标志，
+     * 因此这里直接按字面状态位断言完整 CKS 字节）。 */
+    assert_tx_len(1);
+    size_t ack_len = 0U;
+    const uint8_t* ack = mock_phy_tx(&ack_len);
+    assert_int_equal(ack_len, 1U);
+    assert_int_equal(
+        ack[0], expected_cks_octet(NULL, 0U, (uint8_t) (TEST_CKS_EVENT | TEST_CKS_PD_INVALID)));
 
     assert_false(iolink_events_flag(iolink_device_get_events_ctx(&dev.ctx)));
 }
@@ -662,8 +748,16 @@ static void test_dll_preoperate_type0_od_write_ignores_operate_widths(void** sta
     }
     mock_phy_feed_chk();
     test_io_cycle(&dev.ctx);
-    assert_tx_len(1); /* Figure A.5：Type-0 写 -> 仅回 CKS */
+    assert_service_reply(&dev.ctx, NULL, 0U,
+                         TEST_CKS_PD_INVALID); /* Figure A.5：Type-0 写 -> 仅回 CKS */
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
+
+    /* OPERATE 的 2 字节 OD 宽度没有把 OD 字节挤掉：0xB5 已作为 ISDU
+     * 请求首字节进入写入口。 */
+    const iolink_isdu_ctx_t* const isdu = test_dll_isdu(&dev.ctx);
+    assert_int_equal(isdu->req_buf[0], 0xB5U);
+    assert_int_equal(isdu->req_idx, 1U);
+    assert_int_equal(isdu->stage_state, IOLINK_ISDU_STAGE_RECEPTION);
 }
 
 /* 回归用例：在配置了 2 字节 OD 的 M-sequence（TYPE_2_V、OPERATE 编码
@@ -702,7 +796,7 @@ static void test_dll_type0_write_is_three_octets_with_two_octet_od(void** state)
     }
     mock_phy_feed_chk();
     test_io_cycle(&dev.ctx);
-    assert_tx_len(1);
+    assert_service_reply(&dev.ctx, NULL, 0U, TEST_CKS_PD_INVALID);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_ESTAB_COM);
 }
 /* Test Spec 0039：通过 0x9A 从 STARTUP 进入 PREOPERATE，然后
@@ -719,8 +813,7 @@ static void test_dll_startup_to_preoperate_read_dpp1(void** state)
     test_dll(&dev.ctx)->enforce_timing = true;
 
     wake_device(&dev.ctx);
-    assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     /* MasterCommand PREOPERATE（0x9A）：仅回 CKS 的确认。 */
     feed_master_command(IOLINK_CMD_DEVICE_PREOPERATE);
@@ -728,7 +821,7 @@ static void test_dll_startup_to_preoperate_read_dpp1(void** state)
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     /* DPP1 0x02..0x06：MinCycleTime、M-seqCapability、RevisionID、PDIn、PDOut。 */
-    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U);
+    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U, TEST_CKS_PD_INVALID);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
     assert_int_equal(k_dpp1_type0_com2[0x05], 0x00U); /* 无 ProcessDataIn */
     assert_int_equal(k_dpp1_type0_com2[0x06], 0x00U); /* 无 ProcessDataOut */
@@ -745,15 +838,14 @@ static void test_dll_startup_to_preoperate_write_dpp1(void** state)
     test_dll(&dev.ctx)->enforce_timing = true;
 
     wake_device(&dev.ctx);
-    assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     feed_master_command(IOLINK_CMD_DEVICE_PREOPERATE);
     deliver_expect_type0_ack(&dev.ctx);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     /* 主站先读取 DPP1，然后回写一个字节做镜像。 */
-    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U);
+    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U, TEST_CKS_PD_INVALID);
     const uint8_t mirror = k_dpp1_type0_com2[0x03];
 
     /* 短 DPP1 写（不含 OD 字节）不予应答。 */
@@ -770,10 +862,10 @@ static void test_dll_startup_to_preoperate_write_dpp1(void** state)
     feed_type0_page_write(0x01U, 0x4FU);
     deliver_expect_type0_ack(&dev.ctx);
     feed_type0_page_read(0x01U);
-    assert_int_equal(deliver_type0_read(&dev.ctx), 0x4FU);
+    assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), 0x4FU);
 
     /* 只读的 DPP1 字节在镜像写之后仍保持原值。 */
-    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U);
+    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U, TEST_CKS_PD_INVALID);
 }
 
 /* 在主循环泵之前下发一帧，且不清空 RX 字节。之所以需要这样做，
@@ -816,8 +908,7 @@ static void test_dll_preoperate_to_operate_read_dpp1(void** state)
     test_dll(&dev.ctx)->enforce_timing = true;
 
     wake_device(&dev.ctx);
-    assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     /* STARTUP -> PREOPERATE。 */
     feed_master_command(IOLINK_CMD_DEVICE_PREOPERATE);
@@ -831,11 +922,11 @@ static void test_dll_preoperate_to_operate_read_dpp1(void** state)
 
     /* 经由 PDOperate 0x98 从 ESTAB_COM -> OPERATE。 */
     feed_master_command(IOLINK_CMD_PROCESS_DATA_OPERATE);
-    deliver_expect_type0_ack(&dev.ctx);
+    deliver_expect_type0_valid_ack(&dev.ctx);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 
     /* DPP1 0x02..0x06 包含 M-sequenceCapability、PDIn 和 PDOut。 */
-    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U);
+    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U, 0U);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
     assert_int_equal(k_dpp1_type0_com2[0x05], 0x00U); /* 无 ProcessDataIn */
     assert_int_equal(k_dpp1_type0_com2[0x06], 0x00U); /* 无 ProcessDataOut */
@@ -857,8 +948,7 @@ static void test_dll_startup_0x99_rejected(void** state)
     test_dll(&dev.ctx)->enforce_timing = true;
 
     wake_device(&dev.ctx);
-    assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     /* 步骤 b-h：用两个 MasterCycleTime 值分别重复旧式的
        STARTUP->OPERATE 尝试。每轮中 V1.1 设备都会拒绝 DeviceOperate
@@ -868,20 +958,24 @@ static void test_dll_startup_0x99_rejected(void** state)
     for (size_t i = 0U; i < (sizeof(cycle_times) / sizeof(cycle_times[0])); i++) {
         feed_master_command(IOLINK_CMD_DEVICE_OPERATE);
         deliver_expect_no_reply(&dev.ctx);
-        assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                    (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+        /* 第 1 轮从 AWAITING_COMM 拒绝后保持；第 2 轮从 0x97 带回的
+         * STARTUP 进入，拒绝路径不推进状态。 */
+        assert_int_equal(iolink_device_get_state(&dev.ctx),
+                         (i == 0U) ? IOLINK_DLL_STATE_AWAITING_COMM : IOLINK_DLL_STATE_STARTUP);
 
         feed_isdu_idle_with_type(IOLINK_MSEQ_TYPE_2);
         deliver_expect_no_reply(&dev.ctx);
-        assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                    (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+        /* 类型错误回到 STARTUP；第 1 轮唤醒仍有效，同一轮主泵重新进入
+         * AWAITING_COMM；第 2 轮已无新唤醒，停在 STARTUP。 */
+        assert_int_equal(iolink_device_get_state(&dev.ctx),
+                         (i == 0U) ? IOLINK_DLL_STATE_AWAITING_COMM : IOLINK_DLL_STATE_STARTUP);
 
         /* 应用 MasterCycleTime 是一次合法的 Type-0 页写。 */
         feed_type0_page_write(0x01U, cycle_times[i]);
         deliver_expect_type0_ack(&dev.ctx);
         assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
         feed_type0_page_read(0x01U);
-        assert_int_equal(deliver_type0_read(&dev.ctx), cycle_times[i]);
+        assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), cycle_times[i]);
 
         /* 步骤 g：在处理下一个 MasterCycleTime 值之前回到 STARTUP。 */
         feed_master_command(IOLINK_CMD_DEVICE_STARTUP);
@@ -891,11 +985,11 @@ static void test_dll_startup_0x99_rejected(void** state)
 
     /* 合法的 Type-0 启动探测会应答 DPP1 并进入 PREOPERATE。 */
     feed_type0_page_read(0x02U);
-    assert_int_equal(deliver_type0_read(&dev.ctx), k_dpp1_type21_com2[0x02]);
+    assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), k_dpp1_type21_com2[0x02]);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     /* 步骤 a-c：读取通信参数，然后应用 MasterCycleTime。 */
-    assert_dpp1_octets(&dev.ctx, k_dpp1_type21_com2, 0x03U, 0x06U);
+    assert_dpp1_octets(&dev.ctx, k_dpp1_type21_com2, 0x03U, 0x06U, TEST_CKS_PD_INVALID);
     feed_type0_page_write(0x01U, 0x1AU);
     deliver_expect_type0_ack(&dev.ctx);
 
@@ -969,7 +1063,7 @@ static void test_dll_operate_type0_read_resets(void** state)
 
     /* 步骤 b：重复的 TYPE_0 读即为启动探测，会被应答。 */
     feed_type0_page_read(0x02U);
-    assert_int_equal(deliver_type0_read(&dev.ctx), k_dpp1_type21_com2[0x02]);
+    assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), k_dpp1_type21_com2[0x02]);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     /* 步骤 c：OPERATE 类型的空闲请求在 PREOPERATE 中不得被应答。 */
@@ -977,7 +1071,7 @@ static void test_dll_operate_type0_read_resets(void** state)
     idle[1] = (uint8_t) (IOLINK_MSEQ_TYPE_2 | test_expected_checksum6(idle, sizeof(idle)));
     feed_frame_bytes(idle, sizeof(idle));
     deliver_expect_no_reply(&dev.ctx);
-    assert_int_not_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_STARTUP);
 }
 
 /* Test Spec 0049：在 OPERATE 中，第一个 TYPE_0 的 MinCycleTime 读会不应答地
@@ -1000,7 +1094,7 @@ static void test_dll_operate_type0_min_cycle_time_read(void** state)
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_STARTUP);
 
     feed_type0_page_read(0x02U);
-    const uint8_t min_cycle_time = deliver_type0_read(&dev.ctx);
+    const uint8_t min_cycle_time = deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID);
     assert_int_equal(min_cycle_time, k_dpp1_type21_com2[0x02]);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 }
@@ -1021,7 +1115,7 @@ static void test_dll_type0_dpp2_unimplemented_read_returns_zero(void** state)
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 
     feed_type0_page_read(0x10U);
-    assert_int_equal(deliver_type0_read(&dev.ctx), 0U);
+    assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), 0U);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 }
 
@@ -1045,7 +1139,7 @@ static void test_dll_compat_type0_page_read_answered_in_operate(void** state)
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 
     feed_type0_page_read(0x02U);
-    assert_int_equal(deliver_type0_read(&dev.ctx), k_dpp1_type21_com2[0x02]);
+    assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), k_dpp1_type21_com2[0x02]);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 }
 
@@ -1076,8 +1170,7 @@ static void test_dll_startup_cycle_time_reads(void** state)
     iolink_test_device_init(&dev, &config, NULL);
 
     wake_device(&dev.ctx);
-    assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     const uint8_t cycle_times[] = {0x00U, 0x1AU, 0x88U, 0xBFU};
     for (size_t c = 0U; c < sizeof(cycle_times); c++) {
@@ -1087,10 +1180,10 @@ static void test_dll_startup_cycle_time_reads(void** state)
 
         /* 该写入在回读时可见。 */
         feed_type0_page_read(0x01U);
-        assert_int_equal(deliver_type0_read(&dev.ctx), cycle_times[c]);
+        assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), cycle_times[c]);
 
         /* 设备通信数据 0x02..0x06 必须保持不变。 */
-        assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U);
+        assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U, TEST_CKS_PD_INVALID);
         assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
     }
 }
@@ -1110,16 +1203,14 @@ static void test_dll_startup_operate_type_no_response(void** state)
     iolink_phy_mock_set_wakeup(1);
     test_io_cycle(&dev.ctx);
     test_clock_advance_ms(1);
-    assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_AWAITING_COMM);
 
     uint8_t frame[2] = {0x00U, IOLINK_MSEQ_TYPE_2};
     frame[1] = (uint8_t) (IOLINK_MSEQ_TYPE_2 | test_expected_checksum6(frame, sizeof(frame)));
     feed_frame_bytes(frame, sizeof(frame));
     deliver_frame_to_main(&dev.ctx);
     assert_no_tx();
-    assert_true((iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_STARTUP));
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_STARTUP);
 }
 
 /* Test Spec 0037：在已完全建立的、非 TYPE_0 的 OPERATE 链路中，0x97
@@ -1154,7 +1245,7 @@ static void test_dll_operate_to_startup_0x97(void** state)
 
     /* 步骤 c：该 TYPE_0 DPP1 读即为启动探测，会被应答。 */
     feed_type0_page_read(0x02U);
-    assert_int_equal(deliver_type0_read(&dev.ctx), k_dpp1_type21_com2[0x02]);
+    assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), k_dpp1_type21_com2[0x02]);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 }
 
@@ -1211,7 +1302,7 @@ static void test_dll_preoperate_truncated_write(void** state)
     write[1] = (uint8_t) (IOLINK_MSEQ_TYPE_0 | test_expected_checksum6(write, sizeof(write)));
     feed_frame_bytes(write, sizeof(write));
     deliver_frame_to_dll(&dev.ctx);
-    assert_tx_len(1);
+    assert_service_reply(&dev.ctx, NULL, 0U, TEST_CKS_PD_INVALID);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 }
 
@@ -1311,9 +1402,9 @@ static void test_dll_function_id_zero_in_operate(void** state)
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 
     feed_type0_page_read(0x0CU);
-    assert_int_equal(deliver_type0_read(&dev.ctx), 0x00U);
+    assert_int_equal(deliver_type0_read(&dev.ctx, 0U), 0x00U);
     feed_type0_page_read(0x0DU);
-    assert_int_equal(deliver_type0_read(&dev.ctx), 0x00U);
+    assert_int_equal(deliver_type0_read(&dev.ctx, 0U), 0x00U);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 }
 
@@ -1333,17 +1424,17 @@ static void test_dll_operate_dpp1_read_write(void** state)
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 
     /* 读取完整的通信参数集。 */
-    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U);
+    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U, 0U);
 
     /* 将每个读到的字节回写镜像；每个完整的写都会得到确认。 */
     for (uint8_t addr = 0x02U; addr <= 0x06U; addr++) {
         feed_type0_page_write(addr, k_dpp1_type0_com2[addr]);
-        deliver_expect_type0_ack(&dev.ctx);
+        deliver_expect_type0_valid_ack(&dev.ctx);
         assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
     }
 
     /* 镜像写之后只读的 DPP1 字节保持不变。 */
-    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U);
+    assert_dpp1_octets(&dev.ctx, k_dpp1_type0_com2, 0x02U, 0x06U, 0U);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 }
 
@@ -1364,7 +1455,7 @@ static void test_dll_operate_negative_write(void** state)
 
     /* 读取 DPP1 并保存主站将要镜像的那个字节。 */
     feed_type0_page_read(0x02U);
-    const uint8_t mirror = deliver_type0_read(&dev.ctx);
+    const uint8_t mirror = deliver_type0_read(&dev.ctx, 0U);
     assert_int_equal(mirror, k_dpp1_type0_com2[0x02]);
 
     /* 比预期少一个字节：不应答，状态不变。 */
@@ -1374,12 +1465,12 @@ static void test_dll_operate_negative_write(void** state)
 
     /* 长度正确：仅以 CKS 应答。 */
     feed_type0_page_write(0x02U, mirror);
-    deliver_expect_type0_ack(&dev.ctx);
+    deliver_expect_type0_valid_ack(&dev.ctx);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 
     /* 被接受的写没有破坏只读的 MinCycleTime。 */
     feed_type0_page_read(0x02U);
-    assert_int_equal(deliver_type0_read(&dev.ctx), mirror);
+    assert_int_equal(deliver_type0_read(&dev.ctx, 0U), mirror);
 }
 
 /* Test Spec 0052：在建立 PREOPERATE 之后，用真实的 Type-0 DPP1
@@ -1402,14 +1493,14 @@ static void test_dll_dpp1_mseqcap_isdu_bit(void** state)
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     feed_type0_page_read(0x03U);
-    const uint8_t capability = deliver_type0_read(&dev.ctx);
+    const uint8_t capability = deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID);
     assert_int_equal(capability, k_dpp1_type2v_com2[0x03]);
     assert_int_equal(capability & 0x01U, 0x01U);     /* 支持 ISDU 通道 */
     assert_int_equal((capability >> 1) & 0x07U, 5U); /* OPERATE 编码 TYPE_2_V OD 2 */
     assert_int_equal(capability & 0xC0U, 0x00U);     /* 保留位为零 */
 
     /* 其余协商得到的通信参数彼此一致。 */
-    assert_dpp1_octets(&dev.ctx, k_dpp1_type2v_com2, 0x02U, 0x06U);
+    assert_dpp1_octets(&dev.ctx, k_dpp1_type2v_com2, 0x02U, 0x06U, TEST_CKS_PD_INVALID);
     assert_int_equal(k_dpp1_type2v_com2[0x05], 0x10U); /* 2 字节 PD-in */
     assert_int_equal(k_dpp1_type2v_com2[0x06], 0x10U); /* 2 字节 PD-out */
 }
@@ -1437,7 +1528,7 @@ static void test_dll_master_cycle_time_write_readback(void** state)
         deliver_expect_type0_ack(&dev.ctx);
 
         feed_type0_page_read(0x01U);
-        assert_int_equal(deliver_type0_read(&dev.ctx), cycle_times[i]);
+        assert_int_equal(deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID), cycle_times[i]);
         assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
     }
 }
@@ -1460,10 +1551,10 @@ static void test_dll_operate_min_cycle_time_valid(void** state)
     establish_operate_type2v(&dev.ctx);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 
-    const uint8_t min_cycle_time = read_dpp1_type2v(&dev.ctx, 0x02U);
-    const uint8_t capability = read_dpp1_type2v(&dev.ctx, 0x03U);
-    const uint8_t pd_in = read_dpp1_type2v(&dev.ctx, 0x05U);
-    const uint8_t pd_out = read_dpp1_type2v(&dev.ctx, 0x06U);
+    const uint8_t min_cycle_time = read_dpp1_type2v(&dev.ctx, 0x02U, k_dpp1_type2v_com2);
+    const uint8_t capability = read_dpp1_type2v(&dev.ctx, 0x03U, k_dpp1_type2v_com2);
+    const uint8_t pd_in = read_dpp1_type2v(&dev.ctx, 0x05U, k_dpp1_type2v_com2);
+    const uint8_t pd_out = read_dpp1_type2v(&dev.ctx, 0x06U, k_dpp1_type2v_com2);
 
     assert_int_equal(min_cycle_time, k_dpp1_type2v_com2[0x02]);
     assert_int_equal(capability, k_dpp1_type2v_com2[0x03]);
@@ -1554,7 +1645,7 @@ static void test_dll_device_id_override_rejected(void** state)
         write[1] = (uint8_t) (IOLINK_MSEQ_TYPE_0 | test_expected_checksum6(write, sizeof(write)));
         feed_frame_bytes(write, sizeof(write));
         deliver_frame_to_main(&dev.ctx);
-        assert_tx_len(1);
+        assert_service_reply(&dev.ctx, NULL, 0U, TEST_CKS_PD_INVALID);
     }
 
     for (uint8_t addr = 0x09U; addr <= 0x0BU; addr++) {
@@ -1706,7 +1797,7 @@ static void test_back_to_box_counts_isr_served_cycles_once_per_pump(void** state
 
     wake_device(&dev.ctx);
     feed_type0_page_read(0x02U);
-    (void) deliver_type0_read(&dev.ctx);
+    (void) deliver_type0_read(&dev.ctx, TEST_CKS_PD_INVALID);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_PREOPERATE);
 
     iolink_dll_main_t* dll = test_dll(&dev.ctx);
@@ -1754,7 +1845,7 @@ static void test_back_to_box_counts_isr_served_cycles_once_per_pump(void** state
     while (test_isr_tx_active(dll) != 0U) {
         iolink_device_process_isr(&dev.ctx);
     }
-    assert_tx_len(1); /* 页写应答只有 CKS */
+    assert_service_reply(&dev.ctx, NULL, 0U, TEST_CKS_PD_INVALID); /* 页写应答只有 CKS */
     iolink_device_process(&dev.ctx);
     assert_false(dll->back_to_box_pending);
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_COMM_DISABLED);
@@ -1793,6 +1884,7 @@ static void test_dll_main_pump_type1_2_reply(void** state)
     assert_non_null(rec);
     rec->len = (uint8_t) sizeof(frame);
     rec->eager = 0U; /* 无 ISR 应答：必须由主循环泵回复 */
+    rec->state_seq = test_state_seq(dll_main);
     (void) memcpy(rec->data, frame, sizeof(frame));
     iolink_ring_publish(test_in_frame_ring(dll_main));
 

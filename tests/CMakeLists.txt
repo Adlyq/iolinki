@@ -26,7 +26,7 @@ target_compile_definitions(iolink_test_transport_probe PRIVATE
 # BYTE_ONLY marks a target whose assertions pin a BYTE transport contract; it
 # is not built when the suite runs on the FRAME transport.
 function(iolink_test)
-    cmake_parse_arguments(T "CMOCKA;NO_HELPERS;NO_IOLINKI;BYTE_ONLY" "NAME;C_STANDARD"
+    cmake_parse_arguments(T "CMOCKA;NO_HELPERS;NO_IOLINKI;BYTE_ONLY" "NAME;C_STANDARD;TIMEOUT"
         "SOURCES;DEFS;INCLUDES;LIBS" ${ARGN})
     if(T_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "iolink_test(${T_NAME}): unknown arguments: ${T_UNPARSED_ARGUMENTS}")
@@ -71,6 +71,11 @@ function(iolink_test)
     target_link_libraries(${T_NAME} ${libs})
 
     add_test(NAME ${T_NAME} COMMAND ${T_NAME})
+    if(T_TIMEOUT)
+        # A test that drives a hardware wait with a stalled mock timebase must
+        # fail the suite instead of blocking ctest.
+        set_tests_properties(${T_NAME} PROPERTIES TIMEOUT ${T_TIMEOUT})
+    endif()
 endfunction()
 
 # CMocka is required for the suite; detect it before the first target so every
@@ -186,7 +191,25 @@ iolink_test(NAME test_isr_consumed_timing SOURCES test_isr_consumed_timing.c
 iolink_test(NAME test_device_time_source SOURCES test_device_time_source.c
         CMOCKA NO_HELPERS)
 iolink_test(NAME test_device_requires_critical SOURCES test_device_requires_critical.c
-        CMOCKA NO_HELPERS)
+        CMOCKA NO_HELPERS TIMEOUT 30)
+# SINGLE profile: the library must not reference the critical-section hooks at
+# all, so device init succeeds without a port override. The fixture compiles
+# the sources under that profile instead of only preprocessor-probing the #if.
+# SINGLE is a BYTE/BYTE row (tools/matrix_configs.sh target_minimal): the FRAME
+# transport rejects it, so the fixture exists only for the BYTE suite.
+if(IOLINK_TEST_TRANSPORT STREQUAL "BYTE")
+    add_library(iolink_single_fixture STATIC ${IOLINK_SOURCES})
+    target_include_directories(iolink_single_fixture PUBLIC ${CMAKE_SOURCE_DIR}/include)
+    # A matrix row may pass -DIOLINK_CONCURRENCY=IOLINK_CONCURRENCY_* inside
+    # CMAKE_C_FLAGS, which lands after DEFINES but before target compile options.
+    # Cancel it first, then select SINGLE, so there is no macro-redefined error.
+    target_compile_options(iolink_single_fixture PUBLIC
+        -UIOLINK_CONCURRENCY -DIOLINK_CONCURRENCY=IOLINK_CONCURRENCY_SINGLE)
+    iolink_test(NAME test_device_single_profile
+        SOURCES test_device_requires_critical.c
+        LIBS iolink_single_fixture
+        CMOCKA NO_HELPERS TIMEOUT 30)
+endif()
 iolink_test(NAME test_phy_l6362a SOURCES test_phy_l6362a.c
         CMOCKA NO_HELPERS)
 # Board-level raw-octet PHY example (STM32G0 + L6362A) against a host mock of
@@ -202,12 +225,23 @@ iolink_test(NAME test_phy_l6362a_raw
         IOLINK_ISR_TX_MODE=IOLINK_ISR_TX_FRAME
     NO_IOLINKI
     C_STANDARD 11
-        CMOCKA NO_HELPERS)
+        CMOCKA NO_HELPERS TIMEOUT 30)
 
 # Graded concurrency-primitive contract (no cmocka dependency). The matrix
 # builds this executable under every IOLINK_CONCURRENCY profile.
 iolink_test(NAME test_port_capabilities SOURCES test_port_capabilities.c
-        CMOCKA NO_HELPERS)
+        CMOCKA NO_HELPERS TIMEOUT 30)
+# The default row is ISR; the SINGLE profile folds every primitive to a no-op
+# and must still compile and run its contract. It references only static
+# inline helpers, so it does not link the library.
+iolink_test(NAME test_port_capabilities_single
+    SOURCES test_port_capabilities.c
+    NO_IOLINKI
+    CMOCKA NO_HELPERS TIMEOUT 30)
+# Same -U/-D pair as the fixture: the matrix may define a stronger profile in
+# CMAKE_C_FLAGS, and a second -D alone would be a -Werror macro-redefined.
+target_compile_options(test_port_capabilities_single PRIVATE
+    -UIOLINK_CONCURRENCY -DIOLINK_CONCURRENCY=IOLINK_CONCURRENCY_SINGLE)
 
 # SPSC slot ring used by the ISR handoffs (no cmocka dependency).
 iolink_test(NAME test_ring SOURCES test_ring.c

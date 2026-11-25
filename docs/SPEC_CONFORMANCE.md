@@ -105,7 +105,7 @@ document by case ID, test file or test function.
 | Checksum A.1.6 (incl. ISR accumulator) | PASS | `src/crc.c` | `test_crc_vectors` |
 | Protocol constants (A.1/A.3/A.12/B.2/B.9/C.1/D.1) | PASS | `include/iolinki/protocol.h` | `test_protocol_constants` |
 | OPERATE TYPE_0 restart for non-TYPE_0 devices (Table 45 T11; SDCI_TC_0038/0049) | PASS | `dll_handle_operate_type0()` via `dll_sm_type0_read()` | `test_dll_operate_type0_read_resets`, `test_dll_operate_type0_min_cycle_time_read` |
-| ISR OPERATE → STARTUP notification remains observable before PREOPERATE | PASS | `i_startup_notification_pending`, `iolink_dll_flush_state_callbacks()` | `test_isr_startup_notification_is_not_coalesced` |
+| State notifications converge to the final steady state; the ISR-only STARTUP edge is delivered first (Table 45 T11/T12) | PASS | `iolink_dll_flush_state_callbacks()` (level compare + `i_isr_startup_pending`), `shared.i_state_seq`, `iolink_frame_rec_t::state_seq` | `test_isr_startup_indication_precedes_current_state`, `test_stale_frame_rechecks_seq_inside_commit` (`tests/test_isr_atomicity.c`) |
 | RX FRAME receives complete frames only; truncated prefixes stay in PHY | PASS | `iolink_phy_api_t::rx_frame()` contract | `test_dll_isr` / PHY integration tests |
 
 ## Identification objects (Table B.8)
@@ -164,9 +164,10 @@ hand and are not machine-checked.
   Failure > Functional-Check > Maintenance > Out-of-Spec.
 - DeviceAccessLocks bit 0 (`IOLINK_LOCK_PARAM`) blocks writes to every entry
   declared `IOLINK_OD_ACCESS_*_LOCKED`, the standard tags and DPP2 included;
-  reads are unaffected. The DS download commands are gated by bit 1
-  (`IOLINK_LOCK_DS`), not by bit 0, so downloading a locked entry is still
-  refused.
+  reads are unaffected. Bit 1 (`IOLINK_LOCK_DS`) locks the Data Storage
+  interface as a whole: `State_Property` reports `0b11` (`0x06`), every
+  `DS_Command` answers `0x8023`, and `DS_UPLOAD_REQ` is withheld while the flag
+  still sets; see [STORAGE.md §4.4](STORAGE.md#44-访问锁下的-ds-行为).
 - A StatusCode write confirms only the event slots that were presented while
   the table was frozen; events queued during the readout survive to the next
   round.
@@ -175,7 +176,10 @@ hand and are not machine-checked.
   buffer (zero-filled before the first PDout frame); PD validity travels in the
   PD status bits (A.1.5), not in an ISDU error, and B.2.23/B.2.24 do not define
   a different answer for invalid data. A device without PD answers with an
-  empty positive response.
+  empty positive response. PD-out is latest-wins: the data ISR publishes a
+  snapshot for every CRC/type-valid frame that carries PD-out and the device
+  process context takes only the newest generation, so intermediate frames may
+  be skipped.
 
 ## Deferred / known limitations
 
@@ -206,6 +210,9 @@ hand and are not machine-checked.
 - SystemCommand `Param*` codes use Table B.9 `0x01-0x06`; `0x84` is reserved.
   Pinned by `test_protocol_constants` / `test_system_commands`.
 - `PAR{M}_SETINVALID=0x40` / `PAR_SETINCONSIST=0x41` per Table C.1.
+- OD writes distinguish value-length errors per Table C.1: short `0x34`
+  (`VAL_LEN_UNDRUN`), overlong `0x33` (`VAL_LEN_OVRRUN`, also used for an
+  OctetString above `block_len`).
 - DPP1 `MinCycleTime` (0x02) is encoded as Table B.3 `time base | multiplier`
   and clamped to the 0.4 ms minimum; raw 0.1 ms units are only valid inside
   0x04-0x3F. Pinned by `test_protocol_tables`.

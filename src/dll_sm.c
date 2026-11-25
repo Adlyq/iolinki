@@ -10,6 +10,7 @@
 #include "iolinki/iolink.h"
 #include "iolinki/protocol.h"
 #include "dll_internal.h"
+#include "events_internal.h"
 #include "iolinki/internal/dll_sm.h"
 #include <string.h>
 
@@ -63,14 +64,14 @@ dll_frame_result_t dll_frame_validate(iolink_dll_main_t* ctx)
  */
 void dll_handle_frame_error(iolink_dll_main_t* ctx, dll_frame_result_t result)
 {
+    const iolink_dll_state_t state = dll_state_load(&ctx->shared);
     IOLINK_LOG_DEBUG(&ctx->shared.c_log, "frame error: result=%d state=%u", (int) result,
-                     (unsigned) ctx->shared.b_state);
+                     (unsigned) state);
     if (result == DLL_FRAME_TYPE_ERROR) {
         ctx->frame_replied_by_isr = 0U;
         ctx->shared.b_framing_errors++;
         ctx->frame_index = 0U;
-        if ((ctx->shared.b_state == IOLINK_DLL_STATE_OPERATE) ||
-            (ctx->shared.b_state == IOLINK_DLL_STATE_ESTAB_COM)) {
+        if ((state == IOLINK_DLL_STATE_OPERATE) || (state == IOLINK_DLL_STATE_ESTAB_COM)) {
             return;
         }
         DLL_DIAG_PULSE(&ctx->shared.b_events, IOLINK_DIAG_SRC_COMM_FRAMING);
@@ -217,6 +218,15 @@ static bool dll_sm_operate_page_read(iolink_dll_main_t* ctx)
             ctx->shared.b_framing_errors++;
             ctx->frame_index = 0U;
             dll_set_state(ctx, IOLINK_DLL_STATE_STARTUP);
+            if (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_STARTUP) {
+                /* 该帧入队后 ISR 已完成更新的迁移：状态写入被序号检查拒绝。
+                 * 复位请求本身仍然发生过，保留它的非状态语义（事件复位 +
+                 * ISDU 重启），而不是把整帧静默丢掉。 */
+#if IOLINK_FEATURE_EVENTS
+                iolink_events_reset_request(&ctx->shared.b_events);
+#endif
+                ctx->shared.i_isdu_restart_pending = 1U;
+            }
             return false; /* 复位路径跳过公共尾部清理 */
         }
     }
@@ -249,8 +259,9 @@ const iolink_dll_sm_cell_t* IOLINK_NULLABLE iolink_dll_sm_cell(iolink_dll_state_
  */
 bool dll_handle_valid_frame(iolink_dll_main_t* ctx)
 {
-    const bool was_establishing = (ctx->shared.b_state == IOLINK_DLL_STATE_AWAITING_COMM) ||
-                                  (ctx->shared.b_state == IOLINK_DLL_STATE_STARTUP);
+    const iolink_dll_state_t state = dll_state_load(&ctx->shared);
+    const bool was_establishing =
+        (state == IOLINK_DLL_STATE_AWAITING_COMM) || (state == IOLINK_DLL_STATE_STARTUP);
     if (!iolink_caps_has(ctx->shared.c_caps, IOLINK_CAP_COMPAT_V10_OP) &&
         dll_reject_startup_operate(ctx, was_establishing)) {
         return false;
@@ -258,7 +269,7 @@ bool dll_handle_valid_frame(iolink_dll_main_t* ctx)
     (void) was_establishing;
 
     const iolink_dll_event_t event = dll_sm_classify(ctx);
-    const iolink_dll_sm_cell_t* cell = &g_dll_sm[(uint8_t) ctx->shared.b_state][(uint8_t) event];
+    const iolink_dll_sm_cell_t* cell = &g_dll_sm[(uint8_t) state][(uint8_t) event];
     if (cell->enter_state != DLL_SM_STATE_KEEP) {
         dll_set_state(ctx, (iolink_dll_state_t) cell->enter_state);
         if (cell->enter_state == (uint8_t) IOLINK_DLL_STATE_PREOPERATE) {

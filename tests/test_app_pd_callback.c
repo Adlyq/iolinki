@@ -57,6 +57,7 @@ static const iolink_phy_api_t g_phy = {
 static int g_pd_calls;
 static uint8_t g_pd_pattern;
 static uint8_t g_pd_len;
+static bool g_pd_return = true;
 static void* g_expected_user;
 
 static bool on_pd_input(iolink_app_t* IOLINK_NULLABLE self, uint8_t* data)
@@ -64,7 +65,7 @@ static bool on_pd_input(iolink_app_t* IOLINK_NULLABLE self, uint8_t* data)
     assert_ptr_equal(self, g_expected_user);
     g_pd_calls++;
     (void) memset(data, g_pd_pattern, g_pd_len);
-    return true;
+    return g_pd_return;
 }
 
 static void make_config(iolink_device_config_t* cfg, iolink_device_app_t* app,
@@ -154,6 +155,44 @@ static void test_callback_path_selected_by_presence(void** state)
     assert_int_equal(test_pd_in_buf_const(dll, active)[test_od_width(dll) + 1U], 0xA5U);
 }
 
+/* on_pd_input() 的返回值就是线上 PD valid 位：false 与 true 各驱动一个
+ * OPERATE 周期，断言发布字跟随回调结果（而不是恒为 true）。 */
+static void test_callback_pd_valid_follows_return_value(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t ctx;
+    iolink_device_config_t cfg;
+    iolink_device_app_t app;
+
+    g_pd_calls = 0;
+    g_pd_pattern = 0x3CU;
+    g_pd_len = 2U;
+    g_pd_return = false;
+    static int user_sentinel;
+    g_expected_user = &user_sentinel;
+    make_config(&cfg, &app, on_pd_input);
+    assert_int_equal(iolink_device_init(&ctx, &cfg), 0);
+
+    test_dll_set_state(test_dll(&ctx), IOLINK_DLL_STATE_OPERATE);
+    iolink_device_process(&ctx);
+    assert_int_equal(g_pd_calls, 1);
+    assert_false(test_pd_valid(test_dll(&ctx)));
+    const iolink_dll_main_t* dll = test_dll_const(&ctx);
+    uint8_t active = test_pd_active(dll);
+    assert_int_equal(test_pd_in_buf_const(dll, active)[test_od_width(dll)], 0x3CU);
+    assert_int_equal(test_pd_in_buf_const(dll, active)[test_od_width(dll) + 1U], 0x3CU);
+
+    /* 同一个实例、同一个回调，只翻转返回值：新一代必须报告 valid。 */
+    g_pd_pattern = 0xC3U;
+    g_pd_return = true;
+    iolink_device_process(&ctx);
+    assert_int_equal(g_pd_calls, 2);
+    assert_true(test_pd_valid(test_dll(&ctx)));
+    active = test_pd_active(dll);
+    assert_int_equal(test_pd_in_buf_const(dll, active)[test_od_width(dll)], 0xC3U);
+    assert_int_equal(test_pd_in_buf_const(dll, active)[test_od_width(dll) + 1U], 0xC3U);
+}
+
 static void test_build_profile_is_consistent(void** state)
 {
     (void) state;
@@ -178,6 +217,7 @@ int main(void)
         cmocka_unit_test(test_build_profile_is_consistent),
         cmocka_unit_test(test_polling_path_without_callback),
         cmocka_unit_test(test_callback_path_selected_by_presence),
+        cmocka_unit_test(test_callback_pd_valid_follows_return_value),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

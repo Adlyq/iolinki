@@ -65,8 +65,8 @@ bool dll_type_allowed(const iolink_dll_shared_t* ctx, const uint8_t* frame)
     const uint8_t ch = (uint8_t) (frame[0] & IOLINK_MC_COMM_CHANNEL_MASK);
     uint8_t exp_type = IOLINK_MSEQ_TYPE_0;
 
-    if ((ctx->b_state == IOLINK_DLL_STATE_OPERATE) ||
-        (ctx->b_state == IOLINK_DLL_STATE_ESTAB_COM)) {
+    const iolink_dll_state_t state = dll_state_load(ctx);
+    if ((state == IOLINK_DLL_STATE_OPERATE) || (state == IOLINK_DLL_STATE_ESTAB_COM)) {
         if ((ch == IOLINK_MC_CHANNEL_PAGE) && (rx_type == IOLINK_MSEQ_TYPE_0)) {
             return true;
         }
@@ -83,8 +83,8 @@ bool dll_type_allowed(const iolink_dll_shared_t* ctx, const uint8_t* frame)
  */
 uint8_t dll_expected_type_bits(const iolink_dll_shared_t* ctx)
 {
-    if ((ctx->b_state == IOLINK_DLL_STATE_OPERATE) ||
-        (ctx->b_state == IOLINK_DLL_STATE_ESTAB_COM)) {
+    const iolink_dll_state_t state = dll_state_load(ctx);
+    if ((state == IOLINK_DLL_STATE_OPERATE) || (state == IOLINK_DLL_STATE_ESTAB_COM)) {
         return dll_mseq_type_bits(ctx->c_m_seq_type);
     }
     return IOLINK_MSEQ_TYPE_0;
@@ -276,7 +276,7 @@ void dll_protocol_error_to_startup(iolink_dll_main_t* ctx)
     ctx->shared.b_fallback_count = 0U;
     ctx->invalid_frames++;
     ctx->frame_index = 0U;
-    if (ctx->shared.b_state != IOLINK_DLL_STATE_STARTUP) {
+    if (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_STARTUP) {
         dll_set_state(ctx, IOLINK_DLL_STATE_STARTUP);
     }
 }
@@ -384,12 +384,13 @@ bool dll_apply_master_command(iolink_dll_shared_t* ctx, uint8_t cmd)
     }
     if (cmd == IOLINK_CMD_DEVICE_STARTUP) {
         /* 协议错误记账（invalid_frames/frame_index）与 STARTUP 迁移都是
-         * 主上下文字段：只登记一次性请求，本帧应答仍按计划发出。 */
-        ctx->i_isr_device_startup_requested = 1U;
+         * 主上下文字段：只累计待处理请求，本帧应答仍按计划发出。计数
+         * 而不是单 bit，主泵据此逐个完成记账。 */
+        ctx->i_isr_device_startup_requested = (uint16_t) (ctx->i_isr_device_startup_requested + 1U);
         return true;
     }
-    iolink_dll_state_t target = ctx->b_state;
-    if (!dll_master_command_target(cmd, ctx->b_state, &target)) {
+    iolink_dll_state_t target = dll_state_load(ctx);
+    if (!dll_master_command_target(cmd, dll_state_load(ctx), &target)) {
         return true;
     }
     ctx->b_fallback_clear_request = 1U;
@@ -399,7 +400,7 @@ bool dll_apply_master_command(iolink_dll_shared_t* ctx, uint8_t cmd)
     else if (cmd == IOLINK_CMD_DEVICE_OPERATE) {
         dll_pd_valid_command_isr(ctx, false);
     }
-    if (target != ctx->b_state) {
+    if (target != dll_state_load(ctx)) {
         dll_set_state_shared(ctx, target);
     }
     return true;
@@ -415,22 +416,30 @@ bool dll_apply_master_command_main(iolink_dll_main_t* ctx, uint8_t cmd)
     if (cmd == IOLINK_CMD_FALLBACK) {
         return false;
     }
+    /* 该帧入队后 ISR 可能已完成更新的迁移：状态与 PD 有效位副作用已被
+     * ISR 取代，但计数、`b_fallback_clear_request` 等非状态副作用仍必须
+     * 执行。比较在每次状态写入前重做（见 dll_set_state()）。 */
+    const bool stale = dll_frame_state_stale(ctx);
     if (cmd == IOLINK_CMD_DEVICE_STARTUP) {
+        /* 协议错误记账保留；STARTUP 写入本身由 dll_set_state() 按序号拒绝。 */
         dll_protocol_error_to_startup(ctx);
         return true;
     }
-    iolink_dll_state_t target = ctx->shared.b_state;
-    if (!dll_master_command_target(cmd, ctx->shared.b_state, &target)) {
+    iolink_dll_state_t target = dll_state_load(&ctx->shared);
+    if (!dll_master_command_target(cmd, dll_state_load(&ctx->shared), &target)) {
         return true;
     }
     ctx->shared.b_fallback_clear_request = 1U;
+    if (stale) {
+        return true;
+    }
     if (cmd == IOLINK_CMD_PROCESS_DATA_OPERATE) {
         dll_pd_valid_command(ctx, true);
     }
     else if (cmd == IOLINK_CMD_DEVICE_OPERATE) {
         dll_pd_valid_command(ctx, false);
     }
-    if (target != ctx->shared.b_state) {
+    if (target != dll_state_load(&ctx->shared)) {
         dll_set_state(ctx, target);
     }
     return true;
@@ -862,15 +871,21 @@ bool dll_frame_drop_if_stopped(iolink_dll_main_t* ctx)
     if (ctx->back_to_box_pending && (ctx->back_to_box_cycles >= 3U)) {
         /* 10.7.5：在至少 3 个 MasterCycle 之后，设备停止并禁用
            通信和输出驱动器，直到下次上电。 */
-        ctx->back_to_box_pending = false;
         dll_set_state(ctx, IOLINK_DLL_STATE_COMM_DISABLED);
+        if (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_COMM_DISABLED) {
+            /* 旧邮箱帧的状态写入已被 ISR 的更新迁移取代：不得关闭 PHY，
+             * 保留 pending 让下一帧重试。 */
+            ctx->frame_index = 0U;
+            return true;
+        }
+        ctx->back_to_box_pending = false;
         if ((ctx->shared.c_phy != NULL) && (ctx->shared.c_phy->set_mode != NULL)) {
             ctx->shared.c_phy->set_mode(ctx->shared.c_phy->self, IOLINK_PHY_MODE_INACTIVE);
         }
         ctx->frame_index = 0U;
         return true;
     }
-    if (ctx->shared.b_state == IOLINK_DLL_STATE_COMM_DISABLED) {
+    if (dll_state_load(&ctx->shared) == IOLINK_DLL_STATE_COMM_DISABLED) {
         /* 通信已停止，直到下次上电（10.7.5）。 */
         ctx->frame_index = 0U;
         return true;

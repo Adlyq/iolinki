@@ -29,4 +29,14 @@ bool dll_isr_plan_execute(iolink_dll_shared_t* shared, const iolink_reply_plan_t
 void dll_isr_drain(iolink_dll_shared_t* shared);
 void dll_isr_tx_step(iolink_dll_shared_t* shared);
 
+/**
+ * @brief 主上下文回收 PD-in 发送租约（TX FRAME）。
+ *
+ * `b_pd_in_captured` 的捕获与释放共用临界区：ISR 在启动长应答前于临界区内
+ * 记录捕获槽，主上下文只有在线路空闲时才在同一边界内清回 0xFF。没有
+ * `tx_busy()` 的 PHY 无法观测传输结束，租约保持到下一次捕获，由 3 个
+ * PD-in 缓冲区吸收（见 `IOLINK_PD_IN_BUFFERS`）。
+ */
+void dll_pd_lease_reclaim(iolink_dll_shared_t* shared);
+
 #endif /* IOLINK_DLL_ISR_INTERNAL_H */

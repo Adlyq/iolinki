@@ -239,24 +239,42 @@ static void drain_tx(void)
 }
 
 /* 读取捕获长度即算一次查看：每次读取消费一次尚未查看的交付，
- * group teardown 核对"交付 == 查看"。 */
+ * group teardown 核对"交付 == 查看"。没有新交付时返回 0（B1），绝不把
+ * 上一帧的长度当成本次应答。 */
 static size_t tx_observed_len(void)
 {
-    if (s_tx_asserted < s_tx_delivered) {
-        s_tx_asserted++;
+    if (s_tx_asserted >= s_tx_delivered) {
+        return 0U;
     }
+    s_tx_asserted++;
     return s_tx_n;
 }
 
+/** @brief 单字节页读应答的 CKS：flags | checksum6(acc ^ flags)，A.1.6。 */
+static uint8_t expected_page_cks(uint8_t page, uint8_t flags)
+{
+    const uint8_t acc = (uint8_t) (0x52U ^ page);
+    return (uint8_t) (flags | test_expected_checksum6_from_acc((uint8_t) (acc ^ flags)));
+}
+
 /**
- * @brief OPERATE / Type-0 读帧：命中 CONSUME 计划，由 ISR 完全消费。
+ * @brief OPERATE / Type-0 页读帧（地址 0x04 = RevisionID）：命中 CONSUME
+ * 计划，由 ISR 完全消费。
  *
- * @return true 表示 ISR 已应答且帧未进入邮箱。
+ * B7/B2：读非 0 地址，并用表 B.1 的独立字面量核对完整应答
+ * {0x11 (MajorRev 1 / MinorRev 1), CKS}，而不是从被测访问器推导期望。
+ *
+ * @return true 表示 ISR 已应答（字节与 CKS 正确）且帧未进入邮箱。
  */
 static bool run_consumed_page_read(void)
 {
+#if IOLINK_FEATURE_EVENTS
+    /* 本用例不考察事件标志：读帧前清空事件队列，使 CKS 的状态位可预测，
+     * 从而按单一精确值校验完整应答。 */
+    iolink_events_reset(test_events_ctx(test_dll_main(&s_dll)));
+#endif
     uint8_t frame[2];
-    make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_PAGE | 0x02U), IOLINK_MSEQ_TYPE_0,
+    make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_PAGE | 0x04U), IOLINK_MSEQ_TYPE_0,
                frame, sizeof(frame));
     feed(frame, sizeof(frame));
     const uint8_t seq_before = test_isr_consumed_seq(test_dll_main_const(&s_dll));
@@ -264,7 +282,11 @@ static bool run_consumed_page_read(void)
     drain_tx();
     /* 读取捕获长度即算一次查看：teardown 要求每次交付都被查看过。 */
     const size_t tx_len = tx_observed_len();
-    return (tx_len == 2U) &&
+    const uint8_t expected_page = 0x11U; /* IOLINK_REVISION_ID_1_1 */
+    /* 事件队列已清空，PD 有效（bit6 = 0），因此 CKS 是单一精确值：
+     * flags=0，CKS = checksum6(acc ^ 0)。 */
+    const uint8_t expected_ck = expected_page_cks(expected_page, 0x00U);
+    return (tx_len == 2U) && (s_tx_q[0] == expected_page) && (s_tx_q[1] == expected_ck) &&
            (test_isr_consumed_seq(test_dll_main_const(&s_dll)) == (uint8_t) (seq_before + 1U)) &&
            iolink_ring_is_empty(test_in_frame_ring_const(test_dll_main_const(&s_dll)));
 }
@@ -302,6 +324,9 @@ static void init_operate_type0(void)
     s_now_us = ((uint64_t) 0x1ULL << 32) + 5000000ULL;
     test_set_last_activity_ms(test_dll_main(&s_dll), (uint32_t) (s_now_us / 1000U));
     iolink_dll_publish_reply_plans(&s_dll.main);
+    /* DPP1 映像由主泵构建并按 seqlock 发布；先跑一轮主泵，页读才有稳定
+     * 的页字节可读（ISR 侧只读，不重建）。 */
+    iolink_dll_process(&s_dll.main);
 }
 
 /** @brief 主泵一轮：消费交接时间戳并完成 T_CYCLE/T_REN 记账。 */

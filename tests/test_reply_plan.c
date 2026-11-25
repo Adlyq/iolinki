@@ -188,13 +188,45 @@ static void tx_reset(void)
 }
 
 /* 读取捕获长度即算一次查看：每次读取消费一次尚未查看的交付，
- * group teardown 核对"交付 == 查看"。 */
+ * group teardown 核对"交付 == 查看"。没有新交付时返回 0，因此
+ * "本帧无应答" 与 "残留上一帧长度" 不会混淆。 */
 static size_t tx_observed_len(void)
 {
-    if (s_tx_asserted < s_tx_delivered) {
-        s_tx_asserted++;
+    if (s_tx_asserted >= s_tx_delivered) {
+        return 0U;
     }
+    s_tx_asserted++;
     return s_tx_n;
+}
+
+/* 断言完整应答字节（长度 + 内容），并消费一次交付。 */
+static void assert_tx_bytes(const uint8_t* expected, size_t len)
+{
+    const size_t observed = tx_observed_len();
+    if (observed != len) {
+        print_message("assert_tx_bytes: expected %zu bytes, observed %zu\n", len, observed);
+        for (size_t i = 0U; i < observed; i++) {
+            print_message(" %02X", (unsigned) s_tx_q[i]);
+        }
+        print_message("\n");
+    }
+    assert_int_equal(observed, len);
+    assert_memory_equal(s_tx_q, expected, len);
+}
+
+/* Type-0 应答字节：CKS = flags | checksum6(payload, flags)。 */
+static void make_type0_read_reply(uint8_t payload, uint8_t flags, uint8_t out[2])
+{
+    out[0] = payload;
+    out[1] = flags;
+    out[1] = (uint8_t) (out[1] | test_expected_checksum6(out, 2U));
+}
+
+/* CKS-only ACK（Figure A.5）：CKS = flags | checksum6(flags)。 */
+static void make_cks_only_reply(uint8_t flags, uint8_t out[1])
+{
+    out[0] = flags;
+    out[0] = (uint8_t) (out[0] | test_expected_checksum6(out, 1U));
 }
 
 static void plan_request_service(iolink_app_t* IOLINK_NULLABLE self)
@@ -479,8 +511,10 @@ static int test_type0_page_write_is_answered(void)
     feed(wr, sizeof(wr), 0U);
     test_isr_pump(s_main());
     drain_tx();
-    if (tx_observed_len() != 1U) {
-        return 1; /* 仅 CKS */
+    {
+        uint8_t ack[1];
+        make_cks_only_reply(0U, ack);
+        assert_tx_bytes(ack, sizeof(ack)); /* 仅 CKS，精确字节 */
     }
     if (test_isr_plan_misses(s_main_const()) != 0U) {
         return 2;
@@ -513,8 +547,10 @@ static int test_type0_page_write_is_answered(void)
     feed(rd, sizeof(rd), 0U);
     test_isr_pump(s_main());
     drain_tx();
-    if ((tx_observed_len() != 2U) || (s_tx_q[0] != 0x4FU)) {
-        return 6;
+    {
+        uint8_t reply[2];
+        make_type0_read_reply(0x4FU, 0U, reply);
+        assert_tx_bytes(reply, sizeof(reply)); /* DPP1 字节 + CKS 全量 */
     }
 
     /* 诊断写（事件确认）同样由 ISR 确认，帧仍进邮箱由主泵应用。 */
@@ -527,8 +563,10 @@ static int test_type0_page_write_is_answered(void)
     feed(dw, sizeof(dw), 0U);
     test_isr_pump(s_main());
     drain_tx();
-    if (tx_observed_len() != 1U) {
-        return 7;
+    {
+        uint8_t ack[1];
+        make_cks_only_reply(0U, ack);
+        assert_tx_bytes(ack, sizeof(ack));
     }
     if (test_isr_plan_misses(s_main_const()) != 0U) {
         return 8;
@@ -706,9 +744,12 @@ static int test_isdu_write_retry_storm_is_deduped(void)
     }
 
     if ((test_isdu_ctx_const(s_main())->req_idx != 4U) ||
-        (test_isdu_ctx_const(s_main())->req_buf[1] != 0x10U) ||
+        (test_isdu_ctx_const(s_main())->req_total != 4U) ||
         (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_COMPLETE)) {
         return 3; /* 重发没有推进位置，也没有覆盖已接受的 COUNT1 */
+    }
+    if (memcmp(test_isdu_ctx_const(s_main())->req_buf, octets, sizeof(octets)) != 0) {
+        return 3; /* 完整请求缓冲必须与主站发送的 4 个八位组一致 */
     }
 
     /* 主泵接管并执行：请求被 ack，应答就绪。 */
@@ -1060,8 +1101,10 @@ static int test_isdu_write_invalidates_read_view(void)
     feed(wr, sizeof(wr), 0U);
     test_isr_pump(s_main());
     drain_tx();
-    if (tx_observed_len() != 2U) {
-        return 18;
+    {
+        uint8_t reply[2];
+        make_type0_read_reply(0x5AU, 0U, reply); /* [PD-in][CKS] */
+        assert_tx_bytes(reply, sizeof(reply));
     }
     if ((test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_IDLE) ||
         (test_isdu_write_gen(s_main_const()) != (gen_after_apply + 1U)) ||
@@ -1081,6 +1124,10 @@ static int test_isdu_write_invalidates_read_view(void)
     iolink_dll_process(&s_dll.main);
     if (test_isdu_write_gen_applied(s_main_const()) != test_isdu_write_gen(s_main_const())) {
         return 21;
+    }
+    /* RESPONSE_READY 被 ABORT 作废后，主泵必须发布空读视图（无服务）。 */
+    if (IOLINK_ISDU_PUB_LEN(test_isdu_published(s_main_const())) != 0U) {
+        return 22;
     }
     return 0;
 }
@@ -1219,16 +1266,18 @@ static int test_read_reset_keeps_write_entry(void)
 {
     init_preoperate();
 
-    /* 1. Type-0 ISDU 读 IDLE：ISR 回 0x00 并置读传输层复位请求。 */
-    uint8_t idle_rd[2];
-    make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_IDLE),
-               IOLINK_MSEQ_TYPE_0, idle_rd, sizeof(idle_rd));
+    /* 1. Type-0 ISDU 读 ABORT：ISR 回 [0x00][CKS] 并置读传输层复位请求。 */
+    uint8_t abort_rd[2];
+    make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_ABORT),
+               IOLINK_MSEQ_TYPE_0, abort_rd, sizeof(abort_rd));
     tx_reset();
-    feed(idle_rd, sizeof(idle_rd), 0U);
+    feed(abort_rd, sizeof(abort_rd), 0U);
     test_isr_pump(s_main());
     drain_tx();
-    if ((tx_observed_len() != 2U) || (s_tx_q[0] != 0x00U)) {
-        return 1;
+    {
+        uint8_t reply[2];
+        make_type0_read_reply(0x00U, 0U, reply);
+        assert_tx_bytes(reply, sizeof(reply));
     }
     if (test_isdu_read_reset(s_main_const()) == 0U) {
         return 2;
@@ -1244,8 +1293,10 @@ static int test_read_reset_keeps_write_entry(void)
     feed(start, sizeof(start), 1U);
     test_isr_pump(s_main());
     drain_tx();
-    if (tx_observed_len() == 0U) {
-        return 3; /* 写段必须被 ISR ACK */
+    {
+        uint8_t ack[1];
+        make_cks_only_reply(0U, ack);
+        assert_tx_bytes(ack, sizeof(ack)); /* 写段必须被 ISR ACK，且 CKS 精确 */
     }
     if ((test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_RECEPTION) ||
         (test_isdu_ctx_const(s_main())->req_total != 4U)) {
@@ -1271,8 +1322,10 @@ static int test_read_reset_keeps_write_entry(void)
         feed(count, sizeof(count), 1U);
         test_isr_pump(s_main());
         drain_tx();
-        if (tx_observed_len() == 0U) {
-            return 7;
+        {
+            uint8_t ack[1];
+            make_cks_only_reply(0U, ack);
+            assert_tx_bytes(ack, sizeof(ack));
         }
     }
     if ((test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_COMPLETE) ||
@@ -1468,11 +1521,18 @@ static int test_tx_without_done_hook(void)
     feed_process_read();
     test_isr_pump(s_main());
     drain_tx();
-    if (tx_observed_len() != 3U) {
-        return 2; /* OD 占位 + PD-in 1 + CKS */
+    /* 该变体没有 tx_done，"交付"无法完成；但字节已经在线路上，
+     * 直接检查整帧内容（OD 占位 + PD-in 1 + CKS）。 */
+    if (s_tx_n != 3U) {
+        return 2;
     }
     if ((s_tx_q[0] != 0x00U) || (s_tx_q[1] != 0x5AU)) {
         return 3;
+    }
+    {
+        uint8_t reply[3] = {0x00U, 0x5AU, 0x00U};
+        reply[2] = (uint8_t) (reply[2] | test_expected_checksum6(reply, sizeof(reply)));
+        assert_memory_equal(s_tx_q, reply, sizeof(reply));
     }
     if (test_isr_plan_misses(s_main_const()) != 0U) {
         return 4;
@@ -1519,8 +1579,10 @@ static int test_isdu_flowctrl_gap_aborts_and_counts(void)
     feed(wr, sizeof(wr), 0U);
     test_isr_pump(s_main());
     drain_tx();
-    if (tx_observed_len() != 2U) {
-        return 1;
+    {
+        uint8_t reply[2];
+        make_type0_read_reply(0x5AU, 0U, reply); /* [PD-in][CKS] */
+        assert_tx_bytes(reply, sizeof(reply));
     }
     if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_RECEPTION) {
         return 2;
@@ -1532,8 +1594,10 @@ static int test_isdu_flowctrl_gap_aborts_and_counts(void)
     feed(wr, sizeof(wr), 0U);
     test_isr_pump(s_main());
     drain_tx();
-    if (tx_observed_len() != 2U) {
-        return 3;
+    {
+        uint8_t reply[2];
+        make_type0_read_reply(0x5AU, 0U, reply);
+        assert_tx_bytes(reply, sizeof(reply));
     }
     if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_IDLE) {
         return 4;
@@ -1546,6 +1610,42 @@ static int test_isdu_flowctrl_gap_aborts_and_counts(void)
     iolink_dll_get_stats(&s_dll.main, &stats);
     if (stats.isdu_flowctrl_aborts != 1U) {
         return 6;
+    }
+
+    /* 主泵消费这次中止：写实例退休，读视图保持"无服务"。 */
+    iolink_dll_process(&s_dll.main);
+    drain_tx();
+    if (test_isdu_write_gen_applied(s_main_const()) != test_isdu_write_gen(s_main_const())) {
+        return 7;
+    }
+    if (IOLINK_ISDU_PUB_LEN(test_isdu_published(s_main_const())) != 0U) {
+        return 8;
+    }
+    if ((test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_IDLE) ||
+        (test_isdu_ctx_const(s_main())->req_idx != 0U)) {
+        return 9;
+    }
+
+    /* 恢复：同一主站随后发来的完整请求仍被逐段确认并执行。 */
+    for (uint8_t i = 0U; i < 4U; i++) {
+        make_isdu_write_segment(wr, (i == 0U) ? (uint8_t) IOLINK_FLOWCTRL_START : i, octets[i]);
+        tx_reset();
+        feed(wr, sizeof(wr), 0U);
+        test_isr_pump(s_main());
+        drain_tx();
+        uint8_t reply[2];
+        make_type0_read_reply(0x5AU, 0U, reply);
+        assert_tx_bytes(reply, sizeof(reply));
+    }
+    if (test_isdu_ctx_const(s_main())->stage_state != IOLINK_ISDU_STAGE_COMPLETE) {
+        return 10;
+    }
+    iolink_dll_process(&s_dll.main);
+    if (test_isdu_ctx_const(s_main())->state != ISDU_STATE_RESPONSE_READY) {
+        return 11;
+    }
+    if (IOLINK_ISDU_PUB_LEN(test_isdu_published(s_main_const())) == 0U) {
+        return 12;
     }
     return 0;
 }

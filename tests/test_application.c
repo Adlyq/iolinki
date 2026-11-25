@@ -133,10 +133,11 @@ static void test_app_callbacks_lifecycle(void** state)
        状态变化钩子也会触发。 */
     assert_true(g_cb_preoperate >= 1);
 
-    if (iolink_device_get_state(&dev.ctx) == IOLINK_DLL_STATE_OPERATE) {
-        assert_true(g_cb_operate >= 1);
-        assert_true(g_cb_pd_output >= 1);
-    }
+    /* OPERATE 是 on_operate 与 on_pd_output 的前置条件：move_to_operate_ctx()
+       已在握手中断言 OPERATE，这里不用条件分支掩盖“没进 OPERATE”。 */
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
+    assert_true(g_cb_operate >= 1);
+    assert_true(g_cb_pd_output >= 1);
 
     /* 在用户已配置的情况下重新初始化：init 阶段的
      * on_startup() 也必须把用户传进去（不只是迁移钩子）。
