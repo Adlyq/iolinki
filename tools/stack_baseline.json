@@ -1,8 +1,9 @@
 {
   "allocators": [],
-  "combined": 1360,
+  "combined": 1376,
   "flags": "-std=c99 -Os -fstack-usage -fcallgraph-info=su",
   "indirect_call_functions": [
+    "device_pump_delay_ms",
     "dll_frame_drop_if_stopped",
     "dll_handle_fallback_command",
     "dll_handle_frame_error",
@@ -42,6 +43,7 @@
     "src/data_storage.c:ds_clear_upload_flag",
     "src/device.c:device_state_cb",
     "src/dll.c:dll_time_us",
+    "src/dll.c:dll_timer_sync_master_lost",
     "src/dll.c:dll_timers_dispatch.part.0",
     "src/dll_frame.c:dll_time_us",
     "src/dll_isr.c:dll_isr_touch_activity",
@@ -56,17 +58,18 @@
     "src/phy_tiol112.c:set_cq",
     "src/phy_tiol112.c:set_mode"
   ],
-  "isr_max": 528,
+  "isr_max": 512,
   "isr_path": [
     "iolink_device_process_isr",
     "iolink_dll_process_isr",
     "dll_isr_drain",
     "dll_isr_plan_execute",
-    "dll_apply_master_command",
-    "dll_set_state",
-    "iolink_dll_flush_state_callbacks",
-    "iolink_events_reset",
-    "iolink_diag_reset"
+    "src/dll_isr.c:dll_isr_plan_source",
+    "iolink_isdu_dp_page1_read_range",
+    "dp_page1_ensure",
+    "src/isdu_cmd.c:dp_page1_refresh",
+    "src/isdu_cmd.c:build_direct_param_page1",
+    "iolink_dll_compute_min_cycle_time"
   ],
   "isr_roots": [
     "iolink_device_process_isr",
@@ -74,7 +77,7 @@
     "iolink_dll_on_rx_timeout",
     "iolink_dll_on_stack_tick"
   ],
-  "main_max": 832,
+  "main_max": 864,
   "main_path": [
     "iolink_device_process",
     "iolink_dll_process",

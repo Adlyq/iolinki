@@ -136,6 +136,7 @@ SOURCES = [
     "src/data_storage.c",
     "src/device_info.c",
     "src/device.c",
+    "src/pump_schedule.c",
     "src/phy_generic.c",
 ]
 

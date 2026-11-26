@@ -215,6 +215,7 @@ PROBE_SOURCES=(
     src/isdu_cmd.c
     src/isdu_ds.c
     src/device.c
+    src/pump_schedule.c
     src/capability.c
     src/profile.c
     src/data_storage.c
