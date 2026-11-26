@@ -225,7 +225,7 @@ static bool dll_sm_operate_page_read(iolink_dll_main_t* ctx)
 #if IOLINK_FEATURE_EVENTS
                 iolink_events_reset_request(&ctx->shared.b_events);
 #endif
-                ctx->shared.i_isdu_restart_pending = 1U;
+                ctx->shared.b_isdu_restart_pending = 1U;
             }
             return false; /* 复位路径跳过公共尾部清理 */
         }

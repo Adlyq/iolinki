@@ -122,13 +122,13 @@ static inline void test_isr_set_state(iolink_dll_main_t* dll, iolink_dll_state_t
 /** @brief 当前状态迁移序号（自由计数）。 */
 static inline uint16_t test_state_seq(const iolink_dll_main_t* dll)
 {
-    return dll->shared.i_state_seq;
+    return dll->shared.b_state_seq;
 }
 
 /** @brief 覆盖状态迁移序号（白盒：构造旧邮箱帧/回绕前置条件）。 */
 static inline void test_set_state_seq(iolink_dll_main_t* dll, uint16_t seq)
 {
-    dll->shared.i_state_seq = seq;
+    dll->shared.b_state_seq = seq;
 }
 
 /* =====================================================================
@@ -425,13 +425,13 @@ static inline uint8_t test_isdu_read_reset(const iolink_dll_main_t* dll)
 /** @brief 覆盖 "ISDU 重启待处理" 标志。 */
 static inline void test_set_isdu_restart_pending(iolink_dll_main_t* dll, uint8_t pending)
 {
-    dll->shared.i_isdu_restart_pending = pending;
+    dll->shared.b_isdu_restart_pending = pending;
 }
 
 /** @brief ISR 触发的 ISDU 重启请求（ISR -> 主泵，一次性）。 */
 static inline uint8_t test_isdu_restart_pending(const iolink_dll_main_t* dll)
 {
-    return dll->shared.i_isdu_restart_pending;
+    return dll->shared.b_isdu_restart_pending;
 }
 
 /* =====================================================================

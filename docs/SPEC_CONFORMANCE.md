@@ -105,7 +105,7 @@ document by case ID, test file or test function.
 | Checksum A.1.6 (incl. ISR accumulator) | PASS | `src/crc.c` | `test_crc_vectors` |
 | Protocol constants (A.1/A.3/A.12/B.2/B.9/C.1/D.1) | PASS | `include/iolinki/protocol.h` | `test_protocol_constants` |
 | OPERATE TYPE_0 restart for non-TYPE_0 devices (Table 45 T11; SDCI_TC_0038/0049) | PASS | `dll_handle_operate_type0()` via `dll_sm_type0_read()` | `test_dll_operate_type0_read_resets`, `test_dll_operate_type0_min_cycle_time_read` |
-| State notifications converge to the final steady state; the ISR-only STARTUP edge is delivered first (Table 45 T11/T12) | PASS | `iolink_dll_flush_state_callbacks()` (level compare + `i_isr_startup_pending`), `shared.i_state_seq`, `iolink_frame_rec_t::state_seq` | `test_isr_startup_indication_precedes_current_state`, `test_stale_frame_rechecks_seq_inside_commit` (`tests/test_isr_atomicity.c`) |
+| State notifications converge to the final steady state; the ISR-only STARTUP edge is delivered first (Table 45 T11/T12) | PASS | `iolink_dll_flush_state_callbacks()` (level compare + `i_isr_startup_pending`), `shared.b_state_seq`, `iolink_frame_rec_t::state_seq` | `test_isr_startup_indication_precedes_current_state`, `test_stale_frame_rechecks_seq_inside_commit` (`tests/test_isr_atomicity.c`) |
 | RX FRAME receives complete frames only; truncated prefixes stay in PHY | PASS | `iolink_phy_api_t::rx_frame()` contract | `test_dll_isr` / PHY integration tests |
 
 ## Identification objects (Table B.8)

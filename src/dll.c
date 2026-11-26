@@ -291,7 +291,7 @@ void dll_set_state_shared(iolink_dll_shared_t* shared, iolink_dll_state_t new_st
 #if IOLINK_FEATURE_EVENTS
         iolink_events_reset_request(&shared->b_events);
 #endif
-        shared->i_isdu_restart_pending = 1U;
+        shared->b_isdu_restart_pending = 1U;
         /* 半截写请求随重启作废：否则恢复后的分段继续拿旧的
          * `last_flowctrl` 比较，会把每一段都判成乱序。已收齐但主泵尚未
          * 认领的那条不动——它仍由同轮 `iolink_isdu_process()` 执行。 */
@@ -357,7 +357,7 @@ void dll_set_state(iolink_dll_main_t* ctx, iolink_dll_state_t new_state)
  *  - 进入 STARTUP：立即应用事件复位并作废在途 ISDU 写/读传输层。
  *
  * 若 ISR 在两次主泵调用之间连续迁移（例如 STARTUP -> PREOPERATE），
- * STARTUP 的复位请求仍由 `i_isdu_restart_pending` 与事件引擎的复位请求
+ * STARTUP 的复位请求仍由 `b_isdu_restart_pending` 与事件引擎的复位请求
  * 携带，本函数只看最终状态。
  */
 void dll_sync_isr_state_side_effects(iolink_dll_main_t* ctx)
@@ -1043,11 +1043,11 @@ static void dll_process_body(iolink_dll_main_t* ctx)
     dll_apply_isr_consumed_frame(ctx);
     dll_apply_isr_deadline_requests(ctx);
 
-    if (ctx->shared.i_isdu_restart_pending != 0U) {
+    if (ctx->shared.b_isdu_restart_pending != 0U) {
         /* ISR 触发的重启：未收齐的写请求作废（已收齐的仍由本轮处理），
          * 读传输层回到 Idle——否则重启前的 RESPONSE_READY 视图会被重新
          * 发布，主站新一轮的读 START 拿到上一轮的应答。 */
-        ctx->shared.i_isdu_restart_pending = 0U;
+        ctx->shared.b_isdu_restart_pending = 0U;
         isdu_abandon_write(&ctx->shared.b_isdu);
         isdu_read_reset(&ctx->shared.b_isdu);
     }

@@ -1,7 +1,7 @@
 struct,field,category,writer,reader,note
 iolink_dll_shared_t,c_isr,c_,init,both,组装箱绑定；init 写入后两个上下文只读该指针
 iolink_dll_shared_t,b_state,b_,both,both,当前 DLL 状态；两个上下文都会迁移
-iolink_dll_shared_t,i_state_seq,i_,both,both,状态迁移序号；每次 b_state 变化时在临界区内自增，帧邮箱记录携带快照用于拒绝旧帧状态写入
+iolink_dll_shared_t,b_state_seq,b_,both,both,状态迁移序号；每次 b_state 变化时在临界区内自增，帧邮箱记录携带快照用于拒绝旧帧状态写入
 iolink_dll_shared_t,i_isr_isdu_write_gen,i_,isr,main,ISR 发布已接受的写 START/ABORT 序号
 iolink_dll_shared_t,c_phy,c_,init,both,已绑定的 PHY API；两个上下文只读
 iolink_dll_shared_t,c_caps,c_,init,both,实例能力位；init 解析后只读
@@ -15,7 +15,7 @@ iolink_dll_shared_t,i_isr_dsio_clear,i_,isr,main,启动探测一次性握手；�
 iolink_dll_shared_t,i_isr_fallback_pending,i_,isr,main,ISR 接受 FALLBACK 的一次性请求；主泵清除
 iolink_dll_shared_t,b_fallback_clear_request,b_,both,main,已应用非 FALLBACK 命令；主泵清 0 并取消 T_FBD
 iolink_dll_shared_t,i_isr_cycle_served,i_,isr,main,ISR 已服务一个周期的交接标志；主泵清除
-iolink_dll_shared_t,i_isdu_restart_pending,i_,isr,main,ISR 进入 STARTUP 的复位请求；主泵消费并清除
+iolink_dll_shared_t,b_isdu_restart_pending,b_,both,main,重启请求：ISR 进入 STARTUP 或主泵在旧帧路径上登记；主泵消费并清除
 iolink_dll_shared_t,i_isr_startup_pending,i_,isr,main,ISR 单独进入 STARTUP 的一次性指示；主泵先交付 STARTUP 再交付当前状态后清除
 iolink_dll_shared_t,i_isr_device_startup_requested,i_,isr,main,ISR 累计收到的 0x97 请求计数；主泵在临界区内取走并逐个完成协议错误记账与 STARTUP 迁移
 iolink_dll_shared_t,c_m_seq_type,c_,init,both,支持的 M 序列类型

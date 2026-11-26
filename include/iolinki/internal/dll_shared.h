@@ -217,7 +217,14 @@ struct iolink_dll_shared
     volatile uint8_t i_isr_cycle_served;
 
     /** @brief ISR 触发了 STARTUP：主泵据此作废在途 ISDU 写并复位读传输层。 */
-    volatile uint8_t i_isdu_restart_pending;
+    /**
+     * @brief 重启请求（双向一次性）。
+     *
+     * ISR 侧在 `dll_set_state_shared()` 提交 STARTUP 后置 1；主泵侧在"旧邮箱帧
+     * 的状态写入被序号检查拒绝"时补登记（`dll_sm_operate_page_read()`），
+     * 保住复位请求的非状态语义。主泵在 `dll_process_body()` 消费并清 0。
+     */
+    volatile uint8_t b_isdu_restart_pending;
 
     /**
      * @brief ISR 已完成一次进入 STARTUP 的迁移（一次性指示）。
@@ -326,7 +333,7 @@ struct iolink_dll_shared
      * 主泵据此判断该帧的状态副作用是否已经被更新的迁移取代。比较、写入与
      * 自增必须在同一个临界区内完成（见 @ref dll_state_commit）。
      */
-    volatile uint16_t i_state_seq;
+    volatile uint16_t b_state_seq;
 
     volatile uint32_t b_last_activity_ms; /**< 最后收到字节的时间戳 */
 
@@ -394,7 +401,9 @@ static inline uint16_t dll_state_seq_load(const iolink_dll_shared_t* shared)
     uint16_t sequence;
 
     IOLINK_CRITICAL_ENTER();
-    sequence = shared->i_state_seq;
+    /* 获取屏障：读到新序号即保证读到该代提交的 `b_state`。 */
+    IOLINK_FENCE();
+    sequence = shared->b_state_seq;
     IOLINK_CRITICAL_EXIT();
     return sequence;
 }
@@ -402,7 +411,7 @@ static inline uint16_t dll_state_seq_load(const iolink_dll_shared_t* shared)
 /**
  * @brief 在临界区内提交一次状态迁移。
  *
- * 比较 `b_state`、写入新值并自增 @ref iolink_dll_shared_t::i_state_seq 是
+ * 比较 `b_state`、写入新值并自增 @ref iolink_dll_shared_t::b_state_seq 是
  * 一个不可分割的操作：数据 ISR 与主泵都通过本函数迁移，因此帧邮箱里的
  * 序号快照能可靠地判断“该帧是否已被更新的迁移取代”。
  *
@@ -424,10 +433,14 @@ static inline bool dll_state_commit(iolink_dll_shared_t* shared, iolink_dll_stat
     previous = (iolink_dll_state_t) shared->b_state;
     if (previous != new_state) {
         shared->b_state = new_state;
-        shared->i_state_seq = (uint16_t) (shared->i_state_seq + 1U);
+        shared->b_state_seq = (uint16_t) (shared->b_state_seq + 1U);
         changed = true;
     }
-    sequence = shared->i_state_seq;
+    /* SMP：临界区只排除中断/自旋锁范围内的读者；另一核的 ISR 入队路径读到的
+     * 状态与序号必须是同一代。释放屏障把上面的两次写入排在序号读者之前，
+     * 获取屏障（dll_state_seq_load）负责另一半。 */
+    IOLINK_FENCE();
+    sequence = shared->b_state_seq;
     IOLINK_CRITICAL_EXIT();
     if (old_state != NULL) {
         *old_state = previous;
@@ -463,12 +476,13 @@ static inline bool dll_state_commit_if_seq(iolink_dll_shared_t* shared, uint16_t
 
     IOLINK_CRITICAL_ENTER();
     previous = (iolink_dll_state_t) shared->b_state;
-    sequence = shared->i_state_seq;
+    sequence = shared->b_state_seq;
     if (sequence == expected_seq) {
         if (previous != new_state) {
             shared->b_state = new_state;
-            shared->i_state_seq = (uint16_t) (shared->i_state_seq + 1U);
-            sequence = shared->i_state_seq;
+            shared->b_state_seq = (uint16_t) (shared->b_state_seq + 1U);
+            IOLINK_FENCE();
+            sequence = shared->b_state_seq;
             changed = true;
         }
     }

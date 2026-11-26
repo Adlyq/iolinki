@@ -67,7 +67,7 @@ struct iolink_dll_main
                                              完成了迁移（仅主上下文） */
 
     uint16_t frame_state_seq; /**< 当前邮箱帧入队时的状态迁移序号快照
-                                   （与 @ref iolink_dll_shared_t::i_state_seq 比较） */
+                                   （与 @ref iolink_dll_shared_t::b_state_seq 比较） */
 
     bool frame_state_active; /**< 正在处理邮箱帧：按序号判断状态是否已被 ISR 取代
                                   （仅主上下文） */
@@ -175,7 +175,7 @@ bool dll_timer_due(const iolink_dll_main_t* ctx, iolink_timer_id_t id, uint64_t 
 /**
  * @brief 当前邮箱帧的状态写入是否已被更新的迁移取代。
  *
- * 每个邮箱记录携带入队时的 `i_state_seq` 快照。主上下文在消费时把它存进
+ * 每个邮箱记录携带入队时的 `b_state_seq` 快照。主上下文在消费时把它存进
  * @ref iolink_dll_main_t::frame_state_seq 并打开 @ref
  * iolink_dll_main_t::frame_state_active。处理期间每次 `dll_set_state()` 都
  * 重新比较，因此单帧处理中 ISR 再迁移一次也会让后续状态写入被跳过，而不是
