@@ -395,10 +395,10 @@ void iolink_dll_flush_state_callbacks(iolink_dll_main_t* ctx)
      * 状态已经继续前进。先交付 STARTUP，再交付当前状态；只保留这一个边沿，
      * 不恢复全量中间状态 bitmap。 */
     bool startup_pending;
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     startup_pending = (ctx->shared.i_isr_startup_pending != 0U);
     ctx->shared.i_isr_startup_pending = 0U;
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     if (startup_pending) {
         ctx->last_notified_state = IOLINK_DLL_STATE_STARTUP;
         ctx->state_cb(ctx->state_cb_user, IOLINK_DLL_STATE_STARTUP);
@@ -643,12 +643,12 @@ static void dll_apply_isr_isdu_read_reset(iolink_dll_main_t* ctx)
     if (ctx->shared.i_isr_isdu_read_reset == 0U) {
         return;
     }
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     if (ctx->shared.i_isr_isdu_read_reset != 0U) {
         ctx->shared.i_isr_isdu_read_reset = 0U;
         isdu_read_reset(&ctx->shared.b_isdu);
     }
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
 }
 
 /** @brief 同步主站丢失 timer：活动边沿推进截止时间，丢失后保持直到新活动。
@@ -708,12 +708,12 @@ static void dll_timer_expire_master_lost(iolink_dll_main_t* ctx)
      * 内再消费一次：否则会把刚发生的活动当成静默，先误报丢失，再由下一
      * 轮的活动刷新补发 online（lost -> online 抖动）。 */
     bool late_activity = false;
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     if (ctx->shared.i_isr_master_activity != 0U) {
         ctx->shared.i_isr_master_activity = 0U;
         late_activity = true;
     }
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     if (late_activity) {
         dll_mark_master_activity_ts(ctx);
         dll_timer_sync_master_lost(ctx); /* 按新时间戳重装窗口 */
@@ -1014,10 +1014,10 @@ static void dll_take_isr_device_startup_requests(iolink_dll_main_t* ctx)
     if (ctx->shared.i_isr_device_startup_requested == 0U) {
         return; /* 无请求时不取锁；期间的第一次自增留到下一轮处理 */
     }
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     pending = ctx->shared.i_isr_device_startup_requested;
     ctx->shared.i_isr_device_startup_requested = 0U;
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
 
     while (pending > 0U) {
         /* 0x97 DeviceStartup 由 ISR 只登记请求（应答已按计划发出）：

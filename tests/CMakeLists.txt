@@ -156,6 +156,11 @@ iolink_test(NAME test_deadline_rollover SOURCES test_deadline_rollover.c
         CMOCKA NO_HELPERS)
 iolink_test(NAME test_timer_table SOURCES test_timer_table.c
         CMOCKA NO_HELPERS)
+# 可选 FreeRTOS 端口的毫秒→tick 换算与临界区 token 往返（用最小 FreeRTOS 桩，
+# 不引入 FreeRTOS 依赖）。
+iolink_test(NAME test_pump_hooks_ceil SOURCES test_pump_hooks_ceil.c
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/mocks/freertos
+        CMOCKA NO_HELPERS NO_IOLINKI)
 iolink_test(NAME test_dll_statemachine SOURCES test_dll_statemachine.c
         CMOCKA NO_HELPERS)
 iolink_test(NAME test_dll_statemachine_gen SOURCES test_dll_statemachine_gen.c

@@ -690,11 +690,11 @@ void dll_pd_lease_reclaim(iolink_dll_shared_t* ctx)
     /* tx_busy() 只读收发器状态寄存器，不是传输调用。捕获槽的记录（ISR）
      * 与这里的回收使用同一个临界区，因此"线路空闲 -> 租约可回收"的判定
      * 不会被新的捕获插进来；反过来，ISR 记录的新捕获也不会被判成空闲。 */
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     if ((ctx->b_pd_in_captured != 0xFFU) && (ctx->c_phy->tx_busy(ctx->c_phy->self) == 0U)) {
         ctx->b_pd_in_captured = 0xFFU;
     }
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
 #else
     (void) ctx; /* TX BYTE：帧末由 dll_isr_tx_step() 释放，主上下文不回收 */
 #endif
@@ -759,24 +759,24 @@ bool dll_isr_plan_execute(iolink_dll_shared_t* ctx, const iolink_reply_plan_t* p
          * 边界内回收租约（dll_pd_lease_reclaim）。旧值只用于本帧启动失败时
          * 恢复，因此与写入一起读取。 */
         uint8_t previous_capture;
-        IOLINK_CRITICAL_ENTER();
+        const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
         previous_capture = ctx->b_pd_in_captured;
         ctx->b_pd_in_captured = captured;
-        IOLINK_CRITICAL_EXIT();
+        IOLINK_CRITICAL_EXIT(crit);
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
         if (!dll_isr_start_reply_frame(ctx, base, total, flags)) {
             /* 应答没有上线：租约也没有建立，恢复捕获前的值，
              * 免得主泵少看到一个可用缓冲区。 */
-            IOLINK_CRITICAL_ENTER();
+            const iolink_critical_state_t crit2 = IOLINK_CRITICAL_ENTER();
             ctx->b_pd_in_captured = previous_capture;
-            IOLINK_CRITICAL_EXIT();
+            IOLINK_CRITICAL_EXIT(crit2);
             return false;
         }
 #else
         if (!dll_isr_start_reply_byte(ctx, base, total, flags)) {
-            IOLINK_CRITICAL_ENTER();
+            const iolink_critical_state_t crit2 = IOLINK_CRITICAL_ENTER();
             ctx->b_pd_in_captured = previous_capture;
-            IOLINK_CRITICAL_EXIT();
+            IOLINK_CRITICAL_EXIT(crit2);
             return false;
         }
 #endif
@@ -805,7 +805,7 @@ static bool dll_isr_tx_pending(iolink_dll_shared_t* ctx)
      * 这里拿到撕裂的 {slot, len, has_cks}，或把新发布连同 pending 一起吞掉。
      * 在途帧仍在流式发送时丢弃本次暂存：接受它会从中间替换掉主站正在等的
      * 那一帧（后半段与 CKS 永不发出）。 */
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     const bool busy = (ctx->b_isr_tx_active != 0U);
     uint8_t slot = 0U;
     uint8_t len = 0U;
@@ -816,7 +816,7 @@ static bool dll_isr_tx_pending(iolink_dll_shared_t* ctx)
         has_cks = ctx->m_stage_has_cks;
     }
     ctx->b_isr_tx_pending = 0U;
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     if (busy) {
         IOLINK_STAT_ISR(ctx, b_isr_tx_dropped, isr_tx_dropped)++;
         return false;
@@ -921,10 +921,10 @@ void iolink_dll_on_rx_timeout(iolink_dll_shared_t* ctx)
     /* RX 组装状态只归数据 ISR，而本入口是 Timer A：两个字段必须作为
      * 一个相位复位，否则数据中断可能在其间重新播种半帧。短、无回调；
      * 向量优先级本身由端口保证（docs/PORTING.md）。 */
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     ctx->c_isr->isr_rx_cnt = 0U;
     ctx->c_isr->isr_rx_expect = 0U;
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
 #endif
     if ((ctx->c_phy != NULL) && (ctx->c_phy->response_timer_stop != NULL)) {
         ctx->c_phy->response_timer_stop(ctx->c_phy->self);
@@ -955,11 +955,11 @@ uint8_t dll_service_window_take(iolink_dll_shared_t* ctx)
     }
     /* 读+清必须在同一个临界区内：Timer B 是中断，若它落在读之后、清之前，
      * 这次新置的授权会被连同上一次一起清掉，主循环随即漏掉一个服务窗口。 */
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     const bool pending = (ctx->c_isr->stack_tick_pending != 0U);
     if (pending) {
         ctx->c_isr->stack_tick_pending = 0U;
     }
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     return pending ? 1U : 0U;
 }

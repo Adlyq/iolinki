@@ -213,9 +213,10 @@ static int device_config_validate(const iolink_device_config_t* config)
         }
     }
 
-#if IOLINK_NEED_CRITICAL
-    /* 只有真正与中断串行化的 profile 才需要
-     * 真正的临界区；SINGLE profile 从不引用这些钩子。 */
+#if IOLINK_NEED_CRITICAL && !IOLINK_PLATFORM_CRITICAL_READY
+    /* 只有真正与中断串行化的 profile 才需要真正的临界区；SINGLE profile
+     * 从不引用这些钩子，端口宏接管时（`IOLINK_PLATFORM_CRITICAL_READY`）
+     * 也不需要探测弱默认实现。 */
     if (iolink_platform_critical_sections_ready() != 0) {
         return IOLINK_DEVICE_INIT_ERR_CRITICAL;
     }

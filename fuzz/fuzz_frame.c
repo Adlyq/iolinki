@@ -37,12 +37,14 @@
 /* The stack refuses to start while the weak no-op critical section is the only
  * implementation (it cannot tell "not ported" from "single-threaded by
  * design"). This harness is single-threaded, so it supplies the real ones. */
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
 }
 
 typedef struct

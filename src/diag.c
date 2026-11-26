@@ -244,14 +244,14 @@ void iolink_diag_service(iolink_events_ctx_t* events, uint32_t now_ms)
         }
     }
     if (fired_mask != 0U) {
-        IOLINK_CRITICAL_ENTER();
+        const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
         for (uint8_t i = 0U; i < (uint8_t) IOLINK_DIAG_SRC_COUNT; i++) {
             if (events->diag.isr_pulse[i] != 0U) {
                 events->diag.isr_pulse[i] = 0U;
                 fired_mask = (uint8_t) (fired_mask | (uint8_t) (1U << i));
             }
         }
-        IOLINK_CRITICAL_EXIT();
+        IOLINK_CRITICAL_EXIT(crit);
     }
     for (uint8_t i = 0U; i < (uint8_t) IOLINK_DIAG_SRC_COUNT; i++) {
         if ((fired_mask & (uint8_t) (1U << i)) != 0U) {

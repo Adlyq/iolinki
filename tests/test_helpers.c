@@ -31,12 +31,14 @@ uint8_t g_tx_buf[1024];
 uint8_t g_rx_buf[1024];
 
 /* 设备层会拒绝库中弱定义的空操作临界区。 */
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
 }
 
 /* mock 实现 */

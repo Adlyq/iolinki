@@ -155,7 +155,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- | :--- |
 | `iolink_dll_shared_t.c_isr` | `c_` | init | both | 组装箱绑定；init 写入后两个上下文只读该指针 |
 | `iolink_dll_shared_t.b_state` | `b_` | both | both | 当前 DLL 状态；两个上下文都会迁移 |
-| `iolink_dll_shared_t.i_state_seq` | `i_` | both | both | 状态迁移序号；每次 b_state 变化时在临界区内自增，帧邮箱记录携带快照用于拒绝旧帧状态写入 |
+| `iolink_dll_shared_t.b_state_seq` | `b_` | both | both | 状态迁移序号；每次 b_state 变化时在临界区内自增，帧邮箱记录携带快照用于拒绝旧帧状态写入 |
 | `iolink_dll_shared_t.i_isr_isdu_write_gen` | `i_` | isr | main | ISR 发布已接受的写 START/ABORT 序号 |
 | `iolink_dll_shared_t.c_phy` | `c_` | init | both | 已绑定的 PHY API；两个上下文只读 |
 | `iolink_dll_shared_t.c_caps` | `c_` | init | both | 实例能力位；init 解析后只读 |
@@ -169,7 +169,7 @@ flowchart LR
 | `iolink_dll_shared_t.i_isr_fallback_pending` | `i_` | isr | main | ISR 接受 FALLBACK 的一次性请求；主泵清除 |
 | `iolink_dll_shared_t.b_fallback_clear_request` | `b_` | both | main | 已应用非 FALLBACK 命令；主泵清 0 并取消 T_FBD |
 | `iolink_dll_shared_t.i_isr_cycle_served` | `i_` | isr | main | ISR 已服务一个周期的交接标志；主泵清除 |
-| `iolink_dll_shared_t.i_isdu_restart_pending` | `i_` | isr | main | ISR 进入 STARTUP 的复位请求；主泵消费并清除 |
+| `iolink_dll_shared_t.b_isdu_restart_pending` | `b_` | both | main | 重启请求：ISR 进入 STARTUP 或主泵在旧帧路径上登记；主泵消费并清除 |
 | `iolink_dll_shared_t.i_isr_startup_pending` | `i_` | isr | main | ISR 单独进入 STARTUP 的一次性指示；主泵先交付 STARTUP 再交付当前状态后清除 |
 | `iolink_dll_shared_t.i_isr_device_startup_requested` | `i_` | isr | main | ISR 累计收到的 0x97 请求计数；主泵在临界区内取走并逐个完成协议错误记账与 STARTUP 迁移 |
 | `iolink_dll_shared_t.c_m_seq_type` | `c_` | init | both | 支持的 M 序列类型 |
@@ -354,7 +354,7 @@ FRAME 下再调 `dll_isr_release_pd_lease()` 按 `tx_busy()` 释放上一次应�
   状态（Table 45 T11/T12），因此 `OPERATE -> STARTUP -> PREOPERATE` 不会丢掉
   STARTUP 指示。
 - **邮箱旧帧不能倒退状态**：每次 `dll_state_commit()` 在临界区内自增
-  `shared.i_state_seq`，ISR 入队的 `iolink_frame_rec_t` 携带当时的序号。主泵消费
+  `shared.b_state_seq`，ISR 入队的 `iolink_frame_rec_t` 携带当时的序号。主泵消费
   时把序号记入当前帧，`dll_set_state()` 在**同一个临界区**内比较序号并提交，因此
   单帧处理期间 ISR 再迁移也会让旧帧的状态写入被拒绝（计数/PD-out 等非状态副作用
   仍执行）。
@@ -444,7 +444,7 @@ stateDiagram-v2
 | `iolink_dll_on_rx_timeout(shared)` / `iolink_dll_on_stack_tick(shared)` | ISR-only | Timer A 超时 / Timer B tick 入口 |
 | `dll_isr_*()`（`dll_isr_start_staged_tx()` 除外） | ISR-only | 重入状态、RX 组装/校验、PD-in 租约回收、计划查表/取源/动作/执行、ISDU 快照读与写暂存、邮箱发布 |
 | `dll_isr_start_staged_tx(shared)` | 双上下文 | SINGLE 档由 `dll_send()` 调用；ISR 路径由 `dll_isr_tx_pending()` 调用 |
-| `dll_set_state_shared(shared)` | ISR-only | 只写共享区：`state`/`i_state_seq`、STARTUP 时的 `iolink_events_reset_request()`、`i_isdu_restart_pending` 与 `i_isr_startup_pending`；不 flush 回调 |
+| `dll_set_state_shared(shared)` | ISR-only | 只写共享区：`state`/`b_state_seq`、STARTUP 时的 `iolink_events_reset_request()`、`b_isdu_restart_pending` 与 `i_isr_startup_pending`；不 flush 回调 |
 | `dll_set_state(main)` | 主上下文 | 共享区迁移 + master-lost 簿记 + 事件/ISDU 复位 + `iolink_dll_flush_state_callbacks()` |
 | `dll_mark_master_activity_ts()`、`dll_count_served_cycle()`、`dll_send()` | 主上下文 | 刷新活动时间戳与 master_lost 提示 / 推进 `back_to_box_cycles` / 暂存应答（ISR 正在流式发送时拒绝并计 `b_isr_tx_dropped`） |
 | `dll_apply_master_command(shared)` / `dll_apply_master_command_main(main)` | ISR / 主上下文 | 两侧共用 `dll_master_command_target()`；ISR 写 `b_pd_valid_cmd`，主上下文发布新一代 `m_pd_pub` |
@@ -498,7 +498,7 @@ ISR 还允许调用只读/时序 helper：`dll_req_len_for()`、`iolink_checksum
 | `shared.b_isdu` 写入口（双请求槽 + `req_idx`/`req_total`/`stage_state` + 发布字 `req_pub`） | 数据 ISR | 主上下文（只读发布字） | 原子发布字 `{len, sel, gen, receiving}`；无临界区 | 主泵认领槽（`req_busy_sel`）→ 解析 → `req_ack_gen = gen` → 放开槽；覆盖未接管请求计 `req_overruns` |
 | `shared.b_isdu.dp_page1` + `dp_page1_seq` | 主上下文 | ISR | seqlock（奇数更新/失效、偶数稳定） | 主泵按 DPP1 输入变化重建；ISR 只做索引 + 双读 |
 | `shared.c_reply_plan[]` + `c_reply_plan_off/cnt[4]` + `c_reply_plans_ready` | 初始化（主上下文） | ISR | 就绪标志（编译前撤下、完成后置位） | 表在初始化后不变；ISR 只扫描当前状态切片 |
-| `shared.b_state` + `last_notified_state` + `i_state_seq` + `i_isr_startup_pending` | `shared.b_state`/`i_state_seq`/`i_isr_startup_pending` 双上下文；`last_notified_state` 主上下文 | 主上下文 | 电平比较 + 迁移序号 + STARTUP 一次性指示 | 每次 flush 记录已交付状态；其余中间状态可合并，STARTUP 指示单独交付 |
+| `shared.b_state` + `last_notified_state` + `b_state_seq` + `i_isr_startup_pending` | `shared.b_state`/`b_state_seq`/`i_isr_startup_pending` 双上下文；`last_notified_state` 主上下文 | 主上下文 | 电平比较 + 迁移序号 + STARTUP 一次性指示 | 每次 flush 记录已交付状态；其余中间状态可合并，STARTUP 指示单独交付 |
 | `events.memory[2][19]` + `memory_pub` | 主上下文 | ISR（CKS 位、Table 58） | 双映像 + 发布索引（写后备、屏障、发布） | ISR 每次只读一个字节，后备映像可在下一次重建时被重写 |
 | `events.reset_req` / `reset_applied` | ISR 置起 / 主泵追上 | ISR（读侧掩码）、主泵 | 请求/已应用握手 | 不等期间 flag/memory 报告"无事件" |
 | `timers[]` + `next_deadline`、`master_last_activity_us`（+ 毫秒投影）+ `master_lost_count` + `master_lost`、`back_to_box_cycles`、`iolink_conditions_t` | 主上下文 | 主上下文、`iolink_device_master_lost()` | 一次性请求标志 / one-shot 字节；`back_to_box_cycles` 经 `i_isr_cycle_served` 交接 | ISR 只置标志（`i_isr_master_activity`、`i_isr_cycle_served`、`isr_pulse[]`），`iolink_diag_service()` 在临界区消费 |

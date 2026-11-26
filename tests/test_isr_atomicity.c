@@ -57,7 +57,7 @@ static void stale_migration_hook(void)
     test_isr_set_state(s_dll_main(), s_stale_isr_state);
 }
 
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
     void (*hook)(void) = s_crit_enter_hook;
 
@@ -67,10 +67,12 @@ void iolink_critical_enter(void)
         s_crit_enter_hook = NULL;
         hook();
     }
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
     s_crit_exits++;
     s_in_critical = false;
 }

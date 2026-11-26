@@ -17,6 +17,7 @@
 #include "main.h"
 #include "phy_l6362a_raw.h"
 #include "test_null.h"
+#include "iolinki/port.h"
 
 #define TEST_RX_DMA_SIZE 256U
 #define TEST_GAP_BITS 13U
@@ -615,44 +616,58 @@ static void test_platform_hooks(void** state)
     assert_int_equal(phy_l6362a_time_us(), 5000ULL);
     assert_int_equal(phy_l6362a_time_ms(), 5U);
 
-    /* s_crit_depth 是驱动 static，mock_stm32g0_reset() 不归零：先平衡到 0。 */
+    /* 驱动按 token 保存/恢复 PRIMASK：进入带走当时的屏蔽位，退出写回。 */
     for (i = 0U; i < 8U; i++) {
+        iolink_critical_state_t crit;
         mock_primask = 1U;
-        iolink_critical_enter();
+        crit = iolink_critical_enter();
         mock_primask = 0U;
-        iolink_critical_exit();
+        iolink_critical_exit(crit);
         if (mock_primask == 1U) {
-            break;
+            break; /* 恢复成功：没有遗留的不平衡进入 */
         }
-        iolink_critical_exit();
     }
 
-    /* 最外层退出必须写回进入时保存的 PRIMASK，而非退出前的值。 */
-    mock_primask = 1U;
-    iolink_critical_enter();
-    assert_int_equal(mock_primask, 1U);
-    mock_primask = 0U;
-    iolink_critical_exit();
+    /* 退出必须写回进入时保存的 PRIMASK，而非退出前的值。 */
+    {
+        iolink_critical_state_t crit;
+
+        mock_primask = 1U;
+        crit = iolink_critical_enter();
+        assert_int_equal(mock_primask, 1U);
+        mock_primask = 0U;
+        iolink_critical_exit(crit);
+    }
     assert_int_equal(mock_primask, 1U);
 
-    /* 嵌套：只有最外层退出恢复，内层退出保持屏蔽。 */
-    mock_primask = 1U;
-    iolink_critical_enter();
-    iolink_critical_enter();
-    mock_primask = 0U;
-    iolink_critical_exit();
-    assert_int_equal(mock_primask, 0U);
-    iolink_critical_exit();
+    /* 嵌套：token 形式下每个进入各自保存当时的屏蔽位，退出写回自己的快照，
+     * 而不是共享一个全局嵌套深度。这里让内层在未屏蔽时进入，以区分两者。 */
+    {
+        iolink_critical_state_t outer;
+        iolink_critical_state_t inner;
+
+        mock_primask = 1U;
+        outer = iolink_critical_enter();
+        mock_primask = 0U;
+        inner = iolink_critical_enter();
+        iolink_critical_exit(inner);
+        assert_int_equal(mock_primask, 0U);
+        iolink_critical_exit(outer);
+    }
     assert_int_equal(mock_primask, 1U);
 
-    /* 不平衡的退出不得下溢：它不写 PRIMASK，其后的配对仍保存并恢复。 */
+    /* 退出写回的是 token 里的快照，与退出前的当前值无关。 */
     mock_primask = 0U;
-    iolink_critical_exit();
+    iolink_critical_exit((iolink_critical_state_t) 0);
     assert_int_equal(mock_primask, 0U);
-    mock_primask = 0U;
-    iolink_critical_enter();
-    mock_primask = 1U;
-    iolink_critical_exit();
+    {
+        iolink_critical_state_t crit;
+
+        mock_primask = 0U;
+        crit = iolink_critical_enter();
+        mock_primask = 1U;
+        iolink_critical_exit(crit);
+    }
     assert_int_equal(mock_primask, 0U);
 }
 

@@ -33,7 +33,7 @@ static iolink_dll_main_t* s_late_activity_ctx;
  * 临界区里被提前消费。 */
 static bool s_crit_hook_needs_master_lost_disarmed;
 
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
     s_crit_enter_count++;
     if (s_crit_enter_hook != NULL) {
@@ -46,10 +46,12 @@ void iolink_critical_enter(void)
             hook();
         }
     }
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
 }
 #endif
 

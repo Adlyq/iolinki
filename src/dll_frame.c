@@ -143,7 +143,7 @@ void dll_send(iolink_dll_main_t* ctx, const uint8_t* data, size_t len)
      * 中间替换掉（在途帧因此丢掉后半段与 CKS）。SINGLE 档没有数据 ISR，
      * 该检查不适用，由下面的直发分支结束上一帧。 */
     bool rejected;
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
 #if IOLINK_CONCURRENCY >= IOLINK_CONCURRENCY_ISR
     rejected = (ctx->shared.b_isr_tx_active != 0U);
 #else
@@ -162,7 +162,7 @@ void dll_send(iolink_dll_main_t* ctx, const uint8_t* data, size_t len)
         IOLINK_FENCE();                    /* 暂存字节先于发布 */
         ctx->shared.b_isr_tx_pending = 1U; /* 最后发布 */
     }
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     if (rejected) {
         return;
     }

@@ -400,11 +400,11 @@ static inline uint16_t dll_state_seq_load(const iolink_dll_shared_t* shared)
 {
     uint16_t sequence;
 
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     /* 获取屏障：读到新序号即保证读到该代提交的 `b_state`。 */
     IOLINK_FENCE();
     sequence = shared->b_state_seq;
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     return sequence;
 }
 
@@ -429,7 +429,7 @@ static inline bool dll_state_commit(iolink_dll_shared_t* shared, iolink_dll_stat
     bool changed = false;
     uint16_t sequence;
 
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     previous = (iolink_dll_state_t) shared->b_state;
     if (previous != new_state) {
         shared->b_state = new_state;
@@ -441,7 +441,7 @@ static inline bool dll_state_commit(iolink_dll_shared_t* shared, iolink_dll_stat
      * 获取屏障（dll_state_seq_load）负责另一半。 */
     IOLINK_FENCE();
     sequence = shared->b_state_seq;
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     if (old_state != NULL) {
         *old_state = previous;
     }
@@ -474,7 +474,7 @@ static inline bool dll_state_commit_if_seq(iolink_dll_shared_t* shared, uint16_t
     bool changed = false;
     uint16_t sequence;
 
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     previous = (iolink_dll_state_t) shared->b_state;
     sequence = shared->b_state_seq;
     if (sequence == expected_seq) {
@@ -486,7 +486,7 @@ static inline bool dll_state_commit_if_seq(iolink_dll_shared_t* shared, uint16_t
             changed = true;
         }
     }
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     if (old_state != NULL) {
         *old_state = previous;
     }

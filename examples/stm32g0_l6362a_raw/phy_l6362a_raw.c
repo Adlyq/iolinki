@@ -89,10 +89,6 @@ static uint32_t s_tx_bytes;
 static uint32_t s_rx_bytes;
 static uint32_t s_rx_chk;
 
-/* Critical section state. */
-static uint32_t s_crit_depth;
-static uint32_t s_crit_primask;
-
 /* Private function prototypes -----------------------------------------------*/
 static int l6362_init(iolink_app_t* IOLINK_NULLABLE self);
 static void l6362_set_mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t mode);
@@ -278,7 +274,7 @@ static void l6362_set_mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t
     (void) self;
     /* The mode transition reconfigures the UART and resets RX/TX state. Keep the
      * ISR feeds out until the new baseline is complete. */
-    iolink_critical_enter();
+    const iolink_critical_state_t crit = iolink_critical_enter();
     s_mode = mode;
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
     /* The UART + DMA stay armed in both modes; the IDLE interrupt delimits frames
@@ -328,13 +324,13 @@ static void l6362_set_mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t
         TIM3->CR1 &= ~TIM_CR1_CEN;
     }
 #endif
-    iolink_critical_exit();
+    iolink_critical_exit(crit);
 }
 
 /** @brief 按编译期 COM 配置 UART（bring-up 调用一次）。 */
 static void l6362_configure_uart(uint32_t hz)
 {
-    iolink_critical_enter();
+    const iolink_critical_state_t crit = iolink_critical_enter();
     s_baud_hz = hz;
     /* Frame-end time-out ~ 13 bit times (matches the ST single-octet engine). */
     s_gap_us = (13U * 1000000U) / hz;
@@ -346,7 +342,7 @@ static void l6362_configure_uart(uint32_t hz)
      * validates it (CRC) and discards it if it does not decode. */
     RxPublishFrame(false);
 #endif
-    iolink_critical_exit();
+    iolink_critical_exit(crit);
 }
 
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_BYTE
@@ -665,24 +661,16 @@ static int l6362_detect_wakeup(iolink_app_t* IOLINK_NULLABLE self)
 
 /* Platform hooks ------------------------------------------------------------*/
 
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
-    uint32_t mask = __get_PRIMASK();
+    const iolink_critical_state_t state = (iolink_critical_state_t) __get_PRIMASK();
     __disable_irq();
-    if (s_crit_depth == 0U) {
-        s_crit_primask = mask;
-    }
-    s_crit_depth++;
+    return state;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
-    if (s_crit_depth != 0U) {
-        s_crit_depth--;
-        if (s_crit_depth == 0U) {
-            __set_PRIMASK(s_crit_primask);
-        }
-    }
+    __set_PRIMASK((uint32_t) state);
 }
 uint64_t phy_l6362a_time_us(void)
 {

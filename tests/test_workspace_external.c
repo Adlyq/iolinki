@@ -29,6 +29,7 @@
 #include "iolinki/data_storage.h"
 #include "iolinki/device.h"
 #include "iolinki/isdu.h"
+#include "iolinki/port.h"
 #include "iolinki/workspace.h"
 #include "dll_access.h"
 #include "test_null.h"
@@ -37,12 +38,14 @@
 static const iolink_device_info_t k_test_identity = {.revision_id = IOLINK_REVISION_ID_1_1};
 
 /* 默认构建需要真实的临界区实现（test_helpers.c 也提供同一对空实现）。 */
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
 }
 
 static iolink_workspace_t g_workspace;

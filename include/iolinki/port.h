@@ -70,10 +70,22 @@ extern "C" {
  * 仅当 `IOLINK_NEED_CRITICAL` 非零时需要。实现
  * 必须可嵌套，并可从中断上下文调用；它应映射为
  * PRIMASK/BASEPRI 保存/恢复（Cortex-M）、IRQ 锁（RTOS）或等效手段。
+ *
+ * token 形式（`enter` 返回、`exit` 取回）而不是 `void(void)` 一对：平台上
+ * 真正需要保存的东西是一个**值**（Cortex-M 的 PRIMASK/BASEPRI 快照、
+ * FreeRTOS `portSET_INTERRUPT_MASK_FROM_ISR()` 的返回值、SMP 档的自旋锁
+ * 句柄），它必须跟着这一次进入走，而不是放在全局嵌套深度变量里。
+ * `void(void)` 形式对 FreeRTOS 只能靠 `xPortIsInsideInterrupt()` 在运行期
+ * 猜测调用上下文，既不可移植，也无法在多核上表达"哪把锁"。
+ *
+ * 类型是 `uintptr_t` 而不是 `uint32_t`：SMP 档的端口可能返回指针宽度的锁
+ * 句柄；同时它仍是单寄存器宽度，可单拷贝原子。
  * @{
  */
-void iolink_critical_enter(void);
-void iolink_critical_exit(void);
+typedef uintptr_t iolink_critical_state_t;
+
+iolink_critical_state_t iolink_critical_enter(void);
+void iolink_critical_exit(iolink_critical_state_t state);
 
 /**
  * @brief 探测平台是否提供了真正的临界区钩子。
@@ -236,25 +248,39 @@ IOLINK_ASSUME_NONNULL_BEGIN
  * `IOLINK_ATOMIC_UINT_T` 成员即满足）。每个上下文都是它
  * 所发布字的唯一写者；读者从不写入，因此
  * 一次普通加载加上已配置的屏障就足够。
+ *
+ * 端口可以定义 `IOLINK_ATOMIC_LOAD_IMPL(word)` 用真实的获取语义接管
+ * （例如 `__atomic_load_n(word, __ATOMIC_ACQUIRE)`）；默认实现是
+ * volatile 加载加 `IOLINK_FENCE()`。库只做单次加载/存储，从不使用
+ * 读-改-写原子，因此借用 Cortex-M0 / RV32I 等没有原子 RMW 的内核。
  */
 static inline IOLINK_ATOMIC_UINT_T iolink_atomic_load(const volatile IOLINK_ATOMIC_UINT_T* word)
 {
+#ifdef IOLINK_ATOMIC_LOAD_IMPL
+    return IOLINK_ATOMIC_LOAD_IMPL(word);
+#else
     const IOLINK_ATOMIC_UINT_T value = *word;
     IOLINK_FENCE();
     return value;
+#endif
 }
 
 /**
  * @brief 以释放语义写入发布字。
  *
  * 该字所指的全部数据必须在此调用之前写完；
- * 屏障阻止编译器把这些写入下沉到发布之后。
+ * 屏障阻止编译器把这些写入下沉到发布之后。端口可定义
+ * `IOLINK_ATOMIC_STORE_IMPL(word, value)` 用真实释放语义接管。
  */
 static inline void iolink_atomic_store(volatile IOLINK_ATOMIC_UINT_T* word,
                                        IOLINK_ATOMIC_UINT_T value)
 {
+#ifdef IOLINK_ATOMIC_STORE_IMPL
+    IOLINK_ATOMIC_STORE_IMPL(word, value);
+#else
     IOLINK_FENCE();
     *word = value;
+#endif
 }
 
 /**
@@ -264,12 +290,40 @@ static inline void iolink_atomic_store(volatile IOLINK_ATOMIC_UINT_T* word,
  * 这样无锁或单上下文的配置完全不会
  * 引用这些符号。
  */
+/**
+ * @brief 进入/退出与数据中断互斥的临界区（token 形式）。
+ *
+ * 用法固定为一对声明：
+ * @code
+ * iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
+ * ...
+ * IOLINK_CRITICAL_EXIT(crit);
+ * @endcode
+ *
+ * 端口可以用宏直接接管（SMP 档的自旋锁必须走这条，因为句柄不能塞进
+ * 弱符号函数签名）：定义 `IOLINK_CRITICAL_ENTER()` 为返回 token 的表达式、
+ * `IOLINK_CRITICAL_EXIT(state)` 为释放语句即可，此时
+ * `IOLINK_PLATFORM_CRITICAL_READY` 为 1，`iolink_device_init()` 跳过弱默认
+ * 探针。未接管时回落到 `src/platform.c` 的弱符号。
+ *
+ * 不需要临界区的档位（`SINGLE`）展开为空，并且完全不引用符号。
+ */
 #if IOLINK_NEED_CRITICAL
-#define IOLINK_CRITICAL_ENTER() iolink_critical_enter()
-#define IOLINK_CRITICAL_EXIT() iolink_critical_exit()
+#if defined(IOLINK_CRITICAL_ENTER) && defined(IOLINK_CRITICAL_EXIT)
+#define IOLINK_PLATFORM_CRITICAL_READY 1
 #else
-#define IOLINK_CRITICAL_ENTER() ((void) 0)
-#define IOLINK_CRITICAL_EXIT() ((void) 0)
+#ifndef IOLINK_CRITICAL_ENTER
+#define IOLINK_CRITICAL_ENTER() iolink_critical_enter()
+#endif
+#ifndef IOLINK_CRITICAL_EXIT
+#define IOLINK_CRITICAL_EXIT(state) iolink_critical_exit(state)
+#endif
+#define IOLINK_PLATFORM_CRITICAL_READY 0
+#endif
+#else
+#define IOLINK_CRITICAL_ENTER() ((iolink_critical_state_t) 0)
+#define IOLINK_CRITICAL_EXIT(state) ((void) (state))
+#define IOLINK_PLATFORM_CRITICAL_READY 1
 #endif
 
 /**

@@ -13,7 +13,7 @@
  *
  * 提供弱符号的空操作临界区默认实现以便协议栈链接，并提供一个探针，
  * 使 iolink_device_init() 能拒绝仍在使用这些实现的构建。真实移植会
- * 覆盖临界区符号。
+ * 覆盖临界区符号，或直接用 `IOLINK_CRITICAL_ENTER/EXIT` 宏接管。
  */
 
 #include "iolinki/port.h"
@@ -30,23 +30,25 @@
 
 static volatile uint8_t g_critical_default_used = 0U;
 
-WEAK void iolink_critical_enter(void)
+WEAK iolink_critical_state_t iolink_critical_enter(void)
 {
     /* 默认：不做任何事（若没有 IRQ 竞争，裸机单循环隐含是安全的） */
     g_critical_default_used = 1U;
+    return (iolink_critical_state_t) 0;
 }
 
-WEAK void iolink_critical_exit(void)
+WEAK void iolink_critical_exit(iolink_critical_state_t state)
 {
     /* 默认：不做任何事 */
+    (void) state;
     g_critical_default_used = 1U;
 }
 
 int iolink_platform_critical_sections_ready(void)
 {
     g_critical_default_used = 0U;
-    iolink_critical_enter();
-    iolink_critical_exit();
+    const iolink_critical_state_t state = iolink_critical_enter();
+    iolink_critical_exit(state);
     const uint8_t used = g_critical_default_used;
     g_critical_default_used = 0U;
     return (used != 0U) ? -1 : 0;

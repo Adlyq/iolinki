@@ -27,6 +27,7 @@
 #include "iolinki/device.h"
 #include "iolinki/internal/device_wiring.h"
 #include "iolinki/log.h"
+#include "iolinki/port.h"
 #include "dll_access.h"
 
 /* 库不再提供默认身份：这些 NO_HELPERS 用例只需要一个有效的身份对象。 */
@@ -36,12 +37,14 @@ static const iolink_device_info_t k_test_identity = {.revision_id = IOLINK_REVIS
 /* Strong replacements for the weak no-op defaults: iolink_device_init()
  * rejects builds that still use the defaults, and the integration test below
  * initializes a real device. */
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
 }
 #endif
 

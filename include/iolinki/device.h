@@ -95,6 +95,21 @@ IOLINK_ASSUME_NONNULL_BEGIN
  * @{
  */
 
+/**
+ * @brief `iolink_device_process()` 返回值：现在就有可立即推进的工作。
+ *
+ * 调用方应立即再调用一次，不要睡眠。
+ */
+#define IOLINK_PUMP_NOW ((uint32_t) 0U)
+
+/**
+ * @brief `iolink_device_process()` 返回值：没有工作也没有软件截止时间。
+ *
+ * 可以阻塞到外部唤醒（数据中断、PHY 唤醒/故障中断、Timer B 节拍），
+ * 或端口自行设定的轮询上限。
+ */
+#define IOLINK_PUMP_FOREVER ((uint32_t) 0xFFFFFFFFU)
+
 /** @brief 返回以微秒为单位的单调时间戳的回调。
  *  @param self 应用上下文（`iolink_device_app_t::self`）。
  *  @return 当前时间，单位为微秒。

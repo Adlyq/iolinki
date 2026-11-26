@@ -8,13 +8,16 @@
 
 #include "iolinki/device.h"
 #include "iolinki/phy_virtual.h"
+#include "iolinki/port.h"
 
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
 }
 
 static volatile uint32_t g_tick_ms;

@@ -36,6 +36,7 @@
 #include "iolinki/events.h"
 #include "iolinki/iolink.h"
 #include "iolinki/phy.h"
+#include "iolinki/port.h"
 #include "iolinki/protocol.h"
 
 /* --- 场景参数 ----------------------------------------------------------- */
@@ -123,12 +124,14 @@ static uint8_t g_vendor_param_len;
 /* --- 平台钩子 ----------------------------------------------------------- */
 
 /* 设备层拒绝弱定义的空临界区；主机基准是单线程的，空实现即可。 */
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
 }
 
 static const iolink_od_entry_t k_wcet_od_entries[] = {

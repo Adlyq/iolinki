@@ -134,13 +134,15 @@ static void crit_run_pending(void)
     }
 }
 
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
     g_crit_depth++;
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
     if (g_crit_depth > 0U) {
         g_crit_depth--;
     }

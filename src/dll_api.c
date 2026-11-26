@@ -101,7 +101,7 @@ int iolink_dll_set_sio_mode(iolink_dll_main_t* ctx)
      * PHY 调用留在锁外（端口代码可能很慢）。丢弃本身必须可观测：
      * 暂存应答或在途帧被清掉时计一次 isr_tx_dropped；该字段由主上下文
      * 自增（SPLIT 模式下 ISR 只写 b_isr_stat.isr_tx_dropped，读取端求和）。 */
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
     if ((ctx->shared.b_isr_tx_pending != 0U) || (ctx->shared.b_isr_tx_active != 0U)) {
         ctx->shared.b_isr_tx_dropped++;
     }
@@ -109,7 +109,7 @@ int iolink_dll_set_sio_mode(iolink_dll_main_t* ctx)
     ctx->shared.b_isr_tx_active = 0U;
     ctx->shared.b_isr_tx_idx = 0U;
     ctx->shared.b_pd_in_captured = 0xFFU;
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
     return 0;
 }
 
@@ -164,7 +164,7 @@ void iolink_dll_reset_error_counters(iolink_dll_main_t* ctx)
      * 时最多丢一次更新，与计数器“仅诊断、可丢”的既有契约一致；SMP 下另一
      * 核仍可能并发自增，因此保留临界区。 */
 #if (IOLINK_STATS_MODE == IOLINK_STATS_SPLIT) || (IOLINK_CONCURRENCY == IOLINK_CONCURRENCY_SMP)
-    IOLINK_CRITICAL_ENTER();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
 #endif
     ctx->crc_errors = 0U;
     ctx->shared.b_timeout_errors = 0U;
@@ -175,7 +175,7 @@ void iolink_dll_reset_error_counters(iolink_dll_main_t* ctx)
     ctx->shared.b_isr_stat.framing_errors = 0U;
 #endif
 #if (IOLINK_STATS_MODE == IOLINK_STATS_SPLIT) || (IOLINK_CONCURRENCY == IOLINK_CONCURRENCY_SMP)
-    IOLINK_CRITICAL_EXIT();
+    IOLINK_CRITICAL_EXIT(crit);
 #endif
 }
 

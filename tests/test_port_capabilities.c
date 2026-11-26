@@ -72,8 +72,8 @@ static void test_barrier_and_publish_word_roundtrip(void** state)
     (void) state;
     /* 可移植屏障与互斥包装在每个配置下均可编译。 */
     IOLINK_FENCE();
-    IOLINK_CRITICAL_ENTER();
-    IOLINK_CRITICAL_EXIT();
+    const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
+    IOLINK_CRITICAL_EXIT(crit);
 
     /* 发布字往返测试（每个上下文是其字的唯一写入者）。 */
     iolink_atomic_store(&g_word, (IOLINK_ATOMIC_UINT_T) 0x5AU);

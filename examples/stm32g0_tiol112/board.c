@@ -7,17 +7,16 @@ rx_queue_t board_rx;
 volatile uint32_t board_tx_timeouts;
 static volatile uint32_t timer_high;
 static volatile uint8_t wake_pending;
-static uint32_t critical_depth, saved_primask;
 
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
-    uint32_t mask = __get_PRIMASK();
+    const iolink_critical_state_t state = (iolink_critical_state_t) __get_PRIMASK();
     __disable_irq();
-    if (critical_depth++ == 0U) saved_primask = mask;
+    return state;
 }
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
-    if (critical_depth != 0U && --critical_depth == 0U) __set_PRIMASK(saved_primask);
+    __set_PRIMASK((uint32_t) state);
 }
 void TIM2_IRQHandler(void)
 {
@@ -129,10 +128,10 @@ void EXTI0_1_IRQHandler(void)
 static int wake(iolink_tiol112_board_t* user)
 {
     (void) user;
-    iolink_critical_enter();
+    const iolink_critical_state_t crit = iolink_critical_enter();
     int result = wake_pending;
     wake_pending = 0;
-    iolink_critical_exit();
+    iolink_critical_exit(crit);
     return result;
 }
 static bool nfault(iolink_tiol112_board_t* user)
@@ -155,10 +154,10 @@ static int configure(iolink_tiol112_board_t* user, uint32_t baud)
     USART1->ICR =
         USART_ICR_PECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_ORECF | USART_ICR_TCCF;
     USART1->RQR = USART_RQR_RXFRQ;
-    iolink_critical_enter();
+    const iolink_critical_state_t crit = iolink_critical_enter();
     board_rx.head = board_rx.tail = 0;
     board_rx.failed = 0;
-    iolink_critical_exit();
+    iolink_critical_exit(crit);
     /* 9-bit word INCLUDING parity = eight payload bits and even parity. */
     USART1->CR1 = USART_CR1_M0 | USART_CR1_PCE | USART_CR1_TE | USART_CR1_RE |
                   USART_CR1_RXNEIE_RXFNEIE | USART_CR1_PEIE | USART_CR1_UE;
@@ -180,9 +179,9 @@ void USART1_IRQHandler(void)
 static int recv_byte(iolink_tiol112_board_t* user, uint8_t* byte)
 {
     (void) user;
-    iolink_critical_enter();
+    const iolink_critical_state_t crit = iolink_critical_enter();
     int result = rx_queue_pop(&board_rx, byte);
-    iolink_critical_exit();
+    iolink_critical_exit(crit);
     return result;
 }
 static int wait_status(uint32_t flag, uint64_t deadline)

@@ -20,13 +20,15 @@ static int g_enter_count = 0;
 static int g_exit_count = 0;
 
 /* 覆盖库中的弱符号 */
-void iolink_critical_enter(void)
+iolink_critical_state_t iolink_critical_enter(void)
 {
     g_enter_count++;
+    return (iolink_critical_state_t) 0;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
+    (void) state;
     g_exit_count++;
 }
 
