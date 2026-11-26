@@ -1,50 +1,50 @@
-# Platform Porting Guide
+# 平台移植指南
 
-## What a port includes
+## 一个端口包含什么
 
-A port is an `iolink_phy_api_t` plus the application that owns the stack context. The host demo is the build this repository exercises. An IAR EWARM build for STM32G0B1RE plus TI TIOL112 is not verified here. Firmware update and secure boot stay in the device.
+一个端口由两部分组成：一个 `iolink_phy_api_t`，以及拥有协议栈上下文的那个应用。
+本仓库真正构建并验证的是宿主侧示例；STM32G0B1RE + TI TIOL112 的 IAR EWARM 工程
+没有在这里验证。固件升级与安全启动留在设备侧。
 
-## Overview
+## 总览
 
-For the current context-based PHY API and a working transceiver control
-implementation, start with the [STM32G0B1RE + TIOL112 reference device](../examples/stm32g0_tiol112/README.md)
-and [the reference device](../examples/reference_device/README.md). The older snippets
-below predate the current callback signatures and are conceptual illustrations;
-do not copy them unchanged. In particular, a millisecond-derived microsecond
-clock and a one-millisecond polling delay do not establish physical IO-Link timing.
+要接入当前基于上下文的 PHY API 并得到一个能工作的收发器控制实现，先读
+[STM32G0B1RE + TIOL112 参考设备](../examples/stm32g0_tiol112/README.md) 与
+[参考设备](../examples/reference_device/README.md)。这两个示例的时序原语是权威做法：
+真实的微秒时钟、由返回值驱动的调度、真正接管临界区的平台钩子。
 
-iolinki is designed to be portable across different platforms and RTOSes. This guide explains how to port the stack to your target platform.
+iolinki 面向跨平台移植，本指南说明把协议栈接到目标平台需要交付什么。
 
-## Platform Abstraction Layers
+## 平台抽象层
 
-### 0. Context-based API (Architecture)
-The stack uses a context-based API to avoid global state and ensure reentrancy.
-All public API functions take a context pointer (e.g., `iolink_dll_main_t*`
-for DLL calls or `iolink_device_ctx_t*` at the device layer).
-When porting, ensure your application manages this context storage (stack or static).
+### 基于上下文的 API（架构）
 
-### 1. PHY Layer (Required)
+协议栈不使用全局状态：所有公开函数都接收上下文指针（DLL 层是
+`iolink_dll_main_t*`，设备层是 `iolink_device_ctx_t*`）。移植时由应用负责这些
+上下文的存储（栈或静态存储期），并且必须让它们比配置对象存活更久。
 
-The PHY layer provides hardware abstraction for UART communication.
+### PHY 层（必需）
 
-**Location**: `include/iolinki/phy.h`
+PHY 层提供 UART 通信的硬件抽象。
 
-**Interface**: copy `iolink_phy_api_t`. Every member is optional: `iolink_caps_resolve()`
-derives the capability bits from the hooks that are present and the library calls a hook
-only when the matching bit is set. Which hooks a usable PHY provides, the `tx_busy` and
-`request_service` requirements, the `rx_frame` completeness rule and how `IOLINK_COM`
-reaches the UART are defined per member in
-[API_INTEGRATION 2.4](API_INTEGRATION.md#24-phy-移植); implement only the hooks your
-transport and hardware need.
+**位置**：`include/iolinki/phy.h`
 
-**Implementation Steps**:
+**接口**：实现 `iolink_phy_api_t`。每个成员都是可选的：`iolink_caps_resolve()`
+根据实际存在的钩子推导能力位，库只调用能力位已置位的钩子。一个可用 PHY 需要提供
+哪些钩子、`tx_busy` 与 `request_service` 的要求、`rx_frame` 的完整性规则，以及
+`IOLINK_COM` 如何落到 UART，逐成员定义在
+[API_INTEGRATION 2.4](API_INTEGRATION.md#24-phy-移植)；只实现你的传输与硬件需要
+的钩子即可。
 
-1. Create `src/platform/<your_platform>/phy_<your_platform>.c`
-2. Implement the hooks your transport and hardware need (see
-   [API_INTEGRATION 2.4](API_INTEGRATION.md#24-phy-移植))
-3. Export PHY API structure
+**实现步骤**：
 
-**Example** (STM32 HAL, BYTE mode). Every callback takes `iolink_app_t* self` first. Do not invent transceiver register addresses.
+1. 新建 `src/platform/<your_platform>/phy_<your_platform>.c`
+2. 实现你的传输与硬件需要的钩子（见
+   [API_INTEGRATION 2.4](API_INTEGRATION.md#24-phy-移植)）
+3. 导出一个 PHY API 结构
+
+**示例**（STM32 HAL，BYTE 模式）。每个回调的第一个参数都是 `iolink_app_t* self`。
+不要自行编造收发器寄存器地址。
 
 ```c
 static int stm32_rx_octet(iolink_app_t* self, uint8_t* data, uint8_t* status)
@@ -69,270 +69,293 @@ static int stm32_tx_octet(iolink_app_t* self, uint8_t data)
 }
 ```
 
-### 2. Time Source
+### 时间源
 
-Supply a monotonic microsecond clock through
-`iolink_device_app_t::time_us` (inside the `config.app` trait). `iolink_device_init()`
-rejects a missing trait with
-`IOLINK_DEVICE_INIT_ERR_APP` (no trait) or `IOLINK_DEVICE_INIT_ERR_TIME` (no
-clock). The DLL, ISR pump and event engine all use this
-callback; because the data ISR calls it, it must be non-blocking and ISR-safe.
+通过 `iolink_device_app_t::time_us`（位于 `config.app` 这个 trait 里）提供单调的
+微秒时钟。缺少 trait 时 `iolink_device_init()` 返回 `IOLINK_DEVICE_INIT_ERR_APP`，
+缺少时钟时返回 `IOLINK_DEVICE_INIT_ERR_TIME`。DLL、ISR 泵和事件引擎都只用这个
+回调；数据 ISR 也会调用它，因此它必须非阻塞、单调且 ISR 安全。
 
-**Example** (FreeRTOS):
+必须使用硬件定时器计数，不能从毫秒节拍派生微秒：
+
+- t_REN 是 500 µs、t_A 在 COM3 下约 43 µs，1 ms 的节拍根本没有这个分辨率；
+- 用整数除法把 tick 换算成微秒会截断，误差随节拍周期累积；
+- `xTaskGetTickCount()` 不是 ISR 安全的，而这个回调在数据 ISR 里被调用
+  （对应的 ISR 变体存在，但同样只有节拍分辨率）。
+
+**示例**（Cortex-M，1 MHz 自由运行计数 + 回绕高位）：
+`examples/stm32g0_tiol112/board.c` 的 `board_time_us` 就是这个形态——TIM2 预分频到
+1 MHz，用更新中断累计高 32 位，读取时短暂屏蔽中断同时取高位与 `CNT`，并补偿尚未
+执行的回绕中断。
+
 ```c
-static uint64_t app_time_us(iolink_app_t* self)
+static uint64_t app_time_us(iolink_app_t* IOLINK_NULLABLE self)
 {
     (void) self;
-    return (uint64_t) xTaskGetTickCount() * (1000000ULL / configTICK_RATE_HZ);
+    /* 1 MHz 自由运行计数；board_time_us() 负责 32 位回绕与读一致性。 */
+    return board_time_us();
 }
 ```
 
-A 32-bit tick counter wraps, so this example is only monotonic if the port
-extends it to 64 bits (e.g. by counting the wrap in the tick hook). A tick
-rate that does not divide 1000000 also truncates the conversion; pick a rate
-that divides it (100/1000/10000 Hz) or compute in nanoseconds.
+DWT 的 `CYCCNT` 同样可用，但要注意它按内核周期计数，`/ (SystemCoreClock / 1000000)`
+在低主频下粒度很粗；能预分频到 1 MHz 的 TIMx 更稳。
 
-**Example** (Bare Metal with SysTick):
-```c
-static volatile uint32_t g_tick_ms;
+### 并发原语（分级）
 
-void SysTick_Handler(void)
-{
-    g_tick_ms++;
-}
+协议栈需要三类异步原语。每一类都是**分级**的，所选并发档位决定端口必须提供哪
+一级。档位不使用的原语完全不会被引用，因此端口永远不会实现超过它实际使用的东西。
+契约位于 `include/iolinki/port.h`。
 
-static uint64_t app_time_us(iolink_app_t* self)
-{
-    (void) self;
-    return (uint64_t) g_tick_ms * 1000ULL; /* replace with a hardware timer */
-}
-```
-
-### 2.1 Concurrency primitives (graded)
-
-The stack needs three kinds of asynchronous primitives. Each is **graded**, and
-the selected concurrency profile decides which grade a port must provide. A
-primitive the profile does not need is not referenced at all, so a port never
-implements more than it uses. The contract lives in `include/iolinki/port.h`.
-
-| Primitive | Grades | What the stack assumes |
+| 原语 | 等级 | 协议栈的假设 |
 | :--- | :--- | :--- |
-| Atomic width `IOLINK_ATOMIC_UINT_T` (default `uint32_t`) | 8/16/32/64 bit | a naturally aligned value is read/written in one access (single-copy atomic); **no read-modify-write is assumed** |
-| Barrier `IOLINK_FENCE()` | `COMPILER` / `DEVICE` / `SMP` | data written before a publish-word store is visible before it; a publish-word load is ordered before the data it publishes |
-| Mutual exclusion `IOLINK_CRITICAL_ENTER/EXIT()` | none / IRQ mask / spinlock | mutual exclusion against the data interrupt; **nesting-safe**; **callable from the ISR**; bounded duration |
+| 原子宽度 `IOLINK_ATOMIC_UINT_T`（默认 `uint32_t`） | 8/16/32/64 位 | 自然对齐的读写在一次访问内完成（单拷贝原子）；**不假设读-改-写原子** |
+| 屏障 `IOLINK_FENCE()` | `COMPILER` / `DEVICE` / `SMP` | 发布字存储之前的数据写入必须先于它可见；发布字加载必须排在被发布数据之前 |
+| 互斥 `IOLINK_CRITICAL_ENTER/EXIT()` | 无 / IRQ 屏蔽 / 自旋锁 | 与数据中断互斥；**可嵌套**；**可从 ISR 调用**；时长有界 |
 
-The stack has **one main-context caller**: there is no thread lock in the
-contract. A port whose critical section also serialises tasks (an RTOS
-scheduler lock) gains task exclusion for the short windows, but that does not
-make concurrent API calls supported.
+协议栈**只有一个主上下文调用者**：契约里没有线程锁。端口的临界区若顺便也序列化
+任务（RTOS 调度锁），那些短窗口就额外获得了任务间互斥，但这并不表示支持并发调用 API。
 
-#### Profiles
+#### 档位
 
-Select one with `-DIOLINK_CONCURRENCY=...`:
+用 `-DIOLINK_CONCURRENCY=...` 选择一个：
 
-> Define the profile for the **whole build** (the library archive and the
-> application), for example through `CMAKE_C_FLAGS` or
-> `target_compile_definitions(iolinki PUBLIC ...)`. A profile applied to the
-> application only would make its headers disagree with the library's internal
-> use of the primitives.
+> 整个构建（库归档与应用程序）必须使用同一个档位，例如通过 `CMAKE_C_FLAGS` 或
+> `target_compile_definitions(iolinki PUBLIC ...)`。只给应用定义档位会让它的头文件
+> 与库内部对原语的使用不一致。
 
-| Profile | Use case | Required by the stack |
+| 档位 | 适用场景 | 协议栈要求 |
 | :--- | :--- | :--- |
-| `IOLINK_CONCURRENCY_SINGLE` | host simulation, cooperative loop, one context | nothing (the barrier and the critical section collapse to no-ops); replies are driven from the main context |
-| `IOLINK_CONCURRENCY_ISR` (default) | one data ISR preempts one main loop (the dual-pump transport) | atomic width ≥ 32 bit + `COMPILER` barrier + the critical section; `request_service()` for a TX-capable PHY |
-| `IOLINK_CONCURRENCY_SMP` | the pump and the main loop may run on different cores | atomic width + `SMP` barrier + the critical section; `request_service()` for a TX-capable PHY |
+| `IOLINK_CONCURRENCY_SINGLE` | 宿主仿真、协作式循环、单上下文 | 什么都不需要（屏障与临界区折叠为空操作）；应答由主上下文直接驱动 |
+| `IOLINK_CONCURRENCY_ISR`（默认） | 一个数据 ISR 抢占一个主循环（双泵传输） | 原子宽度 ≥ 32 位 + `COMPILER` 屏障 + 临界区；具备 TX 能力的 PHY 需要 `request_service()` |
+| `IOLINK_CONCURRENCY_SMP` | 泵与主循环可能运行在不同核上 | 原子宽度 + `SMP` 屏障 + 临界区；具备 TX 能力的 PHY 需要 `request_service()` |
 
-The `request_service()` requirement itself is defined in
-[API_INTEGRATION 2.4](API_INTEGRATION.md#24-phy-移植); in `ISR`/`SMP` a missing hook
-fails initialisation instead of silently degrading.
+`request_service()` 本身的要求定义在
+[API_INTEGRATION 2.4](API_INTEGRATION.md#24-phy-移植)；`ISR`/`SMP` 档下缺少该钩子
+会让初始化失败，而不是静默降级。
 
-The RTOS tier was removed: an RTOS build uses `ISR` (or `SMP` on multiple
-cores) and must still keep exactly one task calling the API. The stack derives
-`IOLINK_NEED_FENCE` and `IOLINK_NEED_CRITICAL` from the profile. An inconsistent
-profile/fence pair is a compile error with an actionable message, for example:
+没有独立的 RTOS 档位：RTOS 构建使用 `ISR`（多核时用 `SMP`），并且仍然只能有一个
+任务调用 API。协议栈根据档位推导 `IOLINK_NEED_FENCE` 与 `IOLINK_NEED_CRITICAL`。
+档位与屏障等级不一致是编译错误，并给出可操作的说明，例如：
 
 ```
 port.h:160:2: error: #error "IOLINK_CONCURRENCY=SMP requires IOLINK_FENCE_LEVEL=IOLINK_FENCE_SMP"
 ```
 
-#### Barrier grades
+#### 屏障等级
 
-`IOLINK_FENCE_LEVEL` is declared by the port (it describes the hardware, so it
-cannot be inferred):
+`IOLINK_FENCE_LEVEL` 由端口声明（它描述硬件，无法推断）：
 
-| Level | When | Port must provide |
+| 等级 | 何时使用 | 端口必须提供 |
 | :--- | :--- | :--- |
-| `IOLINK_FENCE_COMPILER` (default) | one core, no other bus master reads the published buffers | nothing |
-| `IOLINK_FENCE_DEVICE` | a DMA/PHY reads a published buffer while the CPU writes it | `IOLINK_FENCE_DEVICE_IMPL()` (e.g. `__DMB`) |
-| `IOLINK_FENCE_SMP` | the two contexts are two cores or two threads | `IOLINK_FENCE_SMP_IMPL()` (e.g. `__atomic_thread_fence(__ATOMIC_SEQ_CST)`) |
+| `IOLINK_FENCE_COMPILER`（默认） | 单核，且没有其他总线主站读取已发布的缓冲区 | 无 |
+| `IOLINK_FENCE_DEVICE` | DMA/PHY 在 CPU 写入已发布缓冲区的同时读取它 | `IOLINK_FENCE_DEVICE_IMPL()`（例如 `__DMB`） |
+| `IOLINK_FENCE_SMP` | 两个上下文是两个核或两个线程 | `IOLINK_FENCE_SMP_IMPL()`（例如 `__atomic_thread_fence(__ATOMIC_SEQ_CST)`） |
 
-The publish-word helpers (`iolink_atomic_load()` / `iolink_atomic_store()`)
-are a volatile access plus that barrier, so a port that needs real
-acquire/release instructions selects the `SMP` grade (or a device barrier) and
-supplies the matching `*_IMPL()` macro.
+发布字辅助函数（`iolink_atomic_load()` / `iolink_atomic_store()`）是"一次 volatile
+访问 + 该屏障"。需要真实获取/释放指令的端口可以选择 `SMP` 等级（或设备屏障），并
+用 `IOLINK_ATOMIC_LOAD_IMPL` / `IOLINK_ATOMIC_STORE_IMPL` 接管加载/存储本身
+（例如 `__atomic_load_n(word, __ATOMIC_ACQUIRE)`）。
 
-#### PD-in publish contract
+#### PD-in 发布契约
 
-Process input reaches the data ISR through one publish word per update. The main
-context fills a buffer that is neither the published one nor the one the ISR has
-captured, then writes `shared.m_pd_pub` (`{active, valid, gen}`) with
-`IOLINK_FENCE()` plus a single atomic store. The data ISR loads that word once
-per reply and uses the same generation for the buffer it captures and for the
-CKS PD-valid bit, so the hand-off needs no critical section and a port provides
-no primitive for it beyond the atomic width and barrier grades above. Two
-consequences: the word must be naturally aligned (the `IOLINK_ATOMIC_UINT_T`
-contract), and at the `DEVICE`/`SMP` grades the barrier must really order the
-buffer writes before the store, because the PHY/DMA streams the PD bytes from
-that buffer while the main context prepares the next one.
+过程输入通过每个更新一个发布字到达数据 ISR。主上下文填充一个既不是已发布缓冲区、
+也不是 ISR 已捕获的缓冲区，然后以 `IOLINK_FENCE()` 加一次原子存储写入
+`shared.m_pd_pub`（`{active, valid, gen}`）。数据 ISR 每次应答只加载该字一次，并用
+同一代同时确定它捕获的缓冲区和 CKS 的 PD-valid 位，因此这次移交不需要临界区，
+端口也不为它提供任何原语——原子宽度与屏障等级已经覆盖。两个推论：该字必须自然
+对齐（`IOLINK_ATOMIC_UINT_T` 契约）；在 `DEVICE`/`SMP` 等级下屏障必须真的把缓冲区
+写入排在存储之前，因为 PHY/DMA 会边发边读那块缓冲区，而主上下文正在准备下一块。
 
-`0x98`/`0x99` (PROCESS_DATA_OPERATE / DEVICE_OPERATE) override the valid bit
-from the data ISR through a second single-writer word, `shared.b_pd_valid_cmd`,
-tagged with the `m_pd_pub` generation it applies to. The override therefore lives
-exactly one generation: the next application update restores the value the
-application published, and the ISR drops the stale command word on its next
-entry. Ports do not need to do anything for it; it is one more 32-bit word in
-the shared region.
+`0x98`/`0x99`（PROCESS_DATA_OPERATE / DEVICE_OPERATE）通过第二个单写者字
+`shared.b_pd_valid_cmd` 从数据 ISR 覆盖有效位，并标注它适用的 `m_pd_pub` 代。
+覆盖恰好存活一代：下一次应用更新恢复应用发布的值，ISR 在下次进入时丢弃过期的命令字。
+端口不需要为它做任何事，它只是共享区里多出来的一个 32 位字。
 
-#### Critical-section contract
+#### 临界区契约（token 形式）
 
-`iolink_critical_enter()` / `iolink_critical_exit()` must:
-
-1. exclude the data interrupt (an IRQ mask, an RTOS IRQ lock or a spinlock).
-   An RTOS scheduler lock only excludes interrupts at or below the RTOS
-   syscall priority (FreeRTOS `configMAX_SYSCALL_INTERRUPT_PRIORITY`): the data
-   interrupt must be configured at that level, or the port must mask it
-   directly, otherwise the section does not exclude the pump;
-2. be **nesting-safe**: `exit` restores what the matching `enter` captured, so
-   a section may be taken while interrupts are already masked. The library's
-   own call sites are flat — no section is entered from inside another;
-3. be **callable from interrupt context**;
-4. stay short (a few instructions): the data interrupt must answer within t_A,
-   which is ~43 µs at COM3.
-
-The weak no-op defaults in `src/platform.c` keep the library linkable;
-`iolink_device_init()` probes them and returns
-`IOLINK_DEVICE_INIT_ERR_CRITICAL` when the profile needs a real implementation
-but none was supplied. Profiles that do not need it (`SINGLE`) skip the probe
-and never reference the symbols, so a port may omit them entirely. If your
-toolchain cannot override weak symbols, exclude `src/platform.c` and provide
-`iolink_platform_critical_sections_ready()` returning 0 (only valid when
-`IOLINK_NEED_CRITICAL` is 0).
-
-**Example (Cortex-M0+, no BASEPRI).** PRIMASK save/restore with a nesting depth,
-as in `examples/stm32g0_l6362a_raw/phy_l6362a_raw.c`:
+公开符号是一对 token 函数：
 
 ```c
-void iolink_critical_enter(void)
+typedef uintptr_t iolink_critical_state_t;
+
+iolink_critical_state_t iolink_critical_enter(void);
+void iolink_critical_exit(iolink_critical_state_t state);
+```
+
+`enter` 返回本次进入必须保存的东西，`exit` 原样交回并恢复它：
+
+1. 必须**排除数据中断**（IRQ 屏蔽、RTOS 的 IRQ 锁或自旋锁）。RTOS 调度锁只排除
+   处于或低于 RTOS 系统调用优先级的那些中断（FreeRTOS 的
+   `configMAX_SYSCALL_INTERRUPT_PRIORITY`）：数据中断必须配置在这一级，或者端口
+   直接屏蔽它，否则这段临界区挡不住泵；
+2. **可嵌套**：`exit` 恢复匹配 `enter` 捕获的那个值，因此可以在中断已经被屏蔽时
+   再进入。库自己的调用点都是平铺的，没有在临界区里再开一个；
+3. **可从中断上下文调用**；
+4. 保持短小（几条指令）：数据中断必须在 t_A 内开始应答，COM3 下约 43 µs。
+
+token 形式本身就让嵌套安全：每个 `enter` 返回自己的快照，不需要全局嵌套深度变量，
+也不需要按调用上下文分流。`void(void)` 形式在 FreeRTOS 上只能靠
+`xPortIsInsideInterrupt()` 在运行期猜测上下文，既不可移植，也无法在多核上表达"哪把锁"。
+
+端口还可以**用宏接管**，此时 `IOLINK_PLATFORM_CRITICAL_READY` 为 1，
+`iolink_device_init()` 跳过弱默认实现的探测：
+
+```c
+#define IOLINK_CRITICAL_ENTER() ...        /* 返回 token 的表达式 */
+#define IOLINK_CRITICAL_EXIT(state) ...    /* 消费 token 的语句 */
+```
+
+`SMP` 档的自旋锁**必须**走这条路径：锁句柄塞不进弱符号函数的签名。
+
+`src/platform.c` 里的弱空实现只是让库可链接。档位需要真实实现而端口没提供（或只
+提供了弱默认）时，`iolink_device_init()` 返回 `IOLINK_DEVICE_INIT_ERR_CRITICAL`。
+不需要临界区的档位（`SINGLE`）跳过探测，也完全不引用这些符号，因此端口可以省略它们。
+工具链无法覆盖弱符号时，排除 `src/platform.c` 并提供
+`iolink_platform_critical_sections_ready()` 返回 0（只在
+`IOLINK_NEED_CRITICAL` 为 0 时成立）。
+
+**示例（裸机 Cortex-M0+，PRIMASK 保存/恢复）**：见
+`examples/stm32g0_l6362a_raw/phy_l6362a_raw.c`。
+
+```c
+iolink_critical_state_t iolink_critical_enter(void)
 {
-    uint32_t mask = __get_PRIMASK();
+    const iolink_critical_state_t state = (iolink_critical_state_t) __get_PRIMASK();
     __disable_irq();
-    if (s_crit_depth == 0U) {
-        s_crit_primask = mask;
-    }
-    s_crit_depth++;
+    return state;
 }
 
-void iolink_critical_exit(void)
+void iolink_critical_exit(iolink_critical_state_t state)
 {
-    if (s_crit_depth != 0U) {
-        s_crit_depth--;
-        if (s_crit_depth == 0U) {
-            __set_PRIMASK(s_crit_primask);
-        }
-    }
+    __set_PRIMASK((uint32_t) state);
 }
 ```
 
-**Example (FreeRTOS).** The critical section is entered from both contexts, so
-the task and ISR variants must be selected at run time:
+**示例（FreeRTOS）**：直接用 `include/iolinki/port_freertos.h`，不要自己写按上下文
+分流的版本。构建系统里把它作为端口配置头启用：
+
+```
+-DIOLINK_PORT_CONFIG_FILE='"iolinki/port_freertos.h"'
+```
 
 ```c
-void iolink_critical_enter(void)
-{
-    if (xPortIsInsideInterrupt()) {
-        s_isr_mask = taskENTER_CRITICAL_FROM_ISR();
-    }
-    else {
-        taskENTER_CRITICAL();
-    }
-}
+/* FreeRTOS.h / task.h 必须先被应用包含；这个头文件自己不包含它们。 */
+#include "FreeRTOS.h"
+#include "task.h"
+#include "iolinki/port_freertos.h"
 ```
 
-Never use the task-only `taskENTER_CRITICAL()` in the ISR path. On RT-Thread,
-`rt_enter_critical()` (the scheduler lock) does **not** exclude interrupts and
-is therefore not a valid implementation; use `rt_hw_interrupt_disable()`.
-On POSIX, a signal handler must not take a mutex, which is one reason the
-`SINGLE` profile (no critical section) is the right choice for a hosted port
-that drives the pump from a signal handler.
+它提供三样东西：
 
-#### Interrupt priority: data interrupt vs Timer A/B
+- token 临界区：`IOLINK_CRITICAL_ENTER()` 就是
+  `portSET_INTERRUPT_MASK_FROM_ISR()`，退出时交回
+  `portCLEAR_INTERRUPT_MASK_FROM_ISR()`。这对 API 在任务上下文同样可用，因此
+  同一个实现同时服务任务与 ISR，不需要运行期判断（`xPortIsInsideInterrupt()` 在
+  部分 port 上并不存在）；
+- `IOLINK_ATOMIC_LOAD_IMPL` / `IOLINK_ATOMIC_STORE_IMPL`：`__atomic_load_n` 的
+  获取语义与 `__atomic_store_n` 的释放语义。库只做单次加载/存储，因此这里不需要、
+  也不该引入 `__atomic_fetch_*`；
+- `iolink_ms_to_ticks_ceil()`：向上取整的毫秒→tick 换算，见 RTOS 集成一节。
 
-`iolink_dll_process_isr()` (the data interrupt) owns the RX assembly state
-(`isr_rx_buf`, `isr_rx_cnt`, `isr_rx_acc`, `isr_rx_expect`); Timer A
-(`iolink_dll_on_rx_timeout()`) and Timer B (`iolink_dll_on_stack_tick()`) are
-separate entry points into the same DLL context. The timeout handler resets
-`isr_rx_cnt`/`isr_rx_expect` inside one short critical section, but that only
-makes the pair atomic against a pump that *it* preempts: a timeout vector at a
-higher priority than the data interrupt can still interrupt the pump between two
-received octets and resynchronise the stream on a half frame, which the library
-cannot detect.
+使用前提是数据中断位于 `configMAX_SYSCALL_INTERRUPT_PRIORITY` 这一级，原因见下一节。
 
-Therefore: **configure the data interrupt and Timer A/B at the same priority, or
-route them through the same vector** (one handler that dispatches on the flag).
-If the MCU cannot do either, the port must serialise the entries itself: for
-example mask Timer A while the pump runs and apply the pending timeout from the
-data-interrupt handler after `iolink_dll_process_isr()` returns, or move the
-timeout service into the same handler. Never let Timer A preempt the data pump
-in the middle of an M-sequence.
+不要用只适用于任务的 `taskENTER_CRITICAL()` 替代 ISR 路径。在 RT-Thread 上，
+`rt_enter_critical()`（调度锁）**不**排除中断，因此不是合法实现；应使用
+`rt_hw_interrupt_disable()`。在 POSIX 上，信号处理器不能取互斥量，这正是"由信号
+处理器驱动泵"的宿主端口应选择 `SINGLE` 档（无临界区）的原因之一。
 
-#### Verification
+#### 中断优先级与向量契约
 
-- `tests/test_port_capabilities.c` runs in the `ISR` (`host_default`) and `SMP`
-  (`host_smp_split`) rows of the matrix. `SINGLE` is built as a library row
-  (`target_minimal`) and no test binary runs there.
-- `tools/build_matrix.sh` builds the `SINGLE` and `SMP` profiles and checks
-  that the `SINGLE` library archive has **no undefined
-  `iolink_critical_*` symbols**.
-- `./tools/gates.sh build test` and `./tools/gates.sh matrix` are the delivery
-  gate for any change that touches these switches.
+这是端口最容易配错、后果也最重的一项。**数据中断必须位于
+`configMAX_SYSCALL_INTERRUPT_PRIORITY` 这一级（或数值更大，即优先级更低），
+不能放在 RTOS 屏蔽级别之上。** Cortex-M 上优先级数值越小越紧急，因此实际要检查
+的是"经过优先级分组之后，`NVIC_SetPriority` 传进去的值 ≥ 该常量"。
 
-### 2.2 Statistics counters
+原因分两半：
 
-`IOLINK_STATS_MODE` selects how the DLL counters are shared between the two
-contexts:
+- 位于该级（或数值更大）的中断被 RTOS 的屏蔽覆盖：`taskENTER_CRITICAL()` 与
+  `portSET_INTERRUPT_MASK_FROM_ISR()` 都能屏蔽到它们。库的
+  `IOLINK_CRITICAL_ENTER/EXIT()` 依赖这一点，`dll_state_commit()` 的
+  "比较 → 写入 → 序号自增"和 `dll_send()` 的"暂存 → 发布"才会作为一个整体生效。
+  数据中断若在这个级别之上（数值更小），上述窗口随时会被它切断，序号协议与应答
+  发布会撕裂：主泵看到的状态迁移与 ISR 看到的不再是同一个序，ISR 也可能在载荷
+  只写了一半时开始发送。
+- 但也不要为了保险把它放到很低的优先级：数值越大，同一级以下还有多少中断可以插在
+  前面就越难估，应答会被推迟，直接吃掉 t_A 预算（COM3 下 t_A 约 43 µs），并且与
+  `request_service()` 的即时性要求冲突。就放在这一级。
 
-| Mode | Behaviour | Cost |
+把数据中断放在这一级还带来一个直接好处：**数据 ISR 里可以合法调用
+`vTaskNotifyGiveFromISR()`**，端口在同一个 handler 里完成"跑一次泵 + 唤醒主泵任务"，
+不需要额外的软件中断或标志轮询。
+
+代价在任务侧：任何 `taskENTER_CRITICAL()`（库的以及应用/RTOS 自己的）都会把数据
+中断推后。因此**必须实测任务侧最坏的中断关闭时长，并证明它满足 t_A**。见下文
+"测量中断关闭窗口"——这一项是强制验收项，不是建议。
+
+Timer A 与 Timer B 的相位也归这条契约管。`iolink_dll_process_isr()`（数据中断）拥有
+RX 组装状态（`isr_rx_buf`、`isr_rx_cnt`、`isr_rx_acc`、`isr_rx_expect`）；Timer A
+（`iolink_dll_on_rx_timeout()`）与 Timer B（`iolink_dll_on_stack_tick()`）是进入同一个
+DLL 上下文的独立入口。超时处理器在一段短临界区里复位 `isr_rx_cnt`/`isr_rx_expect`，
+但这只保证它对"被它抢占的泵"是原子的：一个优先级高于数据中断的超时向量仍然可以在
+两个接收八位组之间插进来，在半个帧上重新同步，而库无法察觉。
+
+因此：**把数据中断与 Timer A/B 配置在同一优先级，或让它们走同一个向量**（一个
+handler 按标志分发）。同一优先级意味着两者互不抢占，由 NVIC 排队，半帧撕裂不会
+发生。MCU 做不到任何一条时，端口必须自己串行化入口：例如在泵运行期间屏蔽 Timer A，
+在 `iolink_dll_process_isr()` 返回之后应用挂起的超时，或干脆把超时服务放进同一个
+handler。绝不能让 Timer A 在 M-sequence 中间抢占数据泵。
+
+#### 验证
+
+- `tests/test_port_capabilities.c` 在矩阵的 `ISR`（`host_default`）与 `SMP`
+  （`host_smp_split`）行运行。`SINGLE` 只作为库行（`target_minimal`）构建，
+  那里没有测试二进制。
+- `tests/test_pump_hooks_ceil.c` 用一份最小 FreeRTOS 桩验证上面那个端口头文件：
+  tick 换算边界、`IOLINK_PUMP_NOW`/`IOLINK_PUMP_FOREVER` 的映射，以及 token 的
+  "原样交回"。
+- `tools/build_matrix.sh` 构建 `SINGLE` 与 `SMP` 档，并检查 `SINGLE` 的库归档里
+  **没有未定义的 `iolink_critical_*` 符号**。
+- `./tools/gates.sh build test` 与 `./tools/gates.sh matrix` 是任何触及这些开关的
+  改动的交付门禁。
+
+### 统计计数器
+
+`IOLINK_STATS_MODE` 选择 DLL 计数器如何在两个上下文之间共享：
+
+| 模式 | 行为 | 成本 |
 | :--- | :--- | :--- |
-| `SHARED` (default) | one counter set, both contexts increment it; an increment that is preempted between its load and its store can be lost (diagnostics only) | none |
-| `SPLIT` | the ISR keeps its own counter set (`shared.b_isr_stat`), `iolink_dll_get_stats()` returns the sum | one counter set of RAM |
+| `SHARED`（默认） | 一组计数器，两个上下文共同自增；一次在加载与存储之间被抢占的自增可能丢失（仅诊断） | 无 |
+| `SPLIT` | ISR 自己一组计数器（`shared.b_isr_stat`），`iolink_dll_get_stats()` 返回两者之和 | 一组计数器的 RAM |
 
-Neither mode takes a critical section for the counters. `SPLIT` removes the
-two-writer increment on a single counter by giving each context its own set, so
-a counter update is no longer lost to a preempted load/store pair. It is **not**
-a general concurrency fix: `iolink_dll_get_stats()` still reads the other
-context's set without a lock, so a snapshot can mix values from different
-moments, and every other shared field (state, activity timestamps, publish
-words, staging slots) keeps the single-writer and barrier rules described above.
-`SPLIT` is verified by `tests/test_stats_split.c` and by the `host_smp_split`
-matrix configuration, which runs the whole suite with split counters and SMP
-barriers.
+两种模式都不为计数器取临界区。`SPLIT` 通过给每个上下文一组自己的计数器，消除了
+同一计数器上的双写者自增，因此一次自增不会再因为被抢占的加载/存储对被丢掉。它
+**不是**通用的并发修复：`iolink_dll_get_stats()` 仍然不加锁地读另一个上下文的那组
+计数器，所以一次快照可能混合不同时刻的值，其余每个共享字段（状态、活动时间戳、
+发布字、暂存槽）都仍然遵守上文描述的单写者与屏障规则。`SPLIT` 由
+`tests/test_stats_split.c` 与 `host_smp_split` 矩阵配置验证，后者用分上下文计数器
+和 SMP 屏障跑完整套件。
 
-### 2.3 Measuring the interrupt-off window
+### 测量中断关闭窗口
 
-The critical-section contract is a bound, so measure it on the target instead
-of reading the code:
+临界区契约是一个上界，而且数据中断与任务侧的临界区共享同一条优先级通道：任何
+`taskENTER_CRITICAL()` 都会推后数据泵。因此必须在目标板上实测，而不是读代码，
+并且把结果当作**交付条件**：
 
-- toggle a spare GPIO inside `iolink_critical_enter()`/`iolink_critical_exit()`
-  and capture the widest pulse with a scope or logic analyser;
-- or read `DWT->CYCCNT` on entry and keep the maximum delta in a variable the
-  application prints;
-- or use the trace unit (ETM/ITM) when the board has one.
+- 在 `iolink_critical_enter()`/`iolink_critical_exit()` 里翻转一个空闲 GPIO，用示波器
+  或逻辑分析仪抓最宽的脉冲；
+- 或在进入时读 `DWT->CYCCNT`、把最大差值存在一个应用可打印的变量里；
+- 板上有 trace 单元（ETM/ITM）时也可以用它。
 
-Budget: the data interrupt must start the reply within t_A, about 43 us at
-COM3 (one bit ~ 4.3 us). Keep the worst case well below that, and re-measure
-after adding a call inside the section.
+预算：数据中断必须在 t_A 内开始应答，COM3 下约 43 µs（一个位约 4.3 µs）。最坏值
+要明显低于它，并且在往临界区里增加任何调用之后重新测量。同一个测量也覆盖应用的
+`taskENTER_CRITICAL()` 段——它们与库的临界区一样会推迟数据泵。
 
-### 3. 参数持久化（应用负责）
+运行期指标是 `iolink_device_service_lag()`：它等于"ISR 已服务的 MasterCycle 数 −
+主泵已记账的周期数"。稳态应当为 0；持续增长说明主泵没拿到 CPU（被更高优先级任务
+或过长的中断关闭窗口挤掉），此时线上应答仍然正确（ISR 负责），但事件窗口、
+master-lost 判定与应用回调都会滞后。
+
+### 参数持久化（应用负责）
 
 库不提供 NVM 后端，也不规定记录格式或区域布局：`iolink_device_config_t` 中没有
 存储回调。参数通过 OD 表项直接绑定应用变量，库在每次写入生效后调用表项的
@@ -348,11 +371,12 @@ NVM。`DS_UPLOAD_FLAG` 的掉电保存由 `iolink_device_config_t::ds_flag_persi
 `on_change` 是提交后通知，不能否决写入；需要拒绝时使用 `validate`。DS 下载的两阶段
 语义和 flag 钩子的触发时机见 [STORAGE.md](STORAGE.md)。
 
-## CMake Integration
+## CMake 集成
 
-### Option 1: Add Platform to iolinki CMake
+### 方案一：把平台加进 iolinki 的 CMake
 
-Edit `CMakeLists.txt`:
+编辑 `CMakeLists.txt`：
+
 ```cmake
 elseif(IOLINK_PLATFORM STREQUAL "STM32")
     target_sources(iolinki PRIVATE
@@ -362,16 +386,18 @@ elseif(IOLINK_PLATFORM STREQUAL "STM32")
 endif()
 ```
 
-Build (the branch above must be added to `CMakeLists.txt` first; the shipped
-CMake only handles `LINUX` and `BAREMETAL`):
+构建（需要先把上面的分支加进 `CMakeLists.txt`；仓库自带的 CMake 只处理 `LINUX`
+与 `BAREMETAL`）：
+
 ```bash
 cmake -B build -DIOLINK_PLATFORM=STM32
 cmake --build build
 ```
 
-### Option 2: Use iolinki as Submodule
+### 方案二：把 iolinki 作为子模块
 
-In your project's `CMakeLists.txt`:
+在你自己的 `CMakeLists.txt` 里：
+
 ```cmake
 add_subdirectory(external/iolinki)
 
@@ -383,278 +409,368 @@ add_executable(my_app
 target_link_libraries(my_app PRIVATE iolinki::iolinki)
 ```
 
-### Option 3: Native IDE (IAR, Keil, vendor IDE)
+`iolinki::iolinki` 会把影响布局的宏（`IOLINK_STATS_MODE`、`IOLINK_ISR_RX_MODE`、
+`IOLINK_ISR_TX_MODE`、`IOLINK_PHY_FEATURE_TX_BUSY`）作为 PUBLIC 定义传给你，因此
+应用与库分配的是同一个 `iolink_device_ctx_t` 布局。
 
-The stack is C99 and can be added as sources to a native IDE project; there is
-no verified EWARM board project. Use `include/` as the include path and the core
-source list from `CMakeLists.txt`, replacing the Linux time/platform sources with
-your own. For a physical target exclude `phy_virtual.c` and the Linux sources;
-if you supply strong platform hooks, exclude `platform.c` too and provide
-`iolink_platform_critical_sections_ready()` returning 0. Provide the time source
-through `config.app->time_us`, the critical-section symbols declared in
-`include/iolinki/port.h`, and the parameter persistence hooks (`on_change` on the
-OD entries and `iolink_device_config_t::ds_flag_persist`) in the application. Keep
-every library and application unit on the same configuration defines and make the
-startup/linker files match the actual MCU; a successful GCC build is not evidence
-of IAR compatibility.
+### 方案三：原生 IDE（IAR、Keil、厂商 IDE）
 
-## RTOS Integration
+协议栈是 C99，可以直接作为源文件加进原生 IDE 工程；本仓库没有验证过的 EWARM
+板级工程。把 `include/` 作为包含路径，源文件列表取 `CMakeLists.txt` 里的核心列表，
+把 Linux 的时间源与平台源替换成你自己的实现。物理目标要排除 `phy_virtual.c` 与
+Linux 源；自己提供强符号平台钩子时也排除 `platform.c`，并提供
+`iolink_platform_critical_sections_ready()` 返回 0。时间源通过
+`config.app->time_us` 提供，临界区符号按 `include/iolinki/port.h` 声明（或用宏接管），
+参数持久化钩子（OD 表项的 `on_change` 与 `iolink_device_config_t::ds_flag_persist`）
+由应用提供。库与应用的每个编译单元必须使用同一组配置宏，启动文件与链接脚本要与
+实际 MCU 匹配；GCC 构建成功不能证明 IAR 兼容。
 
-### FreeRTOS
+## RTOS 集成
+
+### FreeRTOS：由返回值驱动的事件循环
+
+`iolink_device_process()` **返回**下一次必须调用它的相对时间，因此任务阻塞在
+"任务通知或截止时间"上即可，不需要固定周期轮询：
 
 ```c
 #include "FreeRTOS.h"
 #include "task.h"
 #include "iolinki/device.h"
+#include "iolinki/port_freertos.h" /* token 临界区 + iolink_ms_to_ticks_ceil()；
+                                      整个构建还要 -DIOLINK_PORT_CONFIG_FILE，
+                                      让库的编译单元也走同一实现 */
 
 static iolink_device_ctx_t g_ctx;
-static const iolink_stack_config_t g_stack = {.m_seq_type = IOLINK_M_SEQ_TYPE_2_V,
-                                               .od_width = 2U};
-static const iolink_device_info_t g_identity = {.vendor_id = 1234U, .device_id = 5678U,
-    .revision_id = IOLINK_REVISION_ID_1_1}; /* 必填，见 API_INTEGRATION */
-/* od_width 必须显式给出 1/2/8/32；0 会被初始化拒绝。 */
-static const iolink_device_config_t g_cfg = {
-    .phy = &g_phy_stm32, .stack = &g_stack, .app = &g_app, .device_info = &g_identity};
+static TaskHandle_t g_pump_task;
 
-/* One task only: the stack has a single main-context caller. */
-void iolink_task(void *pvParameters) {
+/* PHY vtable：由驱动初始化，配置只在生命周期内保存它的指针。 */
+extern const iolink_phy_api_t* g_phy;
+
+static const iolink_stack_config_t g_stack = {
+    .m_seq_type = IOLINK_M_SEQ_TYPE_2_V,
+    .min_cycle_time = 20U,
+    .pd_in_len = 2U,
+    .pd_out_len = 2U,
+    .od_width = 2U, /* 必须显式给出 1/2/8/32；0 会被初始化拒绝 */
+    .idle_timeout_ms = 0U, /* 0 = 关闭 1 s 静默诊断窗口，主泵才可能报 FOREVER */
+    .fault_poll_ms = 0U,   /* 0 = 只在泵已运行时采样 PHY 故障位 */
+};
+static const iolink_device_info_t g_identity = {
+    .vendor_id = 1234U,
+    .device_id = 5678U,
+    .revision_id = IOLINK_REVISION_ID_1_1, /* 必填，见 API_INTEGRATION */
+};
+static const iolink_device_app_t g_app = {.self = NULL, .time_us = app_time_us};
+static const iolink_device_config_t g_cfg = {
+    .phy = g_phy, .stack = &g_stack, .app = &g_app, .device_info = &g_identity};
+
+/* 只有一个任务调用 API：协议栈只有一个主上下文调用者。 */
+static void pump_task(void* arg)
+{
+    (void) arg;
     if (iolink_device_init(&g_ctx, &g_cfg) != 0) {
-        /* handle init error */
+        /* 处理初始化错误，不要继续跑泵 */
     }
 
-    while (1) {
-        iolink_device_process(&g_ctx);
-        vTaskDelay(pdMS_TO_TICKS(1));  // 1ms cycle
+    for (;;) {
+        /* 1. 排空：NOW 表示还有活，立刻再来一轮，不要睡。 */
+        uint32_t delay_ms;
+        while ((delay_ms = iolink_device_process(&g_ctx)) == IOLINK_PUMP_NOW) {
+        }
+
+        /* 2. 睡到"下一次必须调我"或外部中断唤醒。
+         *    0 tick 的等待会让 ulTaskNotifyTake 立即返回，因此换算必须是向上取整。 */
+        (void) ulTaskNotifyTake(pdTRUE, iolink_ms_to_ticks_ceil(delay_ms));
     }
 }
 
-int main(void) {
-    xTaskCreate(iolink_task, "IOLink", 512, NULL, 2, NULL);
+int main(void)
+{
+    xTaskCreate(pump_task, "IOLink", 512U, NULL, 2U, &g_pump_task);
     vTaskStartScheduler();
 }
 ```
 
-### Bare Metal
+数据中断负责组帧，并在本次进入产生主上下文工作时唤醒任务：
+
+```c
+void USART2_IRQHandler(void) /* PHY 数据中断，优先级见上一节 */
+{
+    BaseType_t woken = pdFALSE;
+    if (iolink_device_process_isr(&g_ctx)) {
+        vTaskNotifyGiveFromISR(g_pump_task, &woken);
+    }
+    portYIELD_FROM_ISR(woken);
+}
+```
+
+只用 DLL 层（`include/iolinki/dll.h`）的端口不受这套调度影响：
+`iolink_dll_process()` 仍然返回 `void`，`iolink_dll_process_isr()` 同样返回
+`void`——返回值是**设备层**的调度契约，`iolink_dll_process()` 不替你聚合截止时间。
+需要同样的行为时用设备层入口。
+
+这里有几个不显然但必须遵守的点：
+
+- **为什么不用 `pdMS_TO_TICKS()`**。它向下取整：`configTICK_RATE_HZ < 1000` 时
+  `pdMS_TO_TICKS(1)` 为 0，`ulTaskNotifyTake(pdTRUE, 0)` 立即返回，把"按截止时间
+  睡眠"退化成忙等；`pdMS_TO_TICKS(0xFFFFFFFF)` 还会在乘法处溢出。
+  `iolink_ms_to_ticks_ceil()` 先摘出 `IOLINK_PUMP_FOREVER`（映射为
+  `portMAX_DELAY`），其余按 tick 向上取整且最少 1 个。你自己的端口配置头里如果
+  没有转发这个 helper，就按同样的规则自己写一份。
+- **返回值是上限建议，不是下限**。提前唤醒并再次调用永远安全，只是这一轮很可能
+  又返回同一个值。因此不能用它做"必须恰好睡这么久"的假设。
+- **通知不能省**。主泵在无事可做时报 `IOLINK_PUMP_FOREVER`，之后再产生的任何
+  主上下文工作（邮箱帧、ISDU 写请求、Timer A 到期……）只能靠中断唤醒。凡是能在
+  主泵入睡之后产生这类工作的中断，都必须在 handler 里 notify，否则主泵会一直睡下去：
+  库只能给出时间上限，不能替你发通知。`iolink_device_process_isr()` 的返回值就是
+  "本次进入产生了主上下文工作"，直接用它决定是否 notify。
+- **`idle_timeout_ms` 与 `fault_poll_ms` 是功耗开关**。两者默认都是 0。打开
+  `idle_timeout_ms` 等于给 1 s 静默诊断窗口常驻周期唤醒（该定时器每周期重装），
+  打开 `fault_poll_ms` 等于给 PHY 故障位采样一个固定节拍；它们都会让主泵无法长时间
+  阻塞，需要把这些唤醒计入功耗预算。
+- **端口无法提供某个中断时**，把 timeout 上限压到本地轮询间隔：
+  `min(delay, poll)`。这是端口的显式选择，不是库的默认行为——库没有相应配置项。
+  `examples/stm32g0_tiol112/main.c` 与 `examples/host_demo` 就是这么做的。
+- **Timer A/B 必须被转发到库**。PHY 提供 `response_timer_*` / `stack_timer_start`
+  钩子时，对应的中断要分别转给 `iolink_dll_on_rx_timeout()` 与
+  `iolink_dll_on_stack_tick()`（`include/iolinki/dll.h`）。特别是提供
+  `stack_timer_start` 的 PHY：`iolink_device_process()` 只在
+  `iolink_dll_take_service_window()` 授权后才推进，没有 Timer B 转发时它会一直返回
+  `IOLINK_PUMP_FOREVER`，看起来就像主泵睡死。
+
+### SIO 唤醒必须有自己的锁存边沿中断
+
+`IOLINK_TIMER_T_WU`（唤醒后首帧窗口，默认 80 µs）与 `IOLINK_TIMER_T_PD` 是**窗口
+门控**：它们只影响主泵何时被允许推进邮箱，到期本身不会唤醒任何任务——库不做
+中断，也不轮询硬件定时器。主泵被门控挡住时返回该窗口的剩余时间，那只是"下次再来"
+的上限。
+
+因此 SIO 的唤醒事件必须来自硬件：PHY 的唤醒中断（C/Q 上的唤醒脉冲）或数据中断。
+80 µs 的脉冲远短于任何任务调度周期，端口**必须**在 IRQ 里锁存它（标志位或
+EXTI 边沿锁存），再让主泵通过 `phy->detect_wakeup()` 或自己端口的状态读取它。
+`examples/stm32g0_l6362a_raw/phy_l6362a_raw.c` 里的 `s_wake_latched` 与
+`l6362_detect_wakeup` 就是这个形状：IRQ 只置标志，握手细节留给 DLL。
+
+如果端口既没有唤醒 IRQ 也没有数据 IRQ，主泵只能按 `min(delay, poll)` 轮询，唤醒
+延迟就等于轮询间隔——那时必须确认这个延迟仍满足主站的唤醒时序要求。
+
+### 裸机
 
 ```c
 #include "iolinki/device.h"
 
 static iolink_device_ctx_t g_ctx;
-static const iolink_stack_config_t g_stack = {.m_seq_type = IOLINK_M_SEQ_TYPE_2_V,
-                                               .od_width = 2U};
-static const iolink_device_info_t g_identity = {.vendor_id = 1234U, .device_id = 5678U,
-    .revision_id = IOLINK_REVISION_ID_1_1}; /* 必填，见 API_INTEGRATION */
-static const iolink_device_config_t g_cfg = {
-    .phy = &g_phy_baremetal, .stack = &g_stack, .app = &g_app, .device_info = &g_identity};
 
-int main(void) {
-    // Initialize SysTick for 1ms interrupt
-    SysTick_Config(SystemCoreClock / 1000);
+int main(void)
+{
+    board_init(); /* 1 MHz 自由运行计数 + 数据中断（含唤醒/故障中断） */
 
     if (iolink_device_init(&g_ctx, &g_cfg) != 0) {
-        /* handle init error */
+        for (;;) {
+        }
     }
 
-    while (1) {
-        iolink_device_process(&g_ctx);
-        __WFI();  // Wait for interrupt
+    for (;;) {
+        /* 有活就连续跑完，不睡也不推进时间。 */
+        uint32_t delay_ms;
+        while ((delay_ms = iolink_device_process(&g_ctx)) == IOLINK_PUMP_NOW) {
+        }
+
+        /* 裸机没有可阻塞的任务原语，因此把库给的上限压到本地轮询间隔；
+         * 这是端口的显式选择，见 BOARD_PUMP_POLL_MS。 */
+        if ((delay_ms == IOLINK_PUMP_FOREVER) || (delay_ms > BOARD_PUMP_POLL_MS)) {
+            delay_ms = BOARD_PUMP_POLL_MS;
+        }
+        board_wait_ms(delay_ms); /* oneshot 定时器 + __WFI()，中断照常唤醒 */
     }
 }
 
-void SysTick_Handler(void) {
-    g_tick_ms++;
-    // Could call iolink_device_process(&g_ctx) here instead
+/* 数据中断里同样跑 ISR 泵；裸机没有任务可通知，醒来由中断完成。 */
+void USART2_IRQHandler(void)
+{
+    (void) iolink_device_process_isr(&g_ctx);
 }
 ```
 
-## Memory budget
+`BOARD_PUMP_POLL_MS` 与 `board_wait_ms()` 是端口的实现，不是库接口；
+`examples/stm32g0_tiol112/main.c` 的 `BOARD_PUMP_POLL_US` 与
+`examples/bare_metal_app/src/main.c` 的 `BARE_METAL_POLL_TICK_MS` 是同一模式的
+两个实例。
 
-No dynamic allocation: every byte lives in the contexts the application
-allocates. The numbers are `sizeof` on a 64-bit host with the default buffers from
-`include/iolinki/config.h`. `tests/test_ctx_sizes.c` pins them at build time,
-including every workspace buffer capacity, so **the test is the authority**: a
-layout or buffer-default change fails CI until the test and this section move
-together. 32-bit targets are smaller (pointers are 4 bytes); measure your own
-build with the probe at the end of this section instead of trusting arithmetic.
+注意那个上限只决定"最迟多久看一次"，不是协议节拍：SysTick 的 1 ms 节拍可以作为
+兜底，但 COM3 的 t_A 约 43 µs，协议时序完全由数据中断加 ISR 泵保证。
 
-### Context (static RAM)
+## 内存预算
 
-One `iolink_device_ctx_t` per device. It embeds `iolink_dll_ctx_t`, which embeds
-the ISDU, Events and Data Storage contexts — the rows are nested, do not add them
-together.
+<a id="memory-budget"></a>
 
-| Component | Bytes | Contents |
+没有动态分配：每个字节都住在应用分配的上下文里。下面的数字是 64 位宿主、默认缓冲
+（`include/iolinki/config.h`）下的 `sizeof` 实测值。`tests/test_ctx_sizes.c` 在构建期
+钉住这些值，包括每个工作区缓冲的容量，所以**测试是权威**：布局或缓冲默认值变化会
+让 CI 失败，直到测试与本节一起移动。32 位目标更小（指针 4 字节）；用自己的构建
+实测（本节末尾的探针），不要相信算术推导。
+
+### 上下文（静态 RAM）
+
+每个设备一个 `iolink_device_ctx_t`。它内嵌 `iolink_dll_ctx_t`，后者内嵌 ISDU、
+事件与 Data Storage 上下文——这些行是嵌套关系，不要相加。
+
+| 组成 | 字节 | 内容 |
 | :--- | ---: | :--- |
-| `iolink_device_ctx_t` | 5216 | the object the application allocates (everything below included) |
-| `iolink_dll_ctx_t` | 5032 | DLL state, timers, reply-plan table (48 × 24 B, four state slices), frame mailbox |
-| `iolink_isdu_ctx_t` | 1616 | transport state, two request-slot publication words, DPP1 image, embedded ISDU scratch (1295 B) |
-| `iolink_events_ctx_t` | 504 | event queue, lifecycle records, double event-memory image, ISR reset handshake |
-| `iolink_ds_ctx_t` | 352 | DS state, buffer pointers, OD set, embedded download stage |
-| `iolink_phy_api_t` | 112 (`.rodata`) | driver vtable; only its pointer in the config costs RAM |
+| `iolink_device_ctx_t` | 5240 | 应用分配的那个对象（下面全部包含在内） |
+| `iolink_dll_ctx_t` | 5056 | DLL 状态、定时器、应答计划表（48 × 24 B，四个状态切片）、帧邮箱 |
+| `iolink_isdu_ctx_t` | 1616 | 传输状态、两个请求槽发布字、DPP1 映像、内嵌 ISDU scratch（1295 B） |
+| `iolink_events_ctx_t` | 504 | 事件队列、生命周期记录、双事件内存映像、ISR 复位握手 |
+| `iolink_ds_ctx_t` | 352 | DS 状态、缓冲指针、OD 集合、内嵌下载暂存 |
+| `iolink_phy_api_t` | 112（`.rodata`） | 驱动 vtable；配置里只有它的指针占 RAM |
 
-The values above are the default profile (RX/TX BYTE, `IOLINK_STATS_SHARED`,
-two PD-in buffers). `tests/test_ctx_sizes.c` pins all eight host combinations:
+上表是默认档位（RX/TX BYTE、`IOLINK_STATS_SHARED`、两个 PD-in 缓冲）。八个宿主
+组合全部实测如下（DLL / 设备上下文）：
 
-| RX / TX | PD-in buffers | SHARED dll / device | SPLIT dll / device |
+| RX / TX | PD-in 缓冲 | SHARED dll / device | SPLIT dll / device |
 | :--- | ---: | ---: | ---: |
-| BYTE / BYTE | 2 | 5032 / 5216 | 5048 / 5232 |
-| BYTE / FRAME | 3 | 5096 / 5280 | 5112 / 5296 |
-| FRAME / BYTE | 2 | 4968 / 5152 | 4984 / 5168 |
-| FRAME / FRAME | 3 | 5032 / 5216 | 5048 / 5232 |
+| BYTE / BYTE | 2 | 5056 / 5240 | 5072 / 5256 |
+| BYTE / FRAME | 3 | 5120 / 5304 | 5136 / 5320 |
+| FRAME / BYTE | 2 | 4992 / 5176 | 5008 / 5192 |
+| FRAME / FRAME | 3 | 5056 / 5240 | 5072 / 5256 |
 
-`IOLINK_STATS_MODE=IOLINK_STATS_SPLIT` therefore adds 16 bytes at these
-profiles; `IOLINK_PD_IN_BUFFERS` is three only for TX FRAME without a
-`tx_busy()` hook (the third buffer absorbs the lease held across a DMA transfer).
+`IOLINK_STATS_MODE=IOLINK_STATS_SPLIT` 在这些档位上增加 16 字节。
+`IOLINK_PD_IN_BUFFERS` 只在"TX FRAME 且没有 `tx_busy()` 钩子"时是 3（第三个缓冲
+吸收跨 DMA 传输持有的租约）；`-DIOLINK_PHY_FEATURE_TX_BUSY=1` 的 FRAME/FRAME 是
+**4992 / 5176**。
 
-DLL state is owned by two siblings inside `iolink_dll_ctx_t`
-(`iolink_dll_main_t` with the shared region, and `iolink_dll_isr_t`); both live
-in the same allocation, and
-`tools/check_ownership.sh` fails the build if the main-context translation unit
-can reference ISR-exclusive fields.
+BYTE/BYTE 与 FRAME/FRAME 恰好相同是巧合：FRAME 的 PD-in 缓冲多 65 字节，而
+`iolink_dll_isr_t` 少 64 字节，结构对齐吸收余量。换任何一行都请重新实测，不要在这
+张表上做算术。
 
-### Workspace and per-buffer costs
+DLL 状态由 `iolink_dll_ctx_t` 内的两个兄弟对象拥有（带共享区的
+`iolink_dll_main_t`，以及 `iolink_dll_isr_t`）；两者在同一块分配里，并且共享区是
+`iolink_dll_ctx_t` 的首成员、ISR 状态紧随其后——
+`tools/check_ownership.sh` 在主上下文翻译单元引用 ISR 独占字段时会让构建失败。
 
-Transport scratch stays out of long-lived state. The optional
-`iolink_workspace_t` (`include/iolinki/workspace.h`) holds the ISDU request slots,
-payload, response and frame buffers plus `ds_stage`, **1551 B** in total; the
-exact per-region split is asserted in `tests/test_ctx_sizes.c`. Applications can
-supply it, for example in DTCM or external RAM:
+### 工作区与单项成本
+
+传输 scratch 不进入长期状态。可选的 `iolink_workspace_t`
+（`include/iolinki/workspace.h`）容纳 ISDU 请求槽、载荷、应答与成帧缓冲以及
+`ds_stage`，合计 **1551 B**；每个区域的精确布局由 `tests/test_ctx_sizes.c` 断言。
+应用可以把它放在 DTCM 或外部 RAM：
 
 ```c
-static iolink_workspace_t g_ws;                 /* or IOLINK_WORKSPACE_DECLARE */
+static iolink_workspace_t g_ws;                 /* 或 IOLINK_WORKSPACE_DECLARE */
 iolink_device_config_t cfg = { ... };
-cfg.workspace = &g_ws;                          /* binds the scratch */
+cfg.workspace = &g_ws;                          /* 绑定 scratch */
 iolink_device_init(&ctx, &cfg);
 ```
 
-`NULL` (or a zeroed field) means "use the scratch embedded in the context"; each
-context then carries its own fallback buffers and `iolink_device_get_workspace()`
-returns `NULL`. With `IOLINK_WORKSPACE_EMBEDDED=0` there is no fallback: the
-context keeps only pointers and `iolink_device_init()` rejects a missing workspace
-with `IOLINK_DEVICE_INIT_ERR_WORKSPACE`. That is the small-MCU path — on the same
-64-bit host the default context drops from 5216 to **3664 B** and the workspace
-moves to DTCM/CCM as a separate 1551 B object. Shrinking the buffers on top of
-that (`IOLINK_ISDU_BUFFER_SIZE=64`, `IOLINK_DS_IMAGE_MAX=64`) gives 4064 B
-embedded / 3664 B with a 399-byte workspace; the matrix compiles that
-configuration but `test_ctx_sizes.c` does not pin it.
+`NULL`（或零值字段）表示"使用上下文内嵌的 scratch"；每个上下文因此自带 fallback
+缓冲，`iolink_device_get_workspace()` 返回 `NULL`。`IOLINK_WORKSPACE_EMBEDDED=0`
+时没有 fallback：上下文只保留指针，缺少工作区时 `iolink_device_init()` 返回
+`IOLINK_DEVICE_INIT_ERR_WORKSPACE`。这是小 MCU 路径——在同一台 64 位宿主上，默认
+上下文从 5240 降到 **3688 B**（`iolink_isdu_ctx_t` 1616→320，`iolink_ds_ctx_t`
+352→96），工作区作为独立的 1551 B 对象搬到 DTCM/CCM。在此基础上再缩小缓冲
+（`IOLINK_ISDU_BUFFER_SIZE=64`、`IOLINK_DS_IMAGE_MAX=64`）得到内嵌 4088 B，
+或外置工作区 3688 B 加 399 B 工作区；矩阵编译该配置，但 `test_ctx_sizes.c` 不钉它。
 
-What each default costs, with macro values and CMake options in
-[feature-trimming](feature-trimming.md): `IOLINK_ISDU_BUFFER_SIZE` 1295 B
-(request 2 × 262 + payload 256 + response 256 + frame 259);
-`IOLINK_PD_IN_MAX_SIZE` 130 B (2 reply buffers of 65 B; 195 B with three),
-`IOLINK_PD_OUT_MAX_SIZE` 32 B, which also sizes the ISR payload/RX buffers and
-the mailbox records; `IOLINK_MBX_SLOTS` 280 B (4 × 70 B);
-`IOLINK_REPLY_PLAN_SLOTS` 1152 B (48 × 24 B); `IOLINK_DS_IMAGE_MAX` 256 B;
-`IOLINK_EVENT_QUEUE_SIZE` scales with the queue plus the pending records and two
-19-byte Table 58 images.
+各项默认成本，宏值与 CMake 选项见 [feature-trimming](feature-trimming.md)：
+`IOLINK_ISDU_BUFFER_SIZE` 1295 B（请求 2 × 262 + 载荷 256 + 应答 256 + 成帧 259）；
+`IOLINK_PD_IN_MAX_SIZE` 130 B（2 个应答缓冲各 65 B；3 个时 195 B），
+`IOLINK_PD_OUT_MAX_SIZE` 32 B，它同时决定 ISR 载荷/RX 缓冲与邮箱记录的大小；
+`IOLINK_MBX_SLOTS` 280 B（4 × 70 B）；`IOLINK_REPLY_PLAN_SLOTS` 1152 B
+（48 × 24 B）；`IOLINK_DS_IMAGE_MAX` 256 B；`IOLINK_EVENT_QUEUE_SIZE` 随队列、
+待决记录与两个 19 字节 Table 58 映像伸缩。
 
-Two rules ride on the layout: there is exactly one framed ISDU response buffer,
-published under a `{len=0, busy=1}` lease with a generation bit, so application
-code must not keep a pointer to it across calls; and `iolink_ds_ctx_t` carries no
-resident image — uploads, `Data_Storage_Size` and `Parameter_Checksum` serialize
-on demand, and `ds_stage` is only the atomic download staging. Mechanics are in
-[CODE_FLOW](CODE_FLOW.md) and [STORAGE](STORAGE.md).
+布局上还挂着两条规则：成帧的 ISDU 应答缓冲只有**一份**，以
+`{len=0, busy=1}` 加代号的租约发布，因此应用代码不能跨调用保存它的指针；
+`iolink_ds_ctx_t` 不带常驻映像——上传、`Data_Storage_Size` 与
+`Parameter_Checksum` 都按需序列化，`ds_stage` 只是原子下载暂存。机制见
+[CODE_FLOW](CODE_FLOW.md) 与 [STORAGE](STORAGE.md)。
 
-### Stack depth
+### 栈深度
 
-`tools/stack_report.py` compiles every `src/*.c` with `arm-none-eabi-gcc
--fstack-usage -fcallgraph-info=su` and commits the result to
-`tools/stack_baseline.json`; the `perf` group gates it with `--check` and the JSON
-is the authority — about **0.8 KiB** for the main-context worst path, **0.5 KiB**
-for the ISR worst path, **1.3 KiB combined**. The data ISR preempts any point in
-the main path, so size the task stack from the combined number, and add start-up
-and RTOS context-switch overhead on top (indirect calls are cut with a fixed
-64-byte margin and listed in the JSON).
+`tools/stack_report.py` 用 `arm-none-eabi-gcc -fstack-usage -fcallgraph-info=su`
+编译每个 `src/*.c`，把结果提交到 `tools/stack_baseline.json`；`perf` 组用 `--check`
+把关，JSON 是权威——主上下文最坏路径约 **832 B**，ISR 最坏路径约 **528 B**，
+合计约 **1360 B**。数据 ISR 可以在主路径的任意一点抢占，因此任务栈按合计值规划，
+再叠加启动与 RTOS 上下文切换的开销（间接调用按固定的 64 字节余量截断，并逐条列在
+JSON 里）。
 
-`iolink_device_process` must run in exactly one task and be the only main-context
-caller: no other task may call the API, and a task that needs to signal the stack
-posts a flag or a queue item instead. Critical sections map to fast IRQ-disable
-routines, and event storage lives in `iolink_events_ctx_t`, never on the task
-stack.
+`iolink_device_process` 必须在恰好一个任务里运行，并且必须是唯一的主上下文调用者：
+其他任务不得调用 API，需要通知协议栈的任务改为投递标志或队列项。临界区映射到快速的
+IRQ 屏蔽例程，事件存储住在 `iolink_events_ctx_t` 里，绝不放在任务栈上。
 
 ### ROM
 
-`tools/size_matrix.py` links a minimal device application against every library
-source and records section sizes (`text` + `rodata` + `data`) in
-`tools/size_baseline.csv` (arm-none-eabi-gcc) and `tools/size_baseline.atfe.csv`
-(clang, the compiler the reference firmware uses). The `c1_full` row is the whole
-stack as reached by the probe application, no transceiver driver, with
-`-DIOLINK_LOG_COMPILE_LEVEL=0`:
+`tools/size_matrix.py` 用一个最小设备应用链接全部库源，把段尺寸
+（`text` + `rodata` + `data`）记进 `tools/size_baseline.csv`（arm-none-eabi-gcc）
+与 `tools/size_baseline.atfe.csv`（clang，参考固件使用的编译器）。`c1_full` 行是
+探针应用能到达的整个协议栈，不含收发器驱动，构建时带
+`-DIOLINK_LOG_COMPILE_LEVEL=0`：
 
-| Toolchain | CSV row | text | rodata | data | ROM total |
+| 工具链 | CSV 行 | text | rodata | data | ROM 合计 |
 | :--- | :--- | ---: | ---: | ---: | ---: |
 | arm-none-eabi-gcc 15.3.1 | `tools/size_baseline.csv` | 22952 | 3057 | 0 | **26009 B ≈ 25.4 KiB** |
 | clang 23.1.0 (ATFE) | `tools/size_baseline.atfe.csv` | 25468 | 3173 | 0 | **28641 B ≈ 28.0 KiB** |
 
-With LTO on, the same row is 24276 B (gcc) and 27833 B (clang). `--check` gates
-the baselines, `--table` prints the matrix and `IOLINKI_SIZE_TOOLCHAIN=gcc` selects
-the GNU numbers; the two toolchains are not comparable. Both are a **ROM budget,
-not a diagnostics budget** — a device that keeps logging pays for the format
-strings by choice (`IOLINK_LOG_COMPILE_LEVEL`, `iolink_log_sink_t`). The checksum
-in `src/crc.c` is computed on the fly, so there are no tables to size.
+开 LTO 后同一行是 24276 B（gcc）与 27833 B（clang）。`--check` 把关这两个基线，
+`--table` 打印矩阵，`IOLINKI_SIZE_TOOLCHAIN=gcc` 选择 GNU 的数字；两个工具链不可
+比较。两者都是 **ROM 预算而不是诊断预算**——保留日志的设备是为格式字符串付费的
+（`IOLINK_LOG_COMPILE_LEVEL`、`iolink_log_sink_t`），那是它的选择。`src/crc.c` 的
+校验和是实时计算的，没有需要计入的常量表。
 
-### Trimming
+### 裁剪
 
-Trim to fit a small MCU: lower `IOLINK_ISDU_BUFFER_SIZE` (64 or 32 bytes without
-large transfers) and `IOLINK_DS_IMAGE_MAX`; set the PD sizes to what the device
-uses and keep the event queue at 1-2 entries; build with
-`-DIOLINK_FEATURE_DATA_STORAGE=OFF` when there is no backup; use
-`IOLINK_WORKSPACE_EMBEDDED=0` plus an application workspace; compile with `-Os`
-(or `-Oz`), enable `-flto` and garbage collect with `-ffunction-sections
--fdata-sections --gc-sections`. To measure instead of guessing, print
-`sizeof(iolink_device_ctx_t)`, `sizeof(iolink_dll_ctx_t)` and
-`sizeof(iolink_workspace_t)` from a host probe, and on GCC toolchains run
-`size -A libiolinki.a`.
+要适配小 MCU：降低 `IOLINK_ISDU_BUFFER_SIZE`（没有大传输时 64 或 32 字节）与
+`IOLINK_DS_IMAGE_MAX`；把 PD 尺寸设成设备实际使用的值，事件队列压到 1-2 项；
+没有备份时用 `-DIOLINK_FEATURE_DATA_STORAGE=OFF` 构建；用
+`IOLINK_WORKSPACE_EMBEDDED=0` 加一个应用工作区；用 `-Os`（或 `-Oz`）编译，打开
+`-flto`，并用 `-ffunction-sections -fdata-sections --gc-sections` 让链接器回收。
+要实测而不是估算，从宿主探针打印 `sizeof(iolink_device_ctx_t)`、
+`sizeof(iolink_dll_ctx_t)` 与 `sizeof(iolink_workspace_t)`；GCC 工具链上再跑
+`size -A libiolinki.a`。
 
-## Hardware Requirements
+## 硬件要求
 
-### Minimum MCU Specs
+### 最低 MCU 规格
 
-There is no single RAM/Flash minimum: the numbers depend on the feature set and
-on where the transport scratch lives. Use the measured tables instead of a
-headline figure.
+不存在单一的 RAM/Flash 最小值：数字取决于特性集与传输 scratch 放在哪里。请使用
+实测表格，而不是一个头条数字。
 
-- **CPU**: 16 MHz+ ARM Cortex-M0 or equivalent
-- **RAM**: one `iolink_device_ctx_t` (5216 bytes on a 64-bit host with the
-  default buffers) plus the application's own buffers and task stack; the
-  external-workspace build moves the 1551-byte scratch out of the context. See
-  [Memory budget](#memory-budget).
-- **Flash**: the full stack and the trimmed minimal build are measured per
-  configuration in `tools/size_baseline.atfe.csv` (and
-  `tools/size_baseline.csv` for the GNU toolchain); read the row for your
-  configuration and leave headroom. Both baselines are built with
-  `-DIOLINK_LOG_COMPILE_LEVEL=0`, so logging strings are extra.
-- **Peripherals**: 1x UART fixed to the build-time `IOLINK_COM` rate, plus the
-  data-interrupt source when the ISR pump is used
+- **CPU**：16 MHz+ ARM Cortex-M0 或同等级别
+- **RAM**：一个 `iolink_device_ctx_t`（64 位宿主、默认缓冲下 5240 字节）加上应用
+  自己的缓冲与任务栈；外置工作区构建把 1551 字节的 scratch 移出上下文（上下文降到
+  3688 字节）。见[内存预算](#memory-budget)。
+- **Flash**：完整协议栈与裁剪后的最小构建按配置实测在
+  `tools/size_baseline.atfe.csv`（GNU 工具链见 `tools/size_baseline.csv`）；读你
+  自己配置对应的行并留出余量。两个基线都带 `-DIOLINK_LOG_COMPILE_LEVEL=0`，所以
+  日志字符串是额外开销。
+- **外设**：1 路固定到构建期 `IOLINK_COM` 速率的 UART，以及使用 ISR 泵时的数据
+  中断源；SIO 需要 C/Q 唤醒中断（见"SIO 唤醒必须有自己的锁存边沿中断"）
 
-### Recommended MCU Families
+### 推荐的 MCU 系列
 
-- **STM32**: F0, F1, F4, L4, G0 series
-- **NXP**: LPC, Kinetis, i.MX RT series
-- **Nordic**: nRF52, nRF53 series
-- **Microchip**: SAM, PIC32 series
+- **STM32**：F0、F1、F4、L4、G0 系列
+- **NXP**：LPC、Kinetis、i.MX RT 系列
+- **Nordic**：nRF52、nRF53 系列
+- **Microchip**：SAM、PIC32 系列
 
-## Debugging
+## 调试
 
-### Logging
+### 日志
 
-The stack ships print points with a runtime sink: set
-`iolink_device_app_t::log_write` (its `self` argument is `app->self`) and
-`config.log_level` at initialisation. A zeroed sink is silent. With `IOLINK_LOG_ENABLE_ISR=1` the sink is fixed once
-`iolink_device_init()` returns (a later `iolink_device_set_log()` call is a
-no-op because the data ISR reads the same sink fields); the default build has
-no ISR reader and allows the main context to rebind it. The library does
-not format; the callback owns `vsnprintf` and the transport, and the parameters are
-only evaluated once the runtime threshold passes. ISR print points use the separate
-`IOLINK_LOG_ISR_*` family and must point at a non-blocking, ISR-safe sink. The device has exactly one sink
-(`shared.c_log`); ISDU, DS and the event engine only keep pointers to it, so a
-caller that drives those modules directly points its own `ctx->log` at a sink
-(NULL = silent). ISR print points
-additionally require `IOLINK_LOG_ENABLE_ISR=1`. See `include/iolinki/log.h` and
-[API_INTEGRATION 3](API_INTEGRATION.md#3-设备配置参考).
+协议栈内置打印点，汇点由运行期注入：初始化时设置
+`iolink_device_app_t::log_write`（它的 `self` 参数是 `app->self`）与
+`config.log_level`。全零的汇点是静默的。`IOLINK_LOG_ENABLE_ISR=1` 时，汇点在
+`iolink_device_init()` 返回后固化（之后再调用 `iolink_device_set_log()` 是空操作，
+因为数据 ISR 读的是同一组汇点字段）；默认构建没有 ISR 读者，主上下文可以随时重绑。
+库不负责格式化：格式化和传输由回调负责，参数只在运行期阈值放行后才会求值。ISR
+打印点使用单独的 `IOLINK_LOG_ISR_*` 家族，且必须指向非阻塞、ISR 安全的汇点。设备
+只有一个汇点（`shared.c_log`）；ISDU、DS 与事件引擎只保存指向它的指针，因此直接
+驱动这些模块的调用方要把自己的 `ctx->log` 指向一个汇点（NULL = 静默）。ISR 打印点
+还额外要求 `IOLINK_LOG_ENABLE_ISR=1`。见 `include/iolinki/log.h` 与
+[API_INTEGRATION 3](API_INTEGRATION.md#3-设备配置参考)。
 
-The host `phy_virtual` example still uses `printf()` directly; a real port
-routes the sink to its UART/RTOS logger instead:
+宿主侧 `phy_virtual` 示例仍然直接用 `printf()`；真实端口把汇点接到自己的 UART 或
+RTOS 日志器：
 
 ```c
 #include <stdarg.h>
@@ -679,50 +795,63 @@ static const iolink_device_app_t app = {
     .log_write = port_log,
 };
 config.app = &app;
-config.log_level = IOLINK_LOG_LEVEL_INFO; /* SILENT disables */
+config.log_level = IOLINK_LOG_LEVEL_INFO; /* SILENT 关闭输出 */
 ```
 
-### Common Issues
+### 常见问题
 
-1. **No communication**: Check UART baudrate (`IOLINK_COM_HZ`) and pin configuration
-2. **CRC errors**: Verify byte order and timing
-3. **Stack overflow**: Increase the task stack size (see [Memory budget](#memory-budget))
-4. **Timing issues**: Call `iolink_device_process(ctx)` from exactly one task, often
-   enough for the configured `iolink_stack_config_t::min_cycle_time`; the 1 ms
-   delay in the host examples is a convenience, not a COM3 budget
+1. **完全不通**：检查 UART 波特率（`IOLINK_COM_HZ`）与引脚配置
+2. **CRC 错误**：确认字节序与时序；确认时间源真的是微秒而不是由毫秒派生
+3. **偶尔撕裂的状态机或迟到应答**：数据中断的 NVIC 优先级高于
+   `configMAX_SYSCALL_INTERRUPT_PRIORITY`（数值更小），临界区挡不住泵；也可能是
+   Timer A 在 M-sequence 中间抢占。见"中断优先级与向量契约"。
+4. **主泵跟不上**：读 `iolink_device_service_lag()`。持续增长说明任务被更高优先级
+   任务或过长中断关闭窗口挤掉（请按"测量中断关闭窗口"实测）；此时线上应答仍然由
+   ISR 给出。
+5. **主泵睡死**：它报了 `IOLINK_PUMP_FOREVER` 之后产生的那些工作没有中断去 notify，
+   或者端口把 `min(delay, poll)` 的轮询间隔设得过长。
+6. **栈溢出**：加大任务栈（见[内存预算](#memory-budget)）
+7. **唤醒检测不到**：SIO 唤醒依赖 IRQ 里的锁存，主泵读不到已经在 80 µs 内结束的
+   脉冲。
 
-## Testing on New Platform
+## 在新平台上测试
 
-1. **Build test**: Verify compilation, then run `./tools/build_matrix.sh` if the
-   port introduces a switch or an `#if`
-2. **PHY test**: Test UART loopback
-3. **CRC test**: Run CRC unit tests
-4. **Integration test**: Run the end-to-end device suite (`ctest -R conformance_device`)
-5. **Hardware test**: Connect to real IO-Link Master
+1. **构建测试**：确认可以编译；端口引入了开关或 `#if` 时再跑
+   `./tools/build_matrix.sh`
+2. **PHY 测试**：先做 UART 环回
+3. **CRC 测试**：跑 CRC 单元测试
+4. **集成测试**：跑端到端设备套件（`ctest -R conformance_device`）
+5. **硬件测试**：接真实 IO-Link 主站，并实测 t_A 与中断关闭窗口
 
-Which gates a change must pass is listed in [TESTING.md](TESTING.md); the compile
-matrix is mandatory for any new `IOLINK_*` switch or `#if`.
+改动需要过哪些门禁列在 [TESTING.md](TESTING.md)；任何新增的 `IOLINK_*` 开关或
+`#if` 都必须过编译矩阵。
 
-## Example Ports
+## 示例端口
 
-See `src/platform/` for reference implementations:
-- `linux/` - POSIX-based (development)
-- `baremetal/` - No-OS example
+参考实现见 `src/platform/`：
 
-## Contributing Ports
+- `linux/` —— 基于 POSIX（开发用）
+- `baremetal/` —— 无操作系统示例
 
-If you port iolinki to a new platform, please contribute back:
+更完整的设备侧集成见 `examples/stm32g0_tiol112/`（裸机、真实微秒时钟、由返回值
+驱动的主循环）、`examples/stm32g0_l6362a_raw/`（裸 RX/TX 八位组 + 唤醒锁存）与
+`examples/event_driven_host/`（事件循环的宿主版，无 RTOS 依赖）。
 
-1. Create `src/platform/<platform>/`
-2. Implement PHY and time utilities
-3. Add CMake support
-4. Document hardware requirements
-5. Submit pull request
+## 贡献端口
 
-## Support
+把 iolinki 移植到新平台后，欢迎贡献回来：
 
-For porting assistance, open an issue on GitHub with:
-- Target platform/MCU
-- RTOS (if any)
-- Compiler toolchain
-- Error messages or build logs
+1. 新建 `src/platform/<platform>/`
+2. 实现 PHY、时间源与平台原语
+3. 加入 CMake 支持
+4. 记录硬件要求
+5. 提交 pull request
+
+## 支持
+
+需要移植协助时，在 GitHub 上开 issue，并附上：
+
+- 目标平台与 MCU
+- RTOS（如果用到）
+- 编译器工具链
+- 错误信息或构建日志
