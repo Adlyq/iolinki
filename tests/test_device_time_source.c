@@ -47,8 +47,9 @@ static uint64_t app_time_us(iolink_app_t* IOLINK_NULLABLE self)
 
 static void init_device(iolink_device_ctx_t* ctx, const iolink_device_app_t* app)
 {
-    iolink_device_config_t config;
-    /* config 只存指针：phy/stack 必须比 ctx 存活更久。 */
+    /* config 必须比 ctx 存活更久：库只保留指针（见 device.h 的所有权表）。
+     * 放在静态存储里，`iolink_device_process()` 之后仍可被读取。 */
+    static iolink_device_config_t config;
     static iolink_stack_config_t stack;
     static iolink_phy_api_t phy;
 

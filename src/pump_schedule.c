@@ -33,6 +33,7 @@
 #include "iolinki/internal/wiring.h"
 #include "dll_internal.h"
 #include "dll_isr_internal.h"
+#include "pump_schedule_internal.h"
 #include "events_internal.h"
 #include "isdu_internal.h"
 #include <string.h>
