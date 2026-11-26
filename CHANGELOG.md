@@ -7,6 +7,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (main pump scheduling: the process call answers "when next")
+- `iolink_device_process()` returns `uint32_t` instead of `void`: `IOLINK_PUMP_NOW`
+  (0) when work can be advanced immediately, `IOLINK_PUMP_FOREVER`
+  (`0xFFFFFFFF`) when there is neither work nor a software deadline, otherwise
+  the relative milliseconds, rounded up and at least 1. The value is an
+  upper-bound suggestion -- waking early and calling again is always safe -- so
+  a port with no interrupt for some wake-up source clamps it locally to
+  `min(delay, poll)` instead of asking the library for a polling mode.
+- `iolink_device_process_isr()` returns `bool` instead of `void`: true when the
+  entry produced main-context work (a completed frame, a frame-level length
+  reject or `rx_octet()` error, or a Timer A expiry). A port uses it to decide
+  whether to wake the protocol task, so per-octet TX interrupts no longer cause
+  a wake-up each. It stays false for pure TX stepping, an empty pump and
+  sending a reply the main pump already staged.
+- `iolink_device_service_lag()` returns how many MasterCycles the main pump is
+  behind, from the new free-running `i_isr_cycles_total`. `i_isr_cycle_served`
+  is a one-shot flag and cannot answer that question: it collapses any number
+  of ISR-served cycles between two pump runs into one.
+- `include/iolinki/port_freertos.h` is an optional FreeRTOS port header, enabled
+  through the existing `IOLINK_PORT_CONFIG_FILE` seam. It carries no FreeRTOS
+  include of its own (the application includes `FreeRTOS.h` first) and provides
+  a token critical section via `portSET_INTERRUPT_MASK_FROM_ISR()`,
+  acquire/release publish-word semantics via `__atomic_*` (still load/store
+  only, no read-modify-write, so ARMv6-M and RV32I remain supported), and
+  `iolink_ms_to_ticks_ceil()`. The ceiling helper exists because
+  `pdMS_TO_TICKS()` truncates -- 1 ms at `configTICK_RATE_HZ < 1000` becomes 0
+  ticks and turns "sleep until the deadline" into a spin -- and overflows on
+  `IOLINK_PUMP_FOREVER`.
+- `iolink_dll_stats_t` gains `pump_spins`.
+
+### Changed (critical section takes a token)
+- **Breaking:** `iolink_critical_enter()` returns `iolink_critical_state_t`
+  (`uintptr_t`) and `iolink_critical_exit()` takes it back, replacing the
+  `void(void)` pair. A platform has to save a value -- a PRIMASK/BASEPRI
+  snapshot, a FreeRTOS mask token, an SMP spinlock handle -- and the old shape
+  forced it into a global nesting counter plus a run-time
+  `xPortIsInsideInterrupt()` guess. All library call sites and every example,
+  test, fuzz and harness implementation were converted; the Cortex-M examples
+  drop their `s_crit_depth`/`s_crit_primask` globals because a token is
+  nesting-safe by construction. A port can also take the macros over directly
+  with `IOLINK_CRITICAL_ENTER`/`IOLINK_CRITICAL_EXIT`, which sets
+  `IOLINK_PLATFORM_CRITICAL_READY` and skips the weak-default probe (an SMP
+  spinlock must use this path).
+- `dll_state_commit()` and `dll_state_commit_if_seq()` fence after writing
+  `b_state`/`b_state_seq`, and `dll_state_seq_load()` fences before reading the
+  sequence. The critical section alone only orders readers on the same CPU, so
+  without this an SMP ISR could observe a state and a sequence from different
+  generations.
+
+### Changed (behaviour: event-driven by default)
+- `iolink_stack_config_t::idle_timeout_ms` (new, default **0 = off**) replaces
+  the hard-wired 1 s idle-link diagnostic window. `IOLINK_TIMER_IDLE` is
+  reloaded every pump cycle, so leaving it on made it impossible for the pump to
+  ever report `IOLINK_PUMP_FOREVER`; enabling the window is now an explicit
+  choice and its periodic wake-up belongs in the power budget.
+  `idle_timeouts` therefore only increases when the window is enabled.
+- `iolink_stack_config_t::fault_poll_ms` (new, default **0**) bounds how often
+  the polled `phy->get_faults()` interface wakes the pump while the link is
+  idle. Sampling is level-based, so a fault that outlives the idle window is
+  still reported when the master returns; only a transient edge entirely inside
+  the window is missed, which a device that needs those edges must opt into.
+- On the pump's early exits a gate is never reported as `NOW` (that would spin)
+  or as `FOREVER` (that would sleep through the window): `t_PD`, `T_WU` and SIO
+  return the gate's remaining time. `t_REN`, `t_CYCLE` and `t_A` are excluded
+  from deadline aggregation entirely -- they are reloaded every frame, have no
+  expiry action and do not gate mailbox progress, so including them would wake
+  the pump once per MasterCycle for nothing.
+
+### Removed (compatibility)
+- No compatibility shim, no scheduling-mode flag, no second pump entry point.
+  There is one way to drive the pump and its return value says when to call it
+  again.
+
 ### Added (reset notifications: factory settings and back-to-box)
 - `iolink_reset_type_t` gains `IOLINK_RESET_FACTORY` (System Command 0x82) and
   `IOLINK_RESET_BACK_TO_BOX` (0x83). `iolink_device_app_t::on_reset` now receives

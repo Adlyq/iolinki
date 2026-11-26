@@ -199,8 +199,8 @@ bool dll_timer_due(const iolink_dll_main_t* ctx, iolink_timer_id_t id, uint64_t 
  * @brief 当前邮箱帧的状态写入是否已被更新的迁移取代。
  *
  * 每个邮箱记录携带入队时的 `b_state_seq` 快照。主上下文在消费时把它存进
- * @ref iolink_dll_main_t::frame_state_seq 并打开 @ref
- * iolink_dll_main_t::frame_state_active。处理期间每次 `dll_set_state()` 都
+ * @ref iolink_dll_main_t::frame_state_seq 并打开
+ * @ref iolink_dll_main_t::frame_state_active 。处理期间每次 `dll_set_state()` 都
  * 重新比较，因此单帧处理中 ISR 再迁移一次也会让后续状态写入被跳过，而不是
  * 只在消费时采样一次。
  *

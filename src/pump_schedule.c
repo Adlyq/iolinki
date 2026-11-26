@@ -67,7 +67,7 @@ static uint32_t pump_us_to_ms_ceil(uint64_t delay_us)
 /**
  * @brief 把一个绝对微秒截止时间折算成"相对现在"并合并。
  *
- * 已到期按 0 处理（`(int64_t)` 差值判定，回绕安全）。
+ * 已到期按 0 处理：用有符号差值判定，因此跨 64 位回绕仍然安全。
  */
 static void pump_merge_deadline(iolink_dll_main_t* dll, iolink_timer_id_t id, uint64_t now_us,
                                 uint64_t* best_us)

@@ -42,13 +42,15 @@ IOLINK_ASSUME_NONNULL_BEGIN
  *
  * 必需的调用：
  *  - iolink_device_init() 调用一次；应用拥有该上下文对象。
- *  - 在主循环中周期性调用 iolink_device_process()。它必须是
- *    唯一的主上下文调用者（不允许第二个任务调用该 API）。
- *  - 从 PHY 数据中断中调用 iolink_device_process_isr()。
+ *  - 按返回值驱动主泵：`iolink_device_process()` 返回 `IOLINK_PUMP_NOW`
+ *    时立刻再调一次（排空），否则按返回值（相对毫秒）或外部唤醒决定
+ *    何时再调。它必须是唯一的主上下文调用者（不允许第二个任务调用该 API）。
+ *  - 从 PHY 数据中断中调用 iolink_device_process_isr()，并按它的返回值
+ *    （true = 产生了主上下文工作）唤醒主泵任务。
  *  - 当 PHY 提供可选的 Timer A/Timer B 钩子时，将这些中断
  *    转发给 iolink_dll_on_rx_timeout() / iolink_dll_on_stack_tick()
- *    （在 dll.h 中声明）。没有 Timer B 转发时，主服务窗口
- *    会被门控，iolink_device_process() 会立即返回。
+ *    （在 dll.h 中声明）。Timer B 授权未到时 `iolink_device_process()`
+ *    返回 `IOLINK_PUMP_FOREVER`：端口应在自己的 tick ISR 里唤醒任务。
  *
  * 由 iolink_device_process() 自动服务：
  *  - DLL 帧分发、ISDU 服务、时序监视和诊断；

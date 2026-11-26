@@ -28,7 +28,7 @@
  *
  * 本文件命名约定：dll_isr_* 仅可在 ISR 上下文中调用；
  * 普通 dll_* 辅助函数与主泵共享（上下文约定表见
- * docs/CODE_FLOW.md 第 12.1 节）。例外：SINGLE 档下
+ * docs/CODE_FLOW.md 第 6.1 节）。例外：SINGLE 档下
  * dll_isr_start_staged_tx() 也由主泵的 dll_send() 调用（该档没有数据 ISR）。
  *
  * 本文件不是 ISR-only：除 ISR 泵入口（iolink_dll_process_isr、

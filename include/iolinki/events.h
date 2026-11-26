@@ -264,9 +264,9 @@ void iolink_event_clear(iolink_events_ctx_t* ctx, uint16_t code);
  * 发出延迟的 “event appears” 和 “event disappears”（各自遵守
  * IOLINK_EVENT_MIN_REPEAT_MS 间隔；消失还需遵守
  * IOLINK_EVENT_MIN_APPEAR_MS），并在重复冷却时间结束后释放
- * 生命周期槽位。iolink_device_process() 在每轮循环中、ISDU 传输
- * 空闲时调用它；仅当直接驱动事件上下文时才需自行调用（例如
- * 单元测试）。
+ * 生命周期槽位。iolink_device_process() 在按需调度下、ISDU 传输
+ * 空闲时调用它（存在到期动作时才计入待办）；仅当直接驱动事件上下文时
+ * 才需自行调用（例如单元测试）。
  *
  * @param ctx 事件上下文
  */

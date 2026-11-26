@@ -218,8 +218,8 @@ uint32_t iolink_ds_calc_checksum(const uint8_t* data, size_t len);
  * @brief 处理数据存储引擎逻辑
  *
  * 处理状态转换与后台同步任务。
- * 在 ISDU 传输空闲时，iolink_device_process() 每个周期都会调用它；
- * 仅在直接驱动 DS 上下文时才需要自行调用。
+ * 在 ISDU 传输空闲时由 iolink_device_process() 按需调用（DS 状态离开
+ * `IDLE` 时计入待办）；仅在直接驱动 DS 上下文时才需要自行调用。
  *
  * @param ctx 要处理的 DS 上下文
  */

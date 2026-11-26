@@ -151,8 +151,8 @@ struct iolink_dll_shared
      * @brief 主泵已应用的 PD-out 快照代号（主泵单写）。
      *
      * 与本区其它字段方向相反：ISR 不读它，它只记录主泵处理到哪一代
-     * @ref iolink_dll_shared_t::i_isr_pd_out_pub，使
-     * @ref dll_pd_out_take 只在出现新快照时拷贝。归在主泵写的区域，是因为
+     * @ref iolink_dll_shared_t::i_isr_pd_out_pub ，使
+     * @c dll_pd_out_take 只在出现新快照时拷贝。归在主泵写的区域，是因为
      * "谁写"决定并发规则，而写者只有主泵。
      */
     volatile IOLINK_ATOMIC_UINT_T m_pd_out_gen_applied;
@@ -311,12 +311,12 @@ struct iolink_dll_shared
      * 数据 ISR 对每个携带 PD-out 的合法非 Type-0 帧更新本快照，因此被 ISR
      * 完全消费（CONSUME）的帧也不会让主站写下的 PD-out 丢失。ISR 总是覆盖
      * 当前未被发布的那一槽，然后一次原子存储发布 `{slot, gen}`；主泵经
-     * @ref dll_pd_out_take 取走最新一代并写入主上下文的 `pd_out`。双缓冲
+     * @c dll_pd_out_take 取走最新一代并写入主上下文的 `pd_out`。双缓冲
      * 意味着 ISR 从不需要等待主泵：尚未取走的旧快照被下一帧直接覆盖
      * （latest wins）。
      *
      * 纯 DLL 用户（不经 device 层）没有消费方：快照会一直滚动，应用必须
-     * 自己调用 @ref dll_pd_out_take，否则 `pd_out` 只在帧进入主泵的路径上更新。
+     * 自己调用 @c dll_pd_out_take ，否则 `pd_out` 只在帧进入主泵的路径上更新。
      * @{
      */
     uint8_t i_isr_pd_out[2][IOLINK_PD_OUT_MAX_SIZE]; /**< 两份 PD-out 快照 */
@@ -351,7 +351,7 @@ struct iolink_dll_shared
      *
      * 每次 `b_state` 实际变化时与它一起自增；帧邮箱记录携带入队时的快照，
      * 主泵据此判断该帧的状态副作用是否已经被更新的迁移取代。比较、写入与
-     * 自增必须在同一个临界区内完成（见 @ref dll_state_commit）。
+     * 自增必须在同一个临界区内完成（见 @c dll_state_commit ）。
      */
     volatile uint16_t b_state_seq;
 
@@ -402,7 +402,7 @@ struct iolink_dll_shared
  * @brief 原子读取当前 DLL 状态（单字节对齐访问）。
  *
  * `b_state` 是自然对齐的单字节枚举，读写本身不会撕裂；所有**迁移**仍必须
- * 通过 @ref dll_state_commit 在临界区内完成“比较 → 写入 → 序号自增”。
+ * 通过 @c dll_state_commit 在临界区内完成“比较 → 写入 → 序号自增”。
  */
 static inline iolink_dll_state_t dll_state_load(const iolink_dll_shared_t* shared)
 {
