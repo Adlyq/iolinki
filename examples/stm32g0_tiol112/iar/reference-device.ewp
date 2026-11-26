@@ -265,6 +265,9 @@
     <file>
       <name>$PROJ_DIR$\..\..\..\src\device.c</name>
     </file>
+    <file>
+      <name>$PROJ_DIR$\..\..\..\src\pump_schedule.c</name>
+    </file>
   </group>
   <group>
     <name>ST CMSIS</name>

@@ -55,11 +55,12 @@
  * 表本身由应用以 `static const` 构造，生命周期必须覆盖设备上下文；
  * @ref iolink_device_init() 只保存指针。
  *
- * `on_pd_input` 非 NULL 时，它是 PD 输入的唯一来源（DLL 每周期调用
- * 它）；为 NULL 时应用改用 `iolink_device_pd_input_update()` 轮询。
+ * `on_pd_input` 非 NULL 时，它是 PD 输入的唯一来源（主泵每次在 OPERATE
+ * 运行时调用它）；为 NULL 时应用改用 `iolink_device_pd_input_update()` 轮询。
  * 两条路径可以共存于同一份头文件，运行期按成员是否为 NULL 选择。
- * 生命周期回调在 DLL 进入对应状态时触发一次；PD 回调在每次处理的
- * OPERATE 周期触发。`on_pd_output` 报告从主站收到的输出过程数据
+ * 生命周期回调在 DLL 进入对应状态时触发一次；PD 回调在主泵每次于
+ * OPERATE 下运行时触发（按需调度：可能是每个 MasterCycle，也可能被
+ * 缓冲区租约挡掉一次）。`on_pd_output` 报告从主站收到的输出过程数据
  * （主站 -> 设备）。on_pd_input() 填充一个空闲的 PD-in 缓冲区
  * （设备 -> 主站），其返回值成为 PD 有效标志。PD 缓冲区长度取自
  * `iolink_stack_config_t`（`pd_in_len` / `pd_out_len`），不在回调参数里

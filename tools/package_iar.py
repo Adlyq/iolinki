@@ -10,7 +10,12 @@ parser.add_argument("--device-root", type=Path, required=True)
 parser.add_argument("--core-root", type=Path, required=True)
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
-check(repo / "examples/stm32g0_tiol112/iar/reference-device.ewp", args.device_root, args.core_root)
+check(
+    repo / "examples/stm32g0_tiol112/iar/reference-device.ewp",
+    args.device_root,
+    args.core_root,
+    repo / "CMakeLists.txt",
+)
 args.output.parent.mkdir(parents=True, exist_ok=True)
 with zipfile.ZipFile(args.output, "w", zipfile.ZIP_DEFLATED) as archive:
     for directory in ("src", "include", "examples/reference_device", "examples/stm32g0_tiol112", "docs/hardware"):

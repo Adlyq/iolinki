@@ -81,7 +81,7 @@ jobs:
           python3 tools/release_test_stats.py test-results.xml test_stats.json
           bash tools/verify_iodd_official.sh "$RUNNER_TEMP/iolinki-iodd-schema" 2>&1 | tee iodd-cli-test.log
           python3 tools/test_check_iar_project.py
-          python3 tools/check_iar_project.py examples/stm32g0_tiol112/iar/reference-device.ewp --device-root .vendor/g0 --core-root .vendor/cmsis/CMSIS/Core
+          python3 tools/check_iar_project.py examples/stm32g0_tiol112/iar/reference-device.ewp --device-root .vendor/g0 --core-root .vendor/cmsis/CMSIS/Core --expect-sources CMakeLists.txt
 
       - name: Generate Coverage Report
         run: |

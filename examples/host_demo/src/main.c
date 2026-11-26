@@ -35,13 +35,18 @@ static uint64_t host_time_us(iolink_app_t* IOLINK_NULLABLE self)
     return ((uint64_t) ts.tv_sec * 1000000ULL + (uint64_t) ts.tv_nsec / 1000ULL);
 }
 
-/** @brief Run the ISR pump and drain any reply it is transmitting. */
-static void pump_isr(iolink_device_ctx_t* ctx)
+/** @brief Run the ISR pump and drain any reply it is transmitting.
+ *
+ * @return 本次（含排空循环）是否产生了主上下文工作，与
+ *         `iolink_device_process_isr()` 的返回值语义一致。 */
+static bool pump_isr(iolink_device_ctx_t* ctx)
 {
-    iolink_device_process_isr(ctx);
+    bool worked = iolink_device_process_isr(ctx);
     while (ctx->dll.main.shared.b_isr_tx_active != 0U) {
-        iolink_device_process_isr(ctx);
+        /* 排空后续字节属于纯 TX 推进，不改变"是否产生了主上下文工作"。 */
+        (void) iolink_device_process_isr(ctx);
     }
+    return worked;
 }
 
 /* 宿主虚拟 PHY 不会自己产生数据中断：字节只有在主上下文轮询时才被搬运。
@@ -49,11 +54,15 @@ static void pump_isr(iolink_device_ctx_t* ctx)
  * 默认行为；能提供中断的端口应阻塞到中断唤醒。 */
 #define HOST_DEMO_POLL_MS 1U
 
-/** @brief 等到"下一次必须调主泵"或本地轮询上限；NOW 表示不睡。 */
+/** @brief 等到"下一次必须调主泵"或本地轮询上限。
+ *
+ * 调用点已用 `while (... == IOLINK_PUMP_NOW)` 把"还有活"的情形消费掉，所以
+ * 到达这里时 `delay_ms` 一定不是 NOW（`0` 只表示 NOW）。 */
 static void host_demo_wait(uint32_t delay_ms)
 {
     if (delay_ms == IOLINK_PUMP_NOW) {
-        return; /* 有活：这一轮连续跑完，不要睡 */
+        /* 契约外的调用（将来若从别处调用）：不睡，立即返回最安全。 */
+        return;
     }
     if ((delay_ms == IOLINK_PUMP_FOREVER) || (delay_ms > HOST_DEMO_POLL_MS)) {
         /* 提前唤醒总是安全：只是这一轮很可能又返回同一个上限。 */
@@ -205,14 +214,18 @@ int main(int argc, char* argv[])
     /* Simulate periodic processing and PD exchange */
 
     while (1) {
-        pump_isr(&ctx);
+        if (pump_isr(&ctx)) {
+            /* 真实端口在这里 vTaskNotifyGiveFromISR；宿主没有等待者，
+             * 只是把"这一趟确实产生了主上下文工作"表达出来。 */
+        }
         uint32_t delay_ms;
         /* NOW 表示还有活：立刻再来一轮，不睡；其余值决定等待上限。 */
         while ((delay_ms = iolink_device_process(&ctx)) == IOLINK_PUMP_NOW) {
             /* 这一轮本来就该连续跑完，不需要 yield。 */
         }
-        /* Send a reply staged by a main-context handler (request_service). */
-        pump_isr(&ctx);
+        /* Send a reply staged by a main-context handler (request_service).
+         * 这一趟只负责发送主泵已经暂存的应答，按契约不产生新的主上下文工作。 */
+        (void) pump_isr(&ctx);
 
         /* Check for output data (Master -> Device) */
         uint8_t pd_buffer[32];
