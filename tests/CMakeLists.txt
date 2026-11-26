@@ -165,6 +165,10 @@ iolink_test(NAME test_pump_hooks_ceil SOURCES test_pump_hooks_ceil.c
 # false——端口用它决定是否唤醒主泵任务。
 iolink_test(NAME test_pump_request SOURCES test_pump_request.c
         CMOCKA NO_HELPERS BYTE_ONLY)
+# 主泵调度返回值：每个"有活"来源与每个门控分支都不自旋、不睡死。
+iolink_test(NAME test_pump_schedule SOURCES test_pump_schedule.c
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../src
+        CMOCKA NO_HELPERS)
 iolink_test(NAME test_dll_statemachine SOURCES test_dll_statemachine.c
         CMOCKA NO_HELPERS)
 iolink_test(NAME test_dll_statemachine_gen SOURCES test_dll_statemachine_gen.c

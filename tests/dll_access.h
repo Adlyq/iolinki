@@ -520,6 +520,42 @@ static inline uint8_t test_isr_dsio_clear(const iolink_dll_main_t* dll)
     return dll->shared.i_isr_dsio_clear;
 }
 
+/** @brief 覆盖 "ISR 已处理启动探测" 标志（白盒：驱动 T_DSIO 取消路径）。 */
+static inline void test_set_isr_dsio_clear(iolink_dll_main_t* dll, uint8_t clear)
+{
+    dll->shared.i_isr_dsio_clear = clear;
+}
+
+/** @brief 覆盖 "ISR 已服务一个周期" 标志（白盒：驱动 Back-to-box 计数）。 */
+static inline void test_set_isr_cycle_served(iolink_dll_main_t* dll, uint8_t served)
+{
+    dll->shared.i_isr_cycle_served = served;
+}
+
+/** @brief 覆盖 "ISR 接受 FALLBACK" 标志（白盒：驱动 T_FBD 装载）。 */
+static inline void test_set_isr_fallback_pending(iolink_dll_main_t* dll, uint8_t pending)
+{
+    dll->shared.i_isr_fallback_pending = pending;
+}
+
+/** @brief 覆盖 "ISR 进入 STARTUP" 指示（白盒：驱动先交付 STARTUP 的路径）。 */
+static inline void test_set_isr_startup_pending(iolink_dll_main_t* dll, uint8_t pending)
+{
+    dll->shared.i_isr_startup_pending = pending;
+}
+
+/** @brief 覆盖 "ISDU 读传输层复位请求"（白盒：驱动复位消费路径）。 */
+static inline void test_set_isdu_read_reset(iolink_dll_main_t* dll, uint8_t reset)
+{
+    dll->shared.i_isr_isdu_read_reset = reset;
+}
+
+/** @brief 覆盖 "已应用非 FALLBACK 命令" 标志（白盒：驱动 T_FBD 取消）。 */
+static inline void test_set_fallback_clear_request(iolink_dll_main_t* dll, uint8_t request)
+{
+    dll->shared.b_fallback_clear_request = request;
+}
+
 /** @brief 已应用非 FALLBACK 命令：清除 T_FBD。 */
 static inline uint8_t test_fallback_clear_request(const iolink_dll_main_t* dll)
 {

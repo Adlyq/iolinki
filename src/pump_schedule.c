@@ -243,6 +243,11 @@ uint32_t device_pump_delay_ms(iolink_device_ctx_t* ctx)
     if (best_us == UINT64_MAX) {
         return IOLINK_PUMP_FOREVER;
     }
+    if (best_us == 0U) {
+        /* 已到期：必须报 NOW（否则主泵会等 1 ms 才处理，且与"还有活"混淆
+         * 的边界会变得不可判定）。 */
+        return IOLINK_PUMP_NOW;
+    }
     return pump_us_to_ms_ceil(best_us);
 }
 
