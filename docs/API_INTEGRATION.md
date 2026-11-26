@@ -34,9 +34,11 @@ transceiver / MCU driver
 同一个 `iolink_device_ctx_t`：
 
 - **主上下文**调用 `iolink_device_process()`，负责协议逻辑、ISDU/服务、参数、
-  事件、Data Storage 以及应用回调。
+  事件、Data Storage 以及应用回调；它返回下一次必须再调用的时间（见 4.1 节），
+  主循环由该返回值驱动而不是由固定节拍驱动。
 - **数据 ISR** 调用 `iolink_device_process_isr()`，负责对收到的 M-sequence 进行
-  组帧、把请求发布到邮箱，并发送已经暂存的应答。它不运行任何应用/协议逻辑。
+  组帧、把请求发布到邮箱，并发送已经暂存的应答。它不运行任何应用/协议逻辑；返回值
+  只表示本次进入是否产生了主上下文工作，供端口唤醒主泵任务。
 
 有效请求必须在 t_A（10 个位时间）内得到应答。请保持 ISR 泵足够短，并在真实硬件上
 接好 `phy->request_service()`，使主上下文产生的应答由 ISR 发送，而不是由主循环发送。
@@ -87,20 +89,42 @@ cmake -B build && cmake --build build
 
 ### 2.2 平台符号与时间源
 
-`iolink_critical_enter()` / `iolink_critical_exit()` 必须由平台提供**真实实现**：
+临界区是 **token 形式**：`enter` 返回本次进入需要保存的状态，`exit` 取回它。
 
 ```c
-void iolink_critical_enter(void);
-void iolink_critical_exit(void);
+typedef uintptr_t iolink_critical_state_t;
+
+iolink_critical_state_t iolink_critical_enter(void);
+void iolink_critical_exit(iolink_critical_state_t state);
+
+#define IOLINK_CRITICAL_ENTER() iolink_critical_enter()
+#define IOLINK_CRITICAL_EXIT(state) iolink_critical_exit(state)
 ```
 
-`src/platform.c` 中的 weak no-op 只用于让库可链接。需要临界区的档位
-（`IOLINK_NEED_CRITICAL` 非零，即 `IOLINK_CONCURRENCY` 不低于 `ISR`）下，
-`iolink_device_init()` 会探测这两个钩子；如果仍在用 weak 默认实现，初始化返回
-`IOLINK_DEVICE_INIT_ERR_CRITICAL`。实现必须可嵌套（`exit` 恢复对应 `enter` 保存的
-屏蔽状态），并能在 ISR 双泵下保护库实际取锁的短操作：诊断条件表的 `isr_pulse`
-消费与整表复位、`IOLINK_STATS_MODE=SPLIT` 或 `IOLINK_CONCURRENCY=SMP` 下的计数器清零、应答暂存的发布/取走、
-SIO 切换的应答槽清理、读复位旗标与 ISR 相位复位
+token 必须是**值**（Cortex-M 的 PRIMASK/BASEPRI 快照、FreeRTOS
+`portSET_INTERRUPT_MASK_FROM_ISR()` 的返回值、SMP 档的锁句柄），随这一次进入走，
+不能放在全局嵌套深度变量里；类型是 `uintptr_t` 以容纳指针宽度的句柄，仍是单寄存器
+宽度，可单拷贝原子。
+
+端口也可以直接用宏接管：定义 `IOLINK_CRITICAL_ENTER()`（返回 token 的表达式）与
+`IOLINK_CRITICAL_EXIT(state)`（释放语句）后，`IOLINK_PLATFORM_CRITICAL_READY` 为 1，
+`iolink_device_init()` 跳过弱默认探针。未接管时回落到 `src/platform.c` 的弱符号，
+需要临界区的档位（`IOLINK_NEED_CRITICAL` 非零，即 `IOLINK_CONCURRENCY` 不低于 `ISR`）
+下 `iolink_device_init()` 调用 `iolink_platform_critical_sections_ready()`，仍在用 weak
+空实现时返回 `IOLINK_DEVICE_INIT_ERR_CRITICAL`。`SINGLE` 档的两个宏展开为空，库也
+不引用该符号。
+
+可选头 `include/iolinki/port_freertos.h`（默认构建不包含它）是宏接管路径的完整实现：
+它不包含 FreeRTOS 头（`FreeRTOS.h` / `task.h` 必须先由应用包含），通过
+`IOLINK_PORT_CONFIG_FILE` 或自行 include 启用，把 `enter/exit` 映射到
+`portSET_INTERRUPT_MASK_FROM_ISR()` / `portCLEAR_INTERRUPT_MASK_FROM_ISR()`，并顺带
+提供获取/释放语义的发布字宏与向上取整的 `iolink_ms_to_ticks_ceil()`。它要求数据中断
+位于 `configMAX_SYSCALL_INTERRUPT_PRIORITY` 这一级或更低，否则屏蔽不到数据中断。
+
+实现必须可嵌套（`exit` 恢复对应 `enter` 保存的屏蔽状态），并能在 ISR 双泵下保护库
+实际取锁的短操作：诊断条件表的 `isr_pulse` 消费与整表复位、
+`IOLINK_STATS_MODE=SPLIT` 或 `IOLINK_CONCURRENCY=SMP` 下的计数器清零、应答暂存的
+发布/取走、SIO 切换的应答槽清理、读复位旗标与 ISR 相位复位
 （见 `docs/CODE_FLOW.md` 6.2 节的临界区审计）。PD-in 发布不取锁：主上下文
 用一次原子存储发布 `m_pd_pub`，数据 ISR 只加载一次。
 
@@ -201,17 +225,29 @@ int app_init(void)
 
 void app_main_loop(void)
 {
-    iolink_device_process(&g_device);
+    uint32_t delay_ms;
+    /* NOW 表示还有活：立刻再来一轮；其余值决定等待上限。 */
+    while ((delay_ms = iolink_device_process(&g_device)) == IOLINK_PUMP_NOW) {
+    }
+    port_wait_ms(delay_ms);                /* IOLINK_PUMP_FOREVER 可阻塞到中断唤醒 */
 }
 
 void data_irq_handler(void)
 {
-    iolink_device_process_isr(&g_device);
+    if (iolink_device_process_isr(&g_device)) {
+        port_wake_main_task();             /* 本次进入产生了主上下文工作 */
+    }
 }
 ```
 
 `g_config`、`g_app` 必须在 `g_device` 的整个生命周期内保持有效。PHY 驱动状态
 以及它们引用的所有缓冲区同样如此。
+
+`port_wait_ms()` 与 `port_wake_main_task()` 是应用自己的等待/唤醒原语（RTOS 下分别是
+带 tick 上限的阻塞等待与 `vTaskNotifyGiveFromISR()`），不是库符号。`IOLINK_PUMP_FOREVER`
+时不要换算成有限的 tick 去睡，除非端口无法提供中断唤醒——那属于该端口自己的显式选择。
+`iolink_device_process_isr()` 的返回值只决定是否唤醒任务，主泵是否还有活由
+`iolink_device_process()` 回答。
 
 ### 2.4 PHY 移植
 
@@ -293,6 +329,8 @@ TX FRAME 的 PHY 若提供 `tx_busy()`，构建时设置 `IOLINK_PHY_FEATURE_TX_
 | `timing_enforce` | `IOLINK_STACK_TIMING_*`；`DEFAULT` 表示沿用构建档位默认值。 |
 | `reserved` | 必须为 0。 |
 | `event_min_appear_ms`, `event_min_repeat_ms` | 覆盖 A.6.4 的出现/重复窗口；0 表示沿用构建默认值。 |
+| `idle_timeout_ms` | 静默链路诊断窗口（ms）；0（默认）关闭。关闭后 `IOLINK_TIMER_IDLE` 不装载，主泵在没有其它截止时间时才能真正返回 `IOLINK_PUMP_FOREVER`；开启后该 timer 每次同步都会重装，等于常驻周期唤醒，`idle_timeouts` 统计也只有开启时才有值。 |
+| `fault_poll_ms` | PHY 故障位轮询上限间隔（ms）；0（默认）只在主泵已因其它原因运行时采样。`get_faults()` 是拉取接口，空闲期不采样会漏报瞬时边沿；显式设值等于用周期唤醒换取空闲期边沿统计。 |
 
 `min_cycle_time` 按 0.1 ms 单位原样保存，只在构建 Direct Parameter Page 1 时按表 B.3
 编码。`compat_flags` / `flags` / `timing_enforce` 是能力表的运行时部分：
@@ -446,6 +484,13 @@ COM 切换，因此不接收上下文参数。
 `isr_eager_rejects` 与 `pd_in_skips` 原先只能从内部结构读取，现在随同一快照上报：
 前者是 ISR 在组帧阶段就拒绝的帧，后者是 PD-in 缓冲区全被租用时跳过的发布次数。
 
+`idle_timeouts` 只在 `stack.idle_timeout_ms != 0` 时增长：默认关闭时
+`IOLINK_TIMER_IDLE` 不装载，没有 1 Hz 唤醒，也就没有空闲窗口可计。
+`pump_spins` 是主泵调度的自检计数器：连续返回 `IOLINK_PUMP_NOW` 而待办指纹未变时，
+`device_pump_spin_guard()` 把这一轮降级为 1 ms 并计数。它与会话（session）无关，
+非零说明存在"判据为真却推不动"的真实缺陷，`iolink_device_process()` 的返回值语义见
+4.1 节；不要把它当作正常的限速统计。
+
 ## 4. 设备公开 API
 
 ### 4.1 生命周期与泵
@@ -453,15 +498,58 @@ COM 切换，因此不接收上下文参数。
 ```c
 int iolink_device_init(iolink_device_ctx_t* ctx, const iolink_device_config_t* config);
 iolink_workspace_t* iolink_device_get_workspace(const iolink_device_ctx_t* ctx);
-void iolink_device_process(iolink_device_ctx_t* ctx);
-void iolink_device_process_isr(iolink_device_ctx_t* ctx);
+uint32_t iolink_device_process(iolink_device_ctx_t* ctx);
+bool iolink_device_process_isr(iolink_device_ctx_t* ctx);
+uint32_t iolink_device_service_lag(const iolink_device_ctx_t* ctx);
 ```
 
-应由且仅由一个主上下文周期性调用 `iolink_device_process()`。只能从 PHY 数据中断调用
+应由且仅由一个主上下文调用 `iolink_device_process()`。只能从 PHY 数据中断调用
 `iolink_device_process_isr()`。同一上下文上并发运行这两个函数是不安全的。
 
-节奏契约：主上下文至少每个 M-cycle 调用一次 `iolink_device_process()`；ISDU 写段和
-计划命中但执行失败（例如线路忙）的帧只由它搬运。合法帧的即时应答完全由数据 ISR 负责：
+#### `iolink_device_process()` 的返回值
+
+返回值是**下一次必须调用本函数的相对毫秒数上限**，端口据此排空或睡眠，不要再自己
+判断"这一轮有没有活"：
+
+| 值 | 含义 | 端口该做什么 |
+| --- | --- | --- |
+| `IOLINK_PUMP_NOW`（`0`） | 还有可立即推进的工作（帧邮箱非空、ISDU 写请求已收齐未接管、一次性交接未消费、PD-out 新快照、复位请求、DS 待推进、事件/PULSE 已到期等） | 立刻再调一次，不睡眠 |
+| `IOLINK_PUMP_FOREVER`（`0xFFFFFFFF`） | 没有工作，也没有软件截止时间 | 阻塞到外部唤醒（数据中断、PHY 唤醒/故障中断、Timer B 节拍）；端口也可以自行压到本地轮询上限 |
+| 其他（`>= 1`） | 向上取整的相对毫秒，至少 1 | 最迟这个时间之后再调一次 |
+
+返回值是**上限建议**而不是下限：提前唤醒并再次调用总是安全的，只是这一轮很可能又
+返回同一个值。端口自行把 timeout 压到 `min(delay, poll)` 是允许的，不需要库配置项。
+
+`IOLINK_PUMP_NOW` 与相对毫秒的判据同源（`src/pump_schedule.c`）：同一次聚合先
+看"现在有没有活"，再由参与调度的截止时间求最小等待，避免出现"返回非零但实际有活"
+的睡死缺陷。
+
+**门控语义**：被 `t_PD` / `T_WU`（唤醒窗口）或 SIO 挡住时返回**该窗口的剩余时间**，
+既不是 `IOLINK_PUMP_NOW`（会自旋）也不是 `IOLINK_PUMP_FOREVER`（会睡过窗口）；窗口
+已经到期时报 `IOLINK_PUMP_NOW`。例外只有三处，它们确实没有可等的窗口：Timer B 未授权
+（`phy->stack_timer_start` 存在但端口没有转发节拍）、上下文未初始化、SIO 档没有装载
+`T_DSIO`；此时返回 `IOLINK_PUMP_FOREVER`，与"无工作且无截止时间"的稳态相同。
+
+**截止时间聚合的纳入规则**：DLL 定时器中，`DEADLINE` 类（有到期动作：
+`MASTER_LOST`/`IDLE`/`T_DSIO`/`T_FBD`/`T_BYTE`）参与；`t_PD`/`T_WU` 虽然属于
+`WINDOW` 类也参与，因为它们会拦住邮箱推进。`t_REN`/`t_CYCLE`/`t_A` **不参与**（每帧
+装载、无到期动作、不拦邮箱；纳入会让每个 MasterCycle 白醒一次）。事件/PULSE 截止
+时间只在 ISDU 空闲时参与；`fault_poll_ms != 0` 时其上限也参与聚合。
+
+抗自旋保险：主泵连续报 `IOLINK_PUMP_NOW` 而待办指纹未变时降级为 1 ms 并计入
+`pump_spins`（见 3.4 节）。该计数非零说明存在"判据为真却推不动"的缺陷，与会话无关。
+
+#### `iolink_device_process_isr()` 的返回值
+
+`true` 表示本次进入产生了主上下文工作（帧完成、帧级长度拒绝、`rx_octet()` 错误、
+Timer A 到期），端口应据此唤醒主泵任务（例如 `vTaskNotifyGiveFromISR()`）。纯 TX
+八位组推进、空泵、只发送主泵暂存的应答、未初始化与初始化窗口内返回 `false`。它是
+**唤醒提示**而不是"有积压"的判据：主泵是否还有活由 `iolink_device_process()` 回答。
+
+#### 节奏契约与主泵饥饿
+
+`iolink_device_process()` 按需调用，真正决定节奏的是它的返回值。ISDU 写段和计划命中
+但执行失败（例如线路忙）的帧只由它搬运。合法帧的即时应答完全由数据 ISR 负责：
 **计划未命中即丢弃并计 `isr_plan_misses`**，主泵不再接手合法帧。因此应用可以长时间阻塞
 （EEPROM 写入、固件升级等），M-sequence 应答不受影响：
 
@@ -473,11 +561,17 @@ void iolink_device_process_isr(iolink_device_ctx_t* ctx);
   正在被解析）时，新 START 才覆盖那条已发布的请求并计入 `isr_od_overruns`——被覆盖的
   请求不会被执行。
 
+`iolink_device_service_lag()` 直接回答"主泵被饿住了多久"：ISR 累计服务的 MasterCycle
+数（`i_isr_cycles_total`，自由计数）减去主泵已记账的周期数。稳态为 0；持续增长说明主泵
+没拿到 CPU（被更高优先级任务或过长临界区挤掉）。此时线上应答仍然正确（由 ISR 负责），
+但事件窗口、`master_lost` 判定与应用回调都会滞后。
+
 排查主泵饥饿时读 `iolink_dll_get_stats()`：`isr_plan_misses`（合法帧计划未命中而被丢弃）、
 `isr_mailbox_drops`（邮箱满）、`isr_od_overruns`（已收齐但未被接管的请求被新 START 覆盖）、
-`t_pd_discards`（t_PD 窗口内丢弃的邮箱帧）、`reply_plan_overflows`（计划槽位耗尽）。
-`isr_plan_misses` 持续增长说明计划表缺少某种合法帧形状；`isr_od_overruns`
-持续增长说明主泵长时间未接管已收齐的请求（双槽只能吸收一条在途请求）。`isr_frames_consumed`（由 ISR 完全处理、不再进入邮箱的帧，含按规范有意不应答的转换/复位帧）
+`t_pd_discards`（t_PD 窗口内丢弃的邮箱帧）、`reply_plan_overflows`（计划槽位耗尽）、
+`pump_spins`（抗自旋保险）。`isr_plan_misses` 持续增长说明计划表缺少某种合法帧形状；
+`isr_od_overruns` 持续增长说明主泵长时间未接管已收齐的请求（双槽只能吸收一条在途请求）。
+`isr_frames_consumed`（由 ISR 完全处理、不再进入邮箱的帧，含按规范有意不应答的转换/复位帧）
 与 `isr_frames_handoff`（成功交给主泵的帧）给出两类终局的数量，可用来核对"ISR 接管 / 交给主泵"
 的比例；被丢弃的帧见上列的丢弃计数（坏 ISDU 写计入 `isr_eager_rejects`）。
 
@@ -516,7 +610,7 @@ NULL）、`_ERR_MODE`（回调路径已生效）、`_ERR_LEN`、`_ERR_BUSY`（�
 > 里给出并重新初始化。
 
 两条 PD-in 路径在同一构建内共存，按 `on_pd_input` 是否为 NULL 在初始化时选择：非 NULL
-时置位 `IOLINK_CAP_PD_IN_CALLBACK`，DLL 每周期调用回调填充空闲缓冲区；为 NULL 时由
+时置位 `IOLINK_CAP_PD_IN_CALLBACK`，主泵每次运行时调用回调填充空闲缓冲区；为 NULL 时由
 `iolink_device_pd_input_update()` 轮询发布。`iolink_device_init()` 不检查两条路径是否同时
 提供，也不因混用而失败；回调路径生效后，轮询调用在运行期返回
 `IOLINK_DEVICE_PD_ERR_MODE`，避免线上 PD 在回调输出与调用方数据之间跳变。
@@ -524,7 +618,7 @@ NULL）、`_ERR_MODE`（回调路径已生效）、`_ERR_LEN`、`_ERR_BUSY`（�
 
 `pd_output_read()` 最多复制 `len` 字节，并返回实际复制的字节数；参数非法时返回负值。
 PD-out 走 latest-wins：数据 ISR 对每个携带 PD-out 的 CRC/类型合法帧发布一份快照，
-`iolink_device_process()` 每轮取走最新一代写入主上下文的 `pd_out`，因此应用看到的是
+`iolink_device_process()` 每次运行时取走最新一代写入主上下文的 `pd_out`，因此应用看到的是
 最新值，中间帧可被跳过；`on_pd_output` 与 `pd_output_read()` 读同一份快照。
 
 ### 4.3 应用回调
@@ -539,8 +633,8 @@ PD-out 走 latest-wins：数据 ISR 对每个携带 PD-out 的 CRC/类型合法�
 | `on_startup(self)` | 进入 STARTUP。 |
 | `on_preoperate(self)`, `on_operate(self)` | 进入对应状态。 |
 | `on_reset(self, type)` | SystemCommand 0x80–0x83 请求复位；`type` 为 `IOLINK_RESET_DEVICE`、`IOLINK_RESET_APPLICATION`、`IOLINK_RESET_FACTORY` 或 `IOLINK_RESET_BACK_TO_BOX`。NULL = 不处理。 |
-| `on_pd_input(self, data)` | 提供时（非 NULL），每个 OPERATE 周期调用；填写一个 ISR 未占用的 PD-in 缓冲区（长度 = 配置的 `pd_in_len`），返回值作为 PD-valid 标志。未提供时改用 `iolink_device_pd_input_update()`。 |
-| `on_pd_output(self, data)` | 每个 OPERATE 周期调用，携带最新的主站输出数据（长度 = 配置的 `pd_out_len`）；`pd_out_len == 0` 时仍会调用，应用必须以配置长度判定有效字节数。 |
+| `on_pd_input(self, data)` | 提供时（非 NULL），主泵每次在 OPERATE 运行时调用；填写一个 ISR 未占用的 PD-in 缓冲区（长度 = 配置的 `pd_in_len`），返回值作为 PD-valid 标志。未提供时改用 `iolink_device_pd_input_update()`。 |
+| `on_pd_output(self, data)` | 主泵每次在 OPERATE 运行时调用，携带最新的主站输出数据（长度 = 配置的 `pd_out_len`）；`pd_out_len == 0` 时仍会调用，应用必须以配置长度判定有效字节数。 |
 | `on_state_change(self, state)` | 当前 DLL 状态（电平式）：主上下文迁移立即投递，ISR 迁移在下一次 flush 投递；ISR 进入 STARTUP 的一次性指示会先交付，再交付当前状态；其余中间状态合并，稳态最终一致。 |
 | `on_master_lost(self)`, `on_master_online(self)` | 主站静默提示的边沿。 |
 
@@ -553,6 +647,7 @@ PD-out 走 latest-wins：数据 ISR 对每个携带 PD-out 的 CRC/类型合法�
 ```c
 iolink_dll_state_t iolink_device_get_state(const iolink_device_ctx_t* ctx);
 bool iolink_device_master_lost(const iolink_device_ctx_t* ctx);
+uint32_t iolink_device_service_lag(const iolink_device_ctx_t* ctx);
 iolink_phy_mode_t iolink_device_get_phy_mode(const iolink_device_ctx_t* ctx);
 iolink_baudrate_t iolink_device_get_baudrate(const iolink_device_ctx_t* ctx);
 iolink_m_seq_type_t iolink_device_get_m_seq_type(const iolink_device_ctx_t* ctx);
@@ -571,6 +666,8 @@ void iolink_device_get_dll_stats(const iolink_device_ctx_t* ctx,
 
 `iolink_device_get_dll_stats()` 复制一份 `iolink_dll_stats_t` 快照。字段清单、类型与
 含义见 3.4 节，本文件不重复；§4.1 中的计数只说明它们与 ISR 节流策略的对应关系。
+`iolink_device_service_lag()` 与统计快照互补：前者是实时差值（主泵跟不跟得上），后者
+是累计计数（哪些路径生效过），排查主泵饥饿时两者一起看。
 
 ### 4.5 能力位
 
@@ -697,7 +794,7 @@ void iolink_events_memory_write(iolink_events_ctx_t* ctx, uint8_t addr, uint8_t 
 上下文独占的队列，只能在主上下文调用。ISR 侧的写只有两处：`iolink_events_reset_request()`
 （登记复位，由 `iolink_dll_process()` 应用）与 `iolink_diag_pulse_isr()` 的单字节 one-shot。
 
-`iolink_device_process()` 会在 ISDU 传输空闲时调用 `iolink_events_process()`，
+`iolink_device_process()` 在主泵运行时且 ISDU 传输空闲时按需调用 `iolink_events_process()`，
 因此正常集成无需自行调用。使用 `iolink_event_trigger()` 触发错误/警告，
 使用 `iolink_event_clear()` 撤销；通知事件仅发送一次。事件引擎实现
 出现/消失配对，在 `IOLINK_EVENT_MIN_APPEAR_MS`（默认 50 ms）内抑制
@@ -732,7 +829,7 @@ EventCode、`0x0024` DeviceStatus 与 `0x0025` DetailedDeviceStatus 都从同一
 注册表派生，应用不需要也不应该另外维护一份状态：注册表提供规范 EventType 与表 D.1
 首选 DeviceStatus，RAM 里只缓存来源事实（ISR one-shot、PULSE 最后发生时间、边沿
 计数），条件生命周期仍由事件内存决定。`IOLINK_DIAG_SRC_PHY_*` 是电平源，用
-`iolink_diag_set_level()` 每周期采样；`IOLINK_DIAG_SRC_COMM_*` 是脉冲源，用
+`iolink_diag_set_level()` 在主泵运行时采样；`IOLINK_DIAG_SRC_COMM_*` 是脉冲源，用
 `iolink_diag_pulse()` 报告，ISR 中只能用 `iolink_diag_pulse_isr()`（单字节写入），
 再由 `iolink_diag_service()` 在主上下文消费（`iolink_dll_process()` 已经代劳，
 应用无需自行调用）。应用自定义事件用
@@ -941,7 +1038,7 @@ DS 映像不是常驻状态：上下文只持有指向暂存缓冲的指针（
 ```
 
 `IOLINK_DS_IMAGE_MAX`（默认 256）限制一次序列化的大小；长度上限取表项的 `block_len`。
-`iolink_device_process()` 会在 ISDU 空闲时调用 `iolink_ds_process()`；
+`iolink_device_process()` 在主泵运行时且 ISDU 空闲时按需调用 `iolink_ds_process()`；
 `iolink_ds_downloading()` 暴露下载暂存状态。`DS_UPLOAD_FLAG`/`State_Property` 以及
 `DS_UPLOAD_REQ` 通知用于告知主站：本地参数已变化，应进行备份。
 `iolink_ds_check()` 需要主站提供的校验和，协议栈无法自行获取，因此必须由应用在主站
@@ -1043,13 +1140,15 @@ ISR 调用会直接破坏正在运行的泵。
 ## 10. 集成检查清单
 
 1. 在 `config.app->time_us` 中提供单调、ISR 安全的微秒时钟，并实现可嵌套的
-   `iolink_critical_enter/exit()`；初始化会拒绝 weak 默认临界区。
+   token 形式临界区 `iolink_critical_enter/exit()`（或用宏接管）；初始化会拒绝 weak
+   默认临界区。
 2. 为选定的 BYTE/FRAME 模式实现 PHY 回调，包括 `int_active` 和
    `request_service`。
 3. 保证 `config`、PHY 状态和所有回调数据在上下文生命周期内有效。
 4. 在 `config.device_info` 中提供静态身份；它是必填项，缺失时初始化失败（库不提供默认身份）。
-5. 调用 `iolink_device_init()`，然后至少每个 M-cycle 调用一次
-   `iolink_device_process()`，并从数据中断调用 `iolink_device_process_isr()`。
+5. 调用 `iolink_device_init()`，然后按 `iolink_device_process()` 的返回值驱动主循环
+   （`IOLINK_PUMP_NOW` 立刻再调，其余值决定等待上限），并从数据中断调用
+   `iolink_device_process_isr()`；它的返回值决定是否唤醒主泵任务。
 6. 选择一种 PD-in 来源：提供 `on_pd_input` 回调，或调用
    `iolink_device_pd_input_update()`。`iolink_device_init()` 不检查是否混用；回调路径
    一旦生效，轮询调用在运行期返回 `IOLINK_DEVICE_PD_ERR_MODE`。

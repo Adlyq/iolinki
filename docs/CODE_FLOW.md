@@ -39,10 +39,13 @@ ISR 双泵的分工、状态机与源码的对应关系，以及缓冲与并发�
    的两个请求槽之一并发布 `{len,sel,gen}`，`iolink_isdu_process()` 在后续主循环锁外
    认领该槽、校验 CHKPDU、解析并执行；读请求从已发布的成帧应答视图读取。
 5. Event 的 "appears" 立即入队并冻结事件内存、置 CKS bit7；"disappears" 由
-   `iolink_device_process()` 在 ISDU 空闲时经 `iolink_events_process()` 发出。
+   `iolink_device_process()` 在主泵运行且 ISDU 空闲时经 `iolink_events_process()` 发出。
 6. 库不拥有 NVM：参数写入只改 RAM 并调用 `on_change`，DS 只维护 `DS_UPLOAD_FLAG`
    的 RAM 值并经 `config.ds_flag_persist` 通知落盘。`master_lost` 只是应用提示，
    **不改变 DLL 状态**。
+7. 主泵由返回值驱动：`iolink_device_process()` 返回"多久之后必须再调一次"
+   （`IOLINK_PUMP_NOW` / `IOLINK_PUMP_FOREVER` / 相对毫秒），数据 ISR 的
+   `iolink_device_process_isr()` 返回"本次进入是否产生了主上下文工作"。
 
 ---
 
@@ -64,6 +67,7 @@ ISR 双泵的分工、状态机与源码的对应关系，以及缓冲与并发�
 | `src/dll_api.c` | `iolink_dll_*` 查询与初始化配置入口（状态、波特率/PD 查询、统计、定时器契约） | 否（仅配置/查询） |
 | `src/dll_isr.c` | ISR 传输：重入保护、计划查表/执行、ISDU 写暂存、暂存 TX 的字节喂送、ISR 入口 | 是（中断上下文） |
 | `src/dll_isr_rx.c` | ISR 接收：帧长度/校验、逐帧完成决策、RX FRAME 与 RX BYTE 组装 | 是（中断上下文） |
+| `src/pump_schedule.c` | 主泵调度聚合：`iolink_device_process()` 的返回值（有活判据 + 参与调度的截止时间）与抗自旋保险 | 是（主上下文） |
 | `src/isdu.c` | ISDU 请求收集、头部解析、分段执行、OD 读写入口、索引分发与响应组帧 | 是 |
 | `src/isdu_cmd.c` | 标准索引（设备信息/过程数据/状态/统计）、SystemCommand、Direct Parameter 页 | 是 |
 | `src/isdu_ds.c` | 数据存储索引与访问权限、OD 表项读写应答 | 是（启用 DS 时） |
@@ -301,22 +305,57 @@ flowchart TD
 FRAME 下再调 `dll_isr_release_pd_lease()` 按 `tx_busy()` 释放上一次应答占用的 PD-in
 缓冲区。`dll_isr_drain()` 的 64 轮上限只是防自旋。
 
+返回值：最外层入口先清 `iolink_dll_isr_t::isr_did_main_work`（重入轮次不清零，标志跨轮
+累积），帧完成、帧级长度拒绝、`rx_octet()` 错误与 Timer A 到期这几条路径置位它；出口
+`dll_isr_take_main_work()` 取走并作为 `iolink_device_process_isr()` 的布尔返回值。端口
+据此唤醒主泵任务，纯 TX 八位组推进与空泵因此不会产生虚假唤醒。它是唤醒提示，主泵是否
+还有活由 `iolink_device_process()` 的返回值回答（4.2 节）。
+
 ### 4.2 主循环侧流程
 
-`iolink_device_process()` 的固定顺序（`dll_process_body()` 内）：
+`iolink_device_process()` 返回**下一次必须调用它的相对毫秒数**，主循环由该返回值驱动
+而不是由固定节拍驱动：`IOLINK_PUMP_NOW`（0）表示还有可立即推进的工作，立刻再调一次
+（排空循环）；`IOLINK_PUMP_FOREVER`（0xFFFFFFFF）表示没有工作也没有软件截止时间，
+可阻塞到外部唤醒；其余值是向上取整且最小为 1 的毫秒数，作为本轮等待上限。判据与等待
+值同源（`src/pump_schedule.c` 的 `device_pump_delay_ms()`），避免"返回非零但实际有活"
+的睡死缺陷。
 
-1. 有 `stack_timer_start` 的 PHY 先过 Timer B 授权门控，未授权直接返回。
+`dll_process_body()` 内的固定顺序：
+
+1. 有 `stack_timer_start` 的 PHY 先过 Timer B 授权门控；未授权时 `iolink_device_process()`
+   直接返回 `IOLINK_PUMP_FOREVER`（库不知道端口是否把节拍接到了任务通知）。
 2. 消费 ISR 活动/消费帧时间戳、应用 ISR 截止时间请求与 ISDU 重启请求。
 3. `iolink_isdu_process()` 认领已收齐的写请求（锁外校验 CHKPDU、解析、执行），
    随后 `dll_isdu_sync_snapshot()` 发布 ISR 读视图。
 4. `dll_poll_diagnostics()` + `dll_timers_dispatch(phase 0)`；t_pd 窗口或 SIO 唤醒
-   命中即提前返回，否则执行 `dll_timers_dispatch(phase 1)` 并在唤醒窗口内再次提前
-   返回。只有这两处会跳过邮箱。
+   命中即记下 `last_blocked` 并提前返回，否则执行 `dll_timers_dispatch(phase 1)`
+   并在唤醒窗口内再次提前返回。只有这两处会跳过邮箱。
 5. `dll_consume_isr_mailbox()` → `dll_process_complete_frame()`（校验与状态机表
    分发）→ `iolink_dll_flush_state_callbacks()`；随后设备层
    `device_apply_isr_pd_out()`（latest-wins 取走 PD-out 快照）→
    `device_service_events_and_ds()` → master-lost 边沿、reset 分发与
    `device_run_app_callbacks()`。
+
+返回值的两个来源：
+
+- **现在有活**（`pump_has_work()`）：帧邮箱非空、ISDU 写请求已收齐未接管、ISDU 读
+  传输层复位请求、CONSUME 帧代未消费、一次性交接未消费、PD-out 新快照代号、复位
+  请求未投递、DS 待发通知或待推进、事件/PULSE 截止已到期（仅 ISDU 空闲时计入）。
+- **还要多久**（截止时间聚合）：被 `t_PD`/`T_WU`/SIO 门控挡住时返回**该窗口的剩余
+  时间**（不报 `NOW` 会睡过窗口，报 `NOW` 会自旋）；否则取参与调度的 timer、事件
+  截止与 `fault_poll_ms` 上限中的最小值。`DEADLINE` 类 timer 与拦邮箱的
+  `t_PD`/`T_WU` 参与，`t_REN`/`t_CYCLE`/`t_A` 不参与（每帧装载、无到期动作、不拦
+  邮箱；纳入会让每个 MasterCycle 白醒一次）。没有参与项时返回
+  `IOLINK_PUMP_FOREVER`。
+
+抗自旋保险 `device_pump_spin_guard()`：连续返回 `NOW` 而待办指纹（布尔判据，不含时间/
+代号/计数器）未变时降级为 1 ms 并计入 `pump_spins`。触发说明存在"判据为真却推不动"的
+真实缺陷，这里只把它变成可观测的限速，不掩盖原因。
+
+主泵饥饿用 `iolink_device_service_lag()` 观测：`shared.i_isr_cycles_total`（ISR 自由
+计数）减 `iolink_dll_main_t::isr_cycles_consumed`，稳态为 0；持续增长说明主泵没拿到
+CPU。数据 ISR 的返回值（`iolink_device_process_isr()`）只回答"本次进入是否产生了
+主上下文工作"，是端口的唤醒依据，不是积压判据。
 
 ### 4.3 关键约束
 
@@ -437,9 +476,10 @@ stateDiagram-v2
 
 ### 6.1 主上下文 / ISR 上下文契约
 
-`src/dll_isr.c` 的 ISR 分区只允许调用下表中的 ISR-only 或"双上下文安全"函数。ISR
-入口与内部泵的参数都是 `iolink_dll_shared_t*`（主上下文传 `&ctx->shared`），因此该
-分区在编译期看不到 `iolink_dll_main_t`：
+本节即 `src/dll_isr.c` 文件头引用的上下文约定表：下面是该文件的 ISR 分区唯一允许
+调用的 ISR-only 与"双上下文安全"函数。ISR 入口与内部泵的参数都是
+`iolink_dll_shared_t*`（主上下文传 `&ctx->shared`），因此该分区在编译期看不到
+`iolink_dll_main_t`：
 
 | 函数 | 上下文 | 说明 |
 | :--- | :--- | :--- |
@@ -453,6 +493,7 @@ stateDiagram-v2
 | `dll_apply_master_command(shared)` / `dll_apply_master_command_main(main)` | ISR / 主上下文 | 两侧共用 `dll_master_command_target()`；ISR 写 `b_pd_valid_cmd`，主上下文发布新一代 `m_pd_pub` |
 | `dll_type_allowed(shared)`、`dll_pd_status_flags_at(shared)`、`dll_req_len_for(shared)`、`dll_expected_type_bits(shared)`、`dll_phy_has_*()`、`dll_service_window_take(shared)` | 双上下文安全 / 主上下文入口 | 只读共享区与应答发布字；`dll_service_window_take()` 是 `iolink_dll_take_service_window()` 的共享区实现，消费 `stack_tick_pending` |
 | `dll_process_complete_frame()`、`dll_consume_isr_mailbox()`、`dll_frame_validate()`、`dll_timers_dispatch()`、`dll_timer_expire_*()`、`dll_check_*()` | 主上下文 | 主泵调度与定时监督 |
+| `dll_isr_note_main_work()` / `dll_isr_take_main_work()` | ISR-only | 最外层入口先清 `iolink_dll_isr_t::isr_did_main_work`，产生主上下文工作的路径置位（重入轮次累积）；出口取走它作为 `iolink_device_process_isr()` 的返回值（端口的唤醒依据） |
 | `iolink_diag_pulse_isr()`、`iolink_events_reset_request()` | ISR-only | 前者写 `isr_pulse[]` 单字节 one-shot；后者置起 `reset_req`，是 ISR 对事件引擎的唯一写 |
 | `iolink_diag_service()`、`iolink_diag_set_level()`、`iolink_diag_device_status()`、`iolink_diag_dds_snapshot()` | 主上下文 | 条件表与派生视图只在主上下文读写 |
 
@@ -482,8 +523,12 @@ ISR 还允许调用只读/时序 helper：`dll_req_len_for()`、`iolink_checksum
 
 三个档位都假设**一个主上下文调用者**；档位只描述数据 ISR 与它的关系，不描述多任务。
 `src/` 只调用三个入口：`IOLINK_FENCE()`、`iolink_atomic_load/store()`、
-`IOLINK_CRITICAL_ENTER/EXIT()`。档位不需要临界区时宏展开为空，库因此**不引用**
-`iolink_critical_*` 符号（`tools/build_matrix.sh` 用 `nm -u` 对 `SINGLE` 档校验）。
+`IOLINK_CRITICAL_ENTER/EXIT()`。临界区是 **token 形式**
+（`iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER(); ... IOLINK_CRITICAL_EXIT(crit);`）：
+令牌随这一次进入走，因此嵌套与 ISR 内调用都成立；端口可用宏接管，此时
+`IOLINK_PLATFORM_CRITICAL_READY` 为 1，初始化跳过 weak 默认探针。档位不需要临界区时
+宏展开为空，库因此**不引用** `iolink_critical_*` 符号（`tools/build_matrix.sh` 用
+`nm -u` 对 `SINGLE` 档校验）。
 屏障等级 `IOLINK_FENCE_LEVEL` 由 port 声明（`COMPILER`/`DEVICE`/`SMP`），错配在
 编译期 `#error`。
 
@@ -502,9 +547,12 @@ ISR 还允许调用只读/时序 helper：`dll_req_len_for()`、`iolink_checksum
 | `shared.b_isdu.dp_page1` + `dp_page1_seq` | 主上下文 | ISR | seqlock（奇数更新/失效、偶数稳定） | 主泵按 DPP1 输入变化重建；ISR 只做索引 + 双读 |
 | `shared.c_reply_plan[]` + `c_reply_plan_off/cnt[4]` + `c_reply_plans_ready` | 初始化（主上下文） | ISR | 就绪标志（编译前撤下、完成后置位） | 表在初始化后不变；ISR 只扫描当前状态切片 |
 | `shared.b_state` + `last_notified_state` + `b_state_seq` + `i_isr_startup_pending` | `shared.b_state`/`b_state_seq`/`i_isr_startup_pending` 双上下文；`last_notified_state` 主上下文 | 主上下文 | 电平比较 + 迁移序号 + STARTUP 一次性指示 | 每次 flush 记录已交付状态；其余中间状态可合并，STARTUP 指示单独交付 |
+| `shared.b_isdu_restart_pending` | 双上下文（ISR 进入 STARTUP 时置起；主泵在旧帧路径上登记） | 主上下文 | 一次性请求位 | 主泵消费并清零，同时作废未收齐的写请求并复位读传输层 |
+| `shared.i_isr_cycles_total` + `iolink_dll_main_t::isr_cycles_consumed` | ISR 自增（自由计数、永不清零）/ 主泵写已记账值 | 主泵（`iolink_device_service_lag()`） | 无符号差值（无临界区） | 稳态为 0；持续增长即主泵饥饿。0.4 ms 周期下约 19 天回绕 |
 | `events.memory[2][19]` + `memory_pub` | 主上下文 | ISR（CKS 位、Table 58） | 双映像 + 发布索引（写后备、屏障、发布） | ISR 每次只读一个字节，后备映像可在下一次重建时被重写 |
 | `events.reset_req` / `reset_applied` | ISR 置起 / 主泵追上 | ISR（读侧掩码）、主泵 | 请求/已应用握手 | 不等期间 flag/memory 报告"无事件" |
 | `timers[]` + `next_deadline`、`master_last_activity_us`（+ 毫秒投影）+ `master_lost_count` + `master_lost`、`back_to_box_cycles`、`iolink_conditions_t` | 主上下文 | 主上下文、`iolink_device_master_lost()` | 一次性请求标志 / one-shot 字节；`back_to_box_cycles` 经 `i_isr_cycle_served` 交接 | ISR 只置标志（`i_isr_master_activity`、`i_isr_cycle_served`、`isr_pulse[]`），`iolink_diag_service()` 在临界区消费 |
+| `shared.c_idle_timeout_ms` / `c_fault_poll_ms` | init（来自 `iolink_stack_config_t`） | 主上下文（调度聚合与 `dll_timer_sync_idle`） | 无（初始化时一次写入，之后只读） | 都允许为 0：`c_idle_timeout_ms == 0` 时不装载 `IOLINK_TIMER_IDLE`；`c_fault_poll_ms == 0` 时不产生故障采样截止时间 |
 | 计数器 | 两个上下文 | 读侧 | — | `SHARED` 共享自增（可能丢一次更新）；`SPLIT` 分上下文求和 |
 
 剩余临界区审计（每处都必须能归类，否则应在所有权表里补一行）：
@@ -546,10 +594,12 @@ ISDU 写失效用序号比较。回调投递与计数器读取本身都不需要
 主要状态由主循环修改；`c_reply_plan` 初始化后只读；应用参数变量、`on_change` 与
 `ds_flag_persist` 只在主上下文被访问。大块数据全部走"单写者 + 发布字/槽环 + 显式
 租约"，不需要关中断；临界区只包住标量与条件表的短操作。库不取线程锁（API 只有一个
-主上下文调用者），但平台临界区必须真实实现：默认 weak 空实现（`src/platform.c`）会被
+主上下文调用者），但平台临界区必须真实实现：token 形式的 `iolink_critical_enter()` /
+`iolink_critical_exit(state)` 若仍是默认 weak 空实现（`src/platform.c`），会被
 `iolink_device_init()` 经 `iolink_platform_critical_sections_ready()` 拒绝为
-`IOLINK_DEVICE_INIT_ERR_CRITICAL`。上下文精确尺寸由 `tests/test_ctx_sizes.c` 断言，
-数值见 [PORTING 的 Memory budget](PORTING.md#memory-budget)。
+`IOLINK_DEVICE_INIT_ERR_CRITICAL`；端口用宏接管 `IOLINK_CRITICAL_ENTER/EXIT` 时
+`IOLINK_PLATFORM_CRITICAL_READY` 为 1，跳过该探针。上下文精确尺寸由
+`tests/test_ctx_sizes.c` 断言，数值见 [PORTING 的 Memory budget](PORTING.md#memory-budget)。
 
 ---
 
@@ -584,16 +634,19 @@ ISDU 写失效用序号比较。回调投递与计数器读取本身都不需要
 
 集成注意（按当前代码实际调用点）：
 
-- 主上下文必须至少每个 M-cycle 调用一次 `iolink_device_process()` 才能及时搬运 ISDU
-  写段与计划命中但执行失败的帧；应用阻塞（EEPROM/升级）不会产生窗口外应答。
+- 主上下文按 `iolink_device_process()` 的返回值驱动：`IOLINK_PUMP_NOW` 立刻再调一次，
+  其余值决定本轮等待上限（`IOLINK_PUMP_FOREVER` 可阻塞到中断唤醒）。ISDU 写段与
+  计划命中但执行失败的帧只在主泵运行时被搬运；应用阻塞（EEPROM/升级）不会产生窗口外应答。
 - 当 `phy->stack_timer_start != NULL` 时，PHY 必须在 Timer B 到期时调用
-  `iolink_dll_on_stack_tick()`，否则 `iolink_device_process()` 会被授权门控挡住；
-  Timer A 超时则应调用 `iolink_dll_on_rx_timeout()`。`iolink_device_process_isr()`
-  在 PHY 数据中断中调用；host 模拟可用主循环驱动，但真实设备不要与主循环并发进入。
+  `iolink_dll_on_stack_tick()`，否则 `iolink_device_process()` 会被授权门控挡住并返回
+  `IOLINK_PUMP_FOREVER`；Timer A 超时则应调用 `iolink_dll_on_rx_timeout()`。
+  `iolink_device_process_isr()` 在 PHY 数据中断中调用，其返回值决定是否唤醒主泵任务；
+  host 模拟可用主循环驱动，但真实设备不要与主循环并发进入。
 - `TYPE_1_1` 在本路径初始化时被拒绝；固定 Annex A 类型必须使用匹配的 PD/OD 布局。
   `IOLINK_PHY_FEATURE_TX_BUSY=1` 的 TX FRAME 构建要求 PHY 提供 `tx_busy()`，否则返回
-  `IOLINK_DEVICE_INIT_ERR_PHY`。本路径还要求 `iolink_critical_enter/exit` 真实可用
-  （初始化会校验）；`IOLINK_CONCURRENCY=SINGLE` 档不需要临界区，库也不引用该符号。
+  `IOLINK_DEVICE_INIT_ERR_PHY`。本路径还要求临界区真实可用（token 形式的
+  `iolink_critical_enter/exit` 弱符号，或端口用宏接管）；初始化会校验。`SINGLE` 档
+  不需要临界区，库也不引用该符号。
 - `src/dll*.c`（`dll_isr*.c` 除外）只包含 `dll_main.h`，看不到 ISR 独占字段；新增
   跨上下文访问必须走 `shared` 或既有 API，否则 `tools/check_ownership.sh` 失败。
   这条规则约束的是可见性，不是写权限（3.1 节）。
@@ -605,6 +658,8 @@ ISDU 写失效用序号比较。回调投递与计数器读取本身都不需要
 | 主题 | 入口 |
 | :--- | :--- |
 | 设备初始化/主循环 | `iolink_device_init()`、`iolink_device_process()` |
+| 主泵调度返回值 | `device_pump_delay_ms()`、`device_pump_spin_guard()`、`iolink_device_service_lag()` |
+| ISR 唤醒提示 | `iolink_device_process_isr()`、`dll_isr_note_main_work()` |
 | 应用状态回调 | `device_state_cb()`、`device_run_app_callbacks()` |
 | PD 更新/读取 | `iolink_device_pd_input_update()`、`iolink_device_pd_output_read()` |
 | DLL 初始化/主处理 | `iolink_dll_init()`、`iolink_dll_process()` |

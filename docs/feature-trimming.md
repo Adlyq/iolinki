@@ -13,7 +13,8 @@ source of "why did my build not behave as configured" reports.
    - `iolink_build_caps_t` — what the image was compiled with,
    - `iolink_stack_config_t` — per-instance overrides
      (`compat_flags`, `flags`, `timing_enforce`,
-     `event_min_appear_ms`, `event_min_repeat_ms`),
+     `event_min_appear_ms`, `event_min_repeat_ms`, `idle_timeout_ms`,
+     `fault_poll_ms`),
    - the bound PHY vtable — hardware facts.
 
    `iolink_caps_resolve()` is the single resolution point
@@ -85,6 +86,14 @@ individual `IOLINK_FEATURE_*` switches are still compiled by their probes.
 
 All of them are resolved once per instance by `iolink_caps_resolve()`; no
 compile-time switch selects a behaviour.
+
+Two `iolink_stack_config_t` fields are not capability bits but schedule inputs;
+both default to 0, which means "no periodic wake":
+
+| Field | Default | Non-zero value |
+| --- | --- | --- |
+| `stack.idle_timeout_ms` | 0 = off | Arms `IOLINK_TIMER_IDLE` and re-arms it on every pump sync, i.e. a permanent 1 Hz wake, and gives `idle_timeouts` a value. While it is off the pump has no idle deadline and can actually return `IOLINK_PUMP_FOREVER` |
+| `stack.fault_poll_ms` | 0 = sample only while the pump is awake | Caps the `get_faults()` polling interval, buying idle-period edge statistics at the cost of a periodic wake |
 
 ## CMake options
 

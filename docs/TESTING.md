@@ -131,6 +131,7 @@ groups from what the change can break, not from the level:
 | A compile-time switch, an `#if` in `src/`/`include/`, or an `IOLINK_*` configuration macro | `./tools/build_matrix.sh`, plus `./tools/gates.sh quick` (delivery rule in §3) |
 | How the ISR and main contexts share state (`dll_shared.h`, `dll_main.h`, `dll_isr.h`, `tools/shared_fields.csv`) | `./tools/gates.sh quick context test`, and `context` must stay at zero findings |
 | A parser that consumes untrusted bytes (`src/dll_frame.c`, `src/dll_isr_rx.c`, `src/isdu*.c`, `src/od.c`) | `./tools/gates.sh quick test fuzz` |
+| The ISR return value, a new "main context has work" source, or an early-return gate in `src/pump_schedule.c` | `./tools/gates.sh quick test fuzz` (the ISR consumes untrusted bytes before it can report work), plus a recorded `tools/isr_latency/run_isolated.sh --check` delta: the added bookkeeping sits on the t_A path and may only be measured on the same host/core/build |
 | A specification constant (`tests/spec_constants.csv`), a state-machine transition, or ISDU/event/DS behaviour | `./tools/gates.sh test docs`; a new constant also needs `python3 tools/gen_spec_constants.py` to refresh `tests/gen/spec_constants_table.h` |
 | Documentation only (`*.md`) | `./tools/gates.sh quick docs` (`quick` checks the symbol/link references, `docs` the generated blocks; neither regenerates them) |
 | A tool, a CI workflow or a shell script | `./tools/gates.sh quick` |
@@ -213,6 +214,21 @@ The FRAME counterpart of the PD-in lease is covered rather than skipped:
 `tests/test_pd_lease_frame.c` links the `iolink_tx_busy_fixture` (TX FRAME with
 `tx_busy()`), so it runs under every suite transport and pins the lease release
 at the ISR entry together with the silent-period `pd_in_skips`.
+
+The pump contract has three dedicated binaries, split by what they can observe:
+
+| Test | Covers | Transport |
+| --- | --- | --- |
+| `test_pump_schedule` | `iolink_device_process()` return value: every "has work" source reports `IOLINK_PUMP_NOW`, every deadline merges into the earliest relative ms, the `t_PD`/`T_WU`/SIO gates report their window's remainder instead of `NOW`/`FOREVER`, an uninitialised context and a missing `T_DSIO` report `FOREVER`, sub-millisecond rounds up to 1, and both `idle_timeout_ms = 0` and `fault_poll_ms = 0` (the defaults) add no deadline | any (device harness) |
+| `test_pump_request` | `iolink_device_process_isr()` return value: a valid frame, a corrupt frame, a frame-level length reject, a plan miss and Timer A expiry report `true`; an empty pump, a pure TX octet step, a staged-reply-only entry and an uninitialised context report `false`; the flag is cleared per entry | `BYTE_ONLY` (the FRAME PHY never produces the per-octet steps these cases pin) |
+| `test_pump_hooks_ceil` | `iolink_ms_to_ticks_ceil()` and the critical-section token round-trip of the optional `include/iolinki/port_freertos.h`, driven by a minimal FreeRTOS stub: `NOW` → 0 ticks, `FOREVER` → `portMAX_DELAY`, ceil never rounds to 0, an exact multiple is not inflated, a huge delay saturates instead of overflowing | n/a (no library) |
+
+`test_pump_request` is `BYTE_ONLY`: under `IOLINK_TEST_TRANSPORT=FRAME` it is
+not built and the configure log lists it as a skipped BYTE-only target.
+`test_pump_hooks_ceil` is built `NO_IOLINKI` against `tests/mocks/freertos`, so
+the FreeRTOS port header is compiled without a FreeRTOS dependency, and it
+enables the header through the real `IOLINK_PORT_CONFIG_FILE` seam rather than
+a `-D`, so the takeover path itself is compiled.
 
 `test_ctx_sizes` pins the layout: 5032/5216 bytes for BYTE/BYTE and FRAME/FRAME,
 5096/5280 for RX BYTE + TX FRAME, 4968/5152 for RX FRAME + TX BYTE (DLL/device),
