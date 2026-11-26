@@ -534,6 +534,20 @@ bool isdu_write_in_progress(const iolink_isdu_ctx_t* ctx)
     return IOLINK_ISDU_REQ_PUB_GEN(iolink_atomic_load(&ctx->req_pub)) != ctx->req_ack_gen;
 }
 
+bool isdu_ack_pending(const iolink_isdu_ctx_t* ctx)
+{
+    if (ctx == NULL) {
+        return false;
+    }
+    const IOLINK_ATOMIC_UINT_T pub = iolink_atomic_load(&ctx->req_pub);
+    if (IOLINK_ISDU_REQ_PUB_GEN(pub) == ctx->req_ack_gen) {
+        return false;
+    }
+    /* 正在累计（RECEIVING）时没有可 ack 的东西：`isdu_req_claim()` 会直接
+     * 返回 NULL 且不推进 ack，所以报"有活"只会让调度自旋。 */
+    return IOLINK_ISDU_REQ_PUB_RECEIVING(pub) == 0U;
+}
+
 /** @brief 发布 `{len, 当前槽, 新代号}`；槽内容（或撤回）必须先写完。 */
 static void isdu_req_publish(iolink_isdu_ctx_t* ctx, uint8_t len, bool receiving)
 {

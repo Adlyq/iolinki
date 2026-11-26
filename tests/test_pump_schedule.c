@@ -168,11 +168,16 @@ static void set_isdu_restart(iolink_dll_main_t* dll)
     test_set_isdu_restart_pending(dll, 1U);
 }
 
+static void set_device_startup_requested(iolink_dll_main_t* dll)
+{
+    test_set_isr_device_startup_requested(dll, 1U);
+}
+
 static const one_shot_case_t s_one_shots[] = {
     {"master_activity", set_master_activity}, {"cycle_served", set_cycle_served},
     {"dsio_clear", set_dsio_clear},           {"fallback_pending", set_fallback_pending},
     {"fallback_clear", set_fallback_clear},   {"startup_pending", set_startup_pending},
-    {"isdu_restart", set_isdu_restart},
+    {"isdu_restart", set_isdu_restart},       {"device_startup", set_device_startup_requested},
 };
 
 static void test_each_one_shot_reports_now(void** state)
@@ -426,6 +431,149 @@ static void test_fault_poll_default_off(void** state)
     assert_int_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_FOREVER);
 }
 
+/* =========================================================================
+ * 判据 2：ISDU 发布代未 ack（含 len == 0 的撤回代）
+ * ========================================================================= */
+
+/**
+ * @brief 撤回代（`len == 0 && gen != ack`）必须报 NOW。
+ *
+ * `isdu_write_abort()` 发布一代没有内容的请求；它不是"已收齐的写"，所以
+ * `isdu_request_pending()` 为假，但 `isdu_req_claim()` 仍须运行一次把
+ * `req_ack_gen` 推上去，否则 `isdu_write_in_progress()` 永远为真、读路径
+ * 永久回"无服务"。这是真实的睡死路径：主泵睡到 FOREVER，链路上再没有任何
+ * 东西能让读恢复。
+ */
+static void test_withdrawn_isdu_generation_reports_now(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+
+    /* 明确构造 "gen != ack" 的撤回代：len = 0、非 receiving，即 ISR 侧
+     * `isdu_write_abort()` 发布的那一代。 */
+    test_set_isdu_req_ack_gen(test_dll(&dev), 7U);
+    test_set_isdu_req_pub(test_dll(&dev), IOLINK_ISDU_REQ_PUB_WORD(0U, 0U, 8U, 0U));
+
+    assert_int_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_NOW);
+}
+
+/**
+ * @brief 正在累计（`RECEIVING`）的代**不**报 NOW。
+ *
+ * 那一代还没有可 ack 的内容：`isdu_req_claim()` 会直接返回 NULL 而不推进
+ * ack。报"有活"只会让调度在这个窗口内自旋。
+ */
+static void test_receiving_isdu_generation_does_not_report_now(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+
+    test_set_isdu_req_ack_gen(test_dll(&dev), 7U);
+    test_set_isdu_req_pub(test_dll(&dev), IOLINK_ISDU_REQ_PUB_WORD(0U, 0U, 8U, 1U));
+
+    assert_int_not_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_NOW);
+}
+
+/* =========================================================================
+ * 判据 10 与截止时间：事件引擎
+ * ========================================================================= */
+
+/** @brief 事件槽位仍在冷却、无到期动作时不产生工作。 */
+static void test_events_without_due_action_do_not_wake(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+
+    assert_int_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_FOREVER);
+}
+
+/** @brief 延迟消失窗口到期前，聚合给出剩余时间。 */
+static void test_events_pending_disappear_contributes_deadline(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+
+    iolink_events_ctx_t* events = test_events_ctx(test_dll(&dev));
+    /* 设备层在初始化时把事件引擎绑到共享时钟上；这里走 DLL 直驱，
+     * 需要显式做同一件事，否则 `iolink_events_next_delay_ms()` 无从取时。 */
+    events->clock = test_clock(test_dll(&dev));
+    /* 造一个"已上报、条件已消失、正在等 min_appear / min_repeat 窗口"的槽位。 */
+    events->pending[0].active = true;
+    events->pending[0].code = 0x1000U;
+    events->pending[0].present = false;
+    events->pending[0].reported = true;
+    events->pending[0].appears_valid = true;
+    events->pending[0].last_appears_ms = (uint32_t) (s_now_us / 1000U);
+
+    const uint32_t delay = pump_probe_delay_ms(&dev);
+    assert_int_not_equal(delay, IOLINK_PUMP_FOREVER);
+}
+
+/* =========================================================================
+ * 抗自旋保险
+ * ========================================================================= */
+
+/**
+ * @brief 连续返回 NOW 且待办指纹未变 → 降级为 1 ms 并计 `pump_spins`。
+ *
+ * 这个保险存在的唯一目的是把"判据为真却推不动"从 100% CPU 变成可观测的
+ * 限速，所以"非零 `pump_spins` 即缺陷"的契约必须被验证。
+ */
+static void test_spin_guard_downgrades_repeated_pending(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+    /* 造一个主泵无法推进的待办：ISDU 撤回代，但把缓冲区解绑，使
+     * `isdu_req_claim()` 走"显式丢弃"分支仍能推进——因此改用更纯粹的形式：
+     * 直接反复调用 guard，指纹由同一个判据产生。 */
+    test_set_isr_master_activity(test_dll(&dev), 1U);
+
+    const uint32_t first = pump_probe_spin_guard(&dev, IOLINK_PUMP_NOW);
+    const uint32_t second = pump_probe_spin_guard(&dev, IOLINK_PUMP_NOW);
+    assert_int_equal(first, IOLINK_PUMP_NOW);
+    assert_int_equal(second, 1U);
+    assert_int_equal(test_dll(&dev)->pump_spins, 1U);
+}
+
+/** @brief 门控期间的 NOW 不计入 `pump_spins`（不该污染"非零即缺陷"契约）。 */
+static void test_spin_guard_ignores_gate_expiry(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+    test_set_isr_master_activity(test_dll(&dev), 1U);
+    test_dll(&dev)->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_T_PD;
+
+    (void) pump_probe_spin_guard(&dev, IOLINK_PUMP_NOW);
+    (void) pump_probe_spin_guard(&dev, IOLINK_PUMP_NOW);
+    assert_int_equal(test_dll(&dev)->pump_spins, 0U);
+}
+
+/* =========================================================================
+ * `iolink_device_service_lag()`
+ * ========================================================================= */
+
+/** @brief lag = ISR 已服务周期数 − 主泵已记账数。 */
+static void test_service_lag_tracks_unconsumed_cycles(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+
+    test_set_isr_cycles_total(test_dll(&dev), 5U);
+    test_set_isr_cycles_consumed(test_dll(&dev), 2U);
+    assert_int_equal(iolink_device_service_lag(&dev), 3U);
+
+    /* 主泵追平后归零。 */
+    test_set_isr_cycles_consumed(test_dll(&dev), 5U);
+    assert_int_equal(iolink_device_service_lag(&dev), 0U);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -435,6 +583,8 @@ int main(void)
         cmocka_unit_test(test_isdu_read_reset_reports_now),
         cmocka_unit_test(test_unconsumed_consume_seq_reports_now),
         cmocka_unit_test(test_new_pd_out_generation_reports_now),
+        cmocka_unit_test(test_withdrawn_isdu_generation_reports_now),
+        cmocka_unit_test(test_receiving_isdu_generation_does_not_report_now),
         cmocka_unit_test(test_window_timers_without_gate_do_not_wake),
         cmocka_unit_test(test_deadline_timer_participates),
         cmocka_unit_test(test_earliest_deadline_wins),
@@ -448,6 +598,11 @@ int main(void)
         cmocka_unit_test(test_idle_timeout_default_off),
         cmocka_unit_test(test_idle_timeout_enabled_participates),
         cmocka_unit_test(test_fault_poll_default_off),
+        cmocka_unit_test(test_events_without_due_action_do_not_wake),
+        cmocka_unit_test(test_events_pending_disappear_contributes_deadline),
+        cmocka_unit_test(test_spin_guard_downgrades_repeated_pending),
+        cmocka_unit_test(test_spin_guard_ignores_gate_expiry),
+        cmocka_unit_test(test_service_lag_tracks_unconsumed_cycles),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

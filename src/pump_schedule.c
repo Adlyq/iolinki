@@ -50,17 +50,21 @@ static void pump_merge_us(uint64_t* best_us, uint64_t candidate_us)
  * @brief 相对微秒换算成相对毫秒：向上取整，且最小为 1。
  *
  * 0 被 `IOLINK_PUMP_NOW` 占用（表示"还有活"），因此"还要等一会儿但不足 1 ms"
- * 必须报 1，否则会退化成忙等。`IOLINK_PUMP_FOREVER` 是 `UINT32_MAX`，用它作为
- * 上界饱和。
+ * 必须报 1，否则会退化成忙等。
+ *
+ * 上界饱和到 `IOLINK_PUMP_FOREVER / 2`：`FOREVER - 1` 只差 1 ms，调用方几乎
+ * 无法与"永久阻塞"区分；取一半仍远大于任何真实截止时间，同时保留可辨识的
+ * 区分度。
  */
 static uint32_t pump_us_to_ms_ceil(uint64_t delay_us)
 {
     const uint64_t ms = (delay_us + 999U) / 1000U;
+    const uint64_t ceiling = (uint64_t) (IOLINK_PUMP_FOREVER / 2U);
     if (ms == 0U) {
         return 1U;
     }
-    if (ms >= (uint64_t) IOLINK_PUMP_FOREVER) {
-        return IOLINK_PUMP_FOREVER - 1U;
+    if (ms >= ceiling) {
+        return (uint32_t) ceiling;
     }
     return (uint32_t) ms;
 }
@@ -117,8 +121,14 @@ static bool pump_has_work(iolink_device_ctx_t* ctx)
     if (!iolink_ring_is_empty(&dll->shared.i_isr_frame_ring)) {
         return true;
     }
-    /* 2. ISDU 写请求已收齐、尚未被主泵接管。 */
-    if (isdu_request_pending(&dll->shared.b_isdu)) {
+    /* 2. ISDU 发布代尚未被 ack。
+     *
+     * 不能用 `isdu_request_pending()`：它只认"已收齐、内容非空"的请求，会
+     * 漏掉 `isdu_write_abort()` 发布的 `len == 0` 撤回代。那一代没有内容可
+     * 解析，但 `isdu_req_claim()` 必须运行一次才能把 `req_ack_gen` 推上去，
+     * 否则 `isdu_write_in_progress()` 永远为真、读路径永久回"无服务"。
+     * `isdu_ack_pending()` 同时排除"正在累计"（那时主泵无事可做）。 */
+    if (isdu_ack_pending(&dll->shared.b_isdu)) {
         return true;
     }
     /* 3. ISDU 读传输层复位请求。 */
@@ -265,10 +275,17 @@ uint32_t device_pump_spin_guard(iolink_device_ctx_t* ctx, uint32_t delay_ms)
         dll->pump_fingerprint = 0U;
         return delay_ms;
     }
+    /* 门控到期时返回 NOW 是正常路径：上一轮被 t_PD/T_WU/SIO 挡住，这一轮
+     * 窗口刚过、尾部还没跑。把它计入 `pump_spins` 会让"非零即缺陷"的契约
+     * 失真，因此门控为真时不参与指纹。 */
+    if ((iolink_dll_block_t) dll->last_blocked != IOLINK_DLL_BLOCK_NONE) {
+        dll->pump_fingerprint = 0U;
+        return delay_ms;
+    }
     const uint32_t fingerprint =
-        (pump_has_work(ctx) ? 0x01U : 0U) |
-        (iolink_ring_is_empty(&dll->shared.i_isr_frame_ring) ? 0U : 0x02U) |
-        (isdu_request_pending(&dll->shared.b_isdu) ? 0x04U : 0U);
+        (pump_has_work(ctx) ? 0x01U : 0x00U) |
+        (iolink_ring_is_empty(&dll->shared.i_isr_frame_ring) ? 0x00U : 0x02U) |
+        (isdu_ack_pending(&dll->shared.b_isdu) ? 0x04U : 0x00U);
     if ((fingerprint != 0U) && (fingerprint == dll->pump_fingerprint)) {
         dll->pump_spins++;
         return 1U;

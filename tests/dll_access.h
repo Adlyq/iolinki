@@ -404,6 +404,30 @@ static inline void test_set_isdu_published(iolink_dll_main_t* dll, IOLINK_ATOMIC
     iolink_atomic_store(&dll->shared.m_isr_isdu_pub, word);
 }
 
+/** @brief ISDU 写请求发布字 `{len, sel, gen, receiving}`（ISR 单写）。 */
+static inline IOLINK_ATOMIC_UINT_T test_isdu_req_pub(const iolink_dll_main_t* dll)
+{
+    return iolink_atomic_load(&dll->shared.b_isdu.req_pub);
+}
+
+/** @brief 覆盖 ISDU 写请求发布字（白盒：模拟 ISR 发布/撤回一代请求）。 */
+static inline void test_set_isdu_req_pub(iolink_dll_main_t* dll, IOLINK_ATOMIC_UINT_T word)
+{
+    iolink_atomic_store(&dll->shared.b_isdu.req_pub, word);
+}
+
+/** @brief 主泵已 ack 到的写请求代号。 */
+static inline uint16_t test_isdu_req_ack_gen(const iolink_dll_main_t* dll)
+{
+    return dll->shared.b_isdu.req_ack_gen;
+}
+
+/** @brief 覆盖主泵已 ack 到的写请求代号（白盒：构造未 ack 的一代）。 */
+static inline void test_set_isdu_req_ack_gen(iolink_dll_main_t* dll, uint16_t gen)
+{
+    dll->shared.b_isdu.req_ack_gen = gen;
+}
+
 /** @brief ISDU 写失效序号（ISR -> 主泵，原子加载）。 */
 static inline IOLINK_ATOMIC_UINT_T test_isdu_write_gen(const iolink_dll_main_t* dll)
 {
@@ -512,6 +536,12 @@ static inline uint8_t test_isr_fallback_pending(const iolink_dll_main_t* dll)
 static inline uint16_t test_isr_device_startup_requested(const iolink_dll_main_t* dll)
 {
     return dll->shared.i_isr_device_startup_requested;
+}
+
+/** @brief 覆盖 0x97 DeviceStartup 待处理计数（白盒：驱动消费路径）。 */
+static inline void test_set_isr_device_startup_requested(iolink_dll_main_t* dll, uint16_t count)
+{
+    dll->shared.i_isr_device_startup_requested = count;
 }
 
 /** @brief ISR 已处理启动探测：清除 T_DSIO。 */
@@ -768,6 +798,24 @@ static inline bool test_isr_take_main_work(iolink_dll_main_t* dll)
 static inline uint32_t test_isr_cycles_total(const iolink_dll_main_t* dll)
 {
     return dll->shared.i_isr_cycles_total;
+}
+
+/** @brief 覆盖 ISR 累计服务的周期数（白盒：构造饥饿差值）。 */
+static inline void test_set_isr_cycles_total(iolink_dll_main_t* dll, uint32_t total)
+{
+    dll->shared.i_isr_cycles_total = total;
+}
+
+/** @brief 主泵已记账的 ISR 服务周期数（`service_lag` 的另一半）。 */
+static inline uint32_t test_isr_cycles_consumed(const iolink_dll_main_t* dll)
+{
+    return dll->isr_cycles_consumed;
+}
+
+/** @brief 覆盖主泵已记账的周期数（白盒：构造饥饿差值）。 */
+static inline void test_set_isr_cycles_consumed(iolink_dll_main_t* dll, uint32_t consumed)
+{
+    dll->isr_cycles_consumed = consumed;
 }
 
 /** @brief 空闲链路诊断窗口（ms）；0 = 关闭（构建默认）。 */

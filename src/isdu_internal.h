@@ -53,6 +53,20 @@ bool isdu_request_pending(const iolink_isdu_ctx_t* ctx);
  * 序号，不读数据 ISR 的相位字段。
  */
 bool isdu_write_in_progress(const iolink_isdu_ctx_t* ctx);
+/**
+ * @brief 主泵现在是否应当运行 `iolink_isdu_process()` 以推进 ack。
+ *
+ * 这是调度判据，与 `isdu_request_pending()` 的区别是关键：
+ *
+ *  - `isdu_request_pending()` 只认"已收齐、内容非空"的请求；
+ *  - `isdu_write_abort()` 会发布一代 `len == 0` 的撤回代，它没有内容可解析，
+ *    但 `isdu_req_claim()` 必须运行一次才能把 `req_ack_gen` 推上去，否则
+ *    `isdu_write_in_progress()` 永远为真、读路径永久回"无服务"。
+ *
+ * 因此判据是"发布代 != ack，且不是在累计中"（`RECEIVING` 时主泵无事可做，
+ * 报"有活"只会自旋）。
+ */
+bool isdu_ack_pending(const iolink_isdu_ctx_t* ctx);
 void isdu_abandon_write(iolink_isdu_ctx_t* ctx);
 /**
  * @brief 中止整个 ISDU 服务（Table 52 的 ABORT、Table 54 的 `ISDUError`/T15）。

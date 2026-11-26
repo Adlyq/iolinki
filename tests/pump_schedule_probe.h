@@ -32,11 +32,24 @@
  * @brief 计算当前状态下主泵应当在多少毫秒后再运行。
  *
  * @return `IOLINK_PUMP_NOW` / `IOLINK_PUMP_FOREVER` / 相对毫秒数
- * @note 纯读：不推进状态机、不清任何标志。
+ * @note 不推进状态机、不清任何标志，但**会采样一次时钟**（判据与截止时间
+ *       都以同一时刻为基准）。
  */
 static inline uint32_t pump_probe_delay_ms(iolink_device_ctx_t* ctx)
 {
     return device_pump_delay_ms(ctx);
+}
+
+/**
+ * @brief 直接驱动抗自旋保险（`iolink_device_process()` 内部会调用它）。
+ *
+ * @param ctx 设备上下文
+ * @param delay_ms `pump_probe_delay_ms()` 的结果
+ * @return 可能被降级为 1 ms 的延迟值
+ */
+static inline uint32_t pump_probe_spin_guard(iolink_device_ctx_t* ctx, uint32_t delay_ms)
+{
+    return device_pump_spin_guard(ctx, delay_ms);
 }
 
 #endif /* TEST_PUMP_SCHEDULE_PROBE_H_ */
