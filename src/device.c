@@ -690,9 +690,10 @@ iolink_device_pd_result_t iolink_device_pd_input_update(iolink_device_ctx_t* ctx
     return IOLINK_DEVICE_PD_OK;
 }
 
-void iolink_device_process_isr(iolink_device_ctx_t* ctx)
+bool iolink_device_process_isr(iolink_device_ctx_t* ctx)
 {
     iolink_dll_process_isr(&ctx->dll.main.shared);
+    return dll_isr_take_main_work(&ctx->dll.main.shared);
 }
 
 int iolink_device_pd_output_read(const iolink_device_ctx_t* ctx, uint8_t* data, size_t len)

@@ -38,6 +38,8 @@ static inline void dll_isr_note_len_reject(iolink_dll_shared_t* ctx, uint8_t len
 {
     ctx->i_isr_len_gate_rejects++;
     ctx->i_isr_len_gate_last = IOLINK_RX_LEN_SAMPLE(len, expected);
+    /* 该路径不经过 dll_isr_complete_frame：主泵仍需消费成帧诊断与长度样本。 */
+    dll_isr_note_main_work(ctx);
 }
 
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
@@ -123,6 +125,11 @@ static inline void dll_isr_complete_frame(iolink_dll_shared_t* ctx, const uint8_
     bool staged = false;
     IOLINK_LOG_ISR_DEBUG(&ctx->c_log, "frame complete: len=%u valid=%u", (unsigned) len,
                          (unsigned) valid);
+    /* 每完成一帧都产生主上下文工作：合法帧走计划应答/邮箱/PD-out 快照/
+     * CONSUME 时间戳/ISDU 写暂存，非法帧走邮箱交给主泵做错误与回退处理。
+     * 因此在这里统一置位，而不是逐分支置位——逐分支必然漏，且 mailbox 满、
+     * 计划未命中这些"丢弃"路径同样需要主泵消费统计与诊断。 */
+    dll_isr_note_main_work(ctx);
     if (dll_isr_is_isdu_write(frame)) {
         /* 只缓冲有效请求：损坏的 ISDU 写绝不能到达
          * 传输层（ST 在 StackBaseOdWrite 之前校验）。 */
@@ -183,8 +190,10 @@ static inline void dll_isr_complete_frame(iolink_dll_shared_t* ctx, const uint8_
             ctx->i_isr_consumed_seq = (uint8_t) (ctx->i_isr_consumed_seq + 1U);
             ctx->i_isr_frames_consumed++;
             /* 本周期已被服务：Back-to-box 计数归主上下文，这里只置
-             * 一次性标志（记账完成后再发布）。 */
+             * 一次性标志（记账完成后再发布）。累计计数是自由计数，供主泵
+             * 计算"被饿住多久"，因此与一次性标志一起自增。 */
             ctx->i_isr_cycle_served = 1U;
+            ctx->i_isr_cycles_total = ctx->i_isr_cycles_total + 1U;
             return;
         }
     }
@@ -396,6 +405,8 @@ static bool dll_isr_drain_rx_byte(iolink_dll_shared_t* ctx)
         IOLINK_STAT_ISR(ctx, b_framing_errors, framing_errors)++;
         DLL_DIAG_PULSE_ISR(&ctx->b_events, IOLINK_DIAG_SRC_COMM_FRAMING);
         dll_isr_rx_byte_reset(ctx);
+        /* 该分支不经过长度拒绝函数，主泵仍需消费成帧诊断。 */
+        dll_isr_note_main_work(ctx);
         return true;
     }
     if (ok == 0) {

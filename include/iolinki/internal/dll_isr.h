@@ -69,6 +69,16 @@ struct iolink_dll_isr
     volatile uint8_t isr_tx_flags; /**< CKS 状态标志 */
 
     volatile uint8_t isr_tx_acc; /**< 运行中的校验和累加器 */
+
+    /**
+     * @brief 本次 ISR 进入是否产生了主上下文工作（ISR 独占）。
+     *
+     * `dll_isr_entry()` 在入口清 0；帧完成、帧级长度拒绝、`rx_octet()` 错误与
+     * Timer A 到期把它置 1。纯 TX 八位组推进、空泵与"只发送主泵暂存的应答"
+     * 不置位。设备层用它决定 `iolink_device_process_isr()` 的返回值，端口据此
+     * 决定是否唤醒主泵任务。
+     */
+    uint8_t isr_did_main_work;
 };
 
 IOLINK_ASSUME_NONNULL_END

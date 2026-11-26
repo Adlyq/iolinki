@@ -250,8 +250,18 @@ void iolink_device_process(iolink_device_ctx_t* ctx);
  * 从 PHY 数据中断中调用：对进入的 M-sequence 进行组帧，并供给
  * 回复字节，将已完成的请求发布到由
  * iolink_device_process() 消费的邮箱。不运行任何协议逻辑。
+ *
+ * @param ctx 设备上下文
+ * @return 本次进入是否产生了主上下文工作（帧完成、帧级长度拒绝、
+ *         `rx_octet()` 错误、Timer A 到期）。端口应据此决定是否唤醒主泵
+ *         任务（例如 `vTaskNotifyGiveFromISR()`）。
+ *
+ *         纯 TX 八位组推进、空泵、只发送主泵暂存的应答、未初始化与
+ *         初始化窗口内返回 false：这些都没有需要主上下文处理的东西。
+ *         该返回值是**唤醒提示**而不是"有积压"的判据——主泵是否还有活由
+ *         `iolink_device_process()` 的返回值回答。
  */
-void iolink_device_process_isr(iolink_device_ctx_t* ctx);
+bool iolink_device_process_isr(iolink_device_ctx_t* ctx);
 
 /**
  * @brief iolink_device_pd_input_update() 的运行期结果代码。

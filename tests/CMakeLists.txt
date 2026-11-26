@@ -161,6 +161,10 @@ iolink_test(NAME test_timer_table SOURCES test_timer_table.c
 iolink_test(NAME test_pump_hooks_ceil SOURCES test_pump_hooks_ceil.c
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/mocks/freertos
         CMOCKA NO_HELPERS NO_IOLINKI)
+# ISR 返回值：每一次产生主上下文工作的进入都必须报 true，空泵/纯 TX 必须报
+# false——端口用它决定是否唤醒主泵任务。
+iolink_test(NAME test_pump_request SOURCES test_pump_request.c
+        CMOCKA NO_HELPERS BYTE_ONLY)
 iolink_test(NAME test_dll_statemachine SOURCES test_dll_statemachine.c
         CMOCKA NO_HELPERS)
 iolink_test(NAME test_dll_statemachine_gen SOURCES test_dll_statemachine_gen.c

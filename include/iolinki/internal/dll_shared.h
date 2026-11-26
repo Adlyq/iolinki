@@ -216,6 +216,20 @@ struct iolink_dll_shared
      */
     volatile uint8_t i_isr_cycle_served;
 
+    /**
+     * @brief ISR 累计服务的 MasterCycle 数（自由计数，ISR 单写、永不清零）。
+     *
+     * `i_isr_cycle_served` 是一次性标志：ISR 在主泵两次进入之间服务多个周期时，
+     * 主泵只能看到一次推进。这是设计上的保守（Back-to-box 只会晚停），但也让
+     * "主泵被饿住了多久"不可观测。本计数只增不减，主泵用无符号差值与自己的
+     * 已消费值比较，得到 `iolink_device_service_lag()`。
+     *
+     * 宽度必须容纳主泵可能错过的全部周期数：32 位在 0.4 ms 周期下约 19 天回绕，
+     * 而主泵只要运行一次就会把差值拉回 0，因此回绕只影响"连续 19 天没运行"
+     * 的退化场景。
+     */
+    volatile uint32_t i_isr_cycles_total;
+
     /** @brief ISR 触发了 STARTUP：主泵据此作废在途 ISDU 写并复位读传输层。 */
     /**
      * @brief 重启请求（双向一次性）。

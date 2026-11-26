@@ -709,6 +709,31 @@ static inline void test_isr_stack_tick(iolink_dll_main_t* dll)
     iolink_dll_on_stack_tick(&dll->shared);
 }
 
+/**
+ * @brief 读走"本次 ISR 进入产生了主上下文工作"标志。
+ *
+ * 这是设备层 `iolink_device_process_isr()` 的返回值在 DLL 层的观测点：
+ * 公开 API 只回 `bool`，而白盒测试需要在不经过设备层时也能看到同一信号。
+ * `dll_isr_take_main_work()` 定义在 `src/dll_isr_internal.h`（库私有），
+ * 测试不包含该头，因此这里直接读字段并清 0——语义与库内实现一致，
+ * 且在本文件里是唯一的转换点。
+ */
+static inline bool test_isr_take_main_work(iolink_dll_main_t* dll)
+{
+    if (dll->shared.c_isr == NULL) {
+        return false;
+    }
+    const bool worked = (dll->shared.c_isr->isr_did_main_work != 0U);
+    dll->shared.c_isr->isr_did_main_work = 0U;
+    return worked;
+}
+
+/** @brief ISR 累计服务的 MasterCycle 数（自由计数，永不清零）。 */
+static inline uint32_t test_isr_cycles_total(const iolink_dll_main_t* dll)
+{
+    return dll->shared.i_isr_cycles_total;
+}
+
 /* =====================================================================
  * 日志汇点（c_log）
  * ===================================================================== */

@@ -81,47 +81,47 @@ IOLINK_STATIC_ASSERT(sizeof(((iolink_events_ctx_t*) 0)->memory) == 2U * 19U,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_BYTE
 #if IOLINK_STATS_MODE == IOLINK_STATS_SHARED
 #if IOLINK_PD_IN_BUFFERS == 3U
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5096u, "dll ctx (RX BYTE, TX FRAME) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5280u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5104u, "dll ctx (RX BYTE, TX FRAME) changed");
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5288u,
                      "device ctx (RX BYTE, TX FRAME) changed");
 #else
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5032u, "dll ctx (RX BYTE, TX BYTE) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5216u, "device ctx (RX BYTE, TX BYTE) changed");
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5040u, "dll ctx (RX BYTE, TX BYTE) changed");
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5224u, "device ctx (RX BYTE, TX BYTE) changed");
 #endif
 #else
 #if IOLINK_PD_IN_BUFFERS == 3U
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5112u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5120u,
                      "dll ctx (RX BYTE, TX FRAME, SPLIT) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5296u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5304u,
                      "device ctx (RX BYTE, TX FRAME, SPLIT) changed");
 #else
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5048u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5056u,
                      "dll ctx (RX BYTE, TX BYTE, SPLIT) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5232u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5240u,
                      "device ctx (RX BYTE, TX BYTE, SPLIT) changed");
 #endif
 #endif
 #else /* IOLINK_ISR_RX_FRAME */
 #if IOLINK_STATS_MODE == IOLINK_STATS_SHARED
 #if IOLINK_PD_IN_BUFFERS == 3U
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5032u, "dll ctx (RX FRAME, TX FRAME) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5216u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5040u, "dll ctx (RX FRAME, TX FRAME) changed");
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5224u,
                      "device ctx (RX FRAME, TX FRAME) changed");
 #else
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 4968u, "dll ctx (RX FRAME, TX BYTE) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5152u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 4976u, "dll ctx (RX FRAME, TX BYTE) changed");
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5160u,
                      "device ctx (RX FRAME, TX BYTE) changed");
 #endif
 #else
 #if IOLINK_PD_IN_BUFFERS == 3U
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5048u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5056u,
                      "dll ctx (RX FRAME, TX FRAME, SPLIT) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5232u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5240u,
                      "device ctx (RX FRAME, TX FRAME, SPLIT) changed");
 #else
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 4984u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 4992u,
                      "dll ctx (RX FRAME, TX BYTE, SPLIT) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5168u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5176u,
                      "device ctx (RX FRAME, TX BYTE, SPLIT) changed");
 #endif
 #endif

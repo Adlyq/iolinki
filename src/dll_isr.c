@@ -898,6 +898,9 @@ void iolink_dll_process_isr(iolink_dll_shared_t* ctx)
         ctx->c_isr->isr_reentry_pending = 1U;
         return;
     }
+    /* 本次进入的工作标志只在最外层清一次：reentry 循环内的每一轮都可能
+     * 产生主上下文工作，标志必须跨轮累积（不清零），由最外层在返回前读走。 */
+    ctx->c_isr->isr_did_main_work = 0U;
     ctx->i_in_isr = 1U;
     do {
         ctx->c_isr->isr_reentry_pending = 0U;
@@ -929,6 +932,8 @@ void iolink_dll_on_rx_timeout(iolink_dll_shared_t* ctx)
     if ((ctx->c_phy != NULL) && (ctx->c_phy->response_timer_stop != NULL)) {
         ctx->c_phy->response_timer_stop(ctx->c_phy->self);
     }
+    /* 主泵必须消费这次超时：活动/诊断与响应定时器状态都需要它服务。 */
+    dll_isr_note_main_work(ctx);
 }
 
 void iolink_dll_on_stack_tick(iolink_dll_shared_t* ctx)
