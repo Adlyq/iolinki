@@ -436,6 +436,7 @@ COM 切换，因此不接收上下文参数。
 | `last_rx_len` | `uint32_t` | 最近一次被长度门拒绝的帧长度；没有拒绝时为 0 |
 | `last_rx_expected_len` | `uint32_t` | 该帧按当前配置推导的期望长度 |
 | `isdu_flowctrl_aborts` | `uint32_t` | ISDU 写因 FlowCTRL 缺口被中止的次数（Table 54 `ISDUError`/T15） |
+| `pump_spins` | `uint32_t` | 抗自旋保险触发次数：主泵连续返回"有活"但待办指纹未变，被降级为 1 ms 的次数。非零说明存在"判据为真却推不动"的缺陷，与会话无关 |
 <!-- END GENERATED -->
 
 `invalid_frames` 不是重传计数：CRC 校验失败时它与 `crc_errors` 同步自增
@@ -1076,7 +1077,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/capability.h` | `iolink_caps_built()` | 测试构建特性位是否置位。 |
 | `include/iolinki/crc.h` | `iolink_checksum6()` | 计算 IO-Link 报文校验和（A.1.6）。 |
 | `include/iolinki/crc.h` | `iolink_checksum6_from_acc()` | 将已 XOR 累积的 A.1.6 种子压缩为 6 位校验和。 |
-| `include/iolinki/data_storage.h` | `iolink_ds_apply_access_locks()` | 记录当前 DeviceAccessLocks，并在 DS 锁解除后补发被扣住的上传请求事件。 |
+| `include/iolinki/data_storage.h` | `iolink_ds_apply_access_locks()` | 记录当前 DeviceAccessLocks，并收敛待发布的上传请求事件。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_init()` | 初始化数据存储引擎 |
 | `include/iolinki/data_storage.h` | `iolink_ds_bind_workspace()` | 绑定外部工作区。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_serialize()` | 流式序列化当前 DS 参数集。 |
@@ -1093,7 +1094,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/data_storage.h` | `iolink_ds_build_image()` | 将设备中由 DS 支持的参数序列化到映像缓冲区。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_apply_image()` | 应用从主站接收的参数映像（恢复）。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_get_image()` | 获取当前序列化的参数映像（按需构建）。 |
-| `include/iolinki/data_storage.h` | `iolink_ds_factory_reset()` | 把 DS 集合的表项恢复为表项默认值（仅 RAM）。 |
+| `include/iolinki/data_storage.h` | `iolink_ds_factory_reset()` | 把 DS 集合中由库管理默认值的表项恢复为表项默认值（仅 RAM）。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_state_property()` | 读取 State_Property 八位组（Table B.10 subindex 02）。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_size()` | 读取 Data_Storage_Size 值（Table B.10 subindex 03）。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_checksum()` | 读取 Parameter_Checksum 值（Table B.10 subindex 04）。 |
@@ -1113,6 +1114,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/device.h` | `iolink_device_get_ds_ctx()` | 获取数据存储上下文。 |
 | `include/iolinki/device.h` | `iolink_device_get_state()` | 获取当前 DLL 状态。 |
 | `include/iolinki/device.h` | `iolink_device_master_lost()` | 主站是否已静默达到配置的周期数。 |
+| `include/iolinki/device.h` | `iolink_device_service_lag()` | 主泵被饿住了多少个 MasterCycle。 |
 | `include/iolinki/device.h` | `iolink_device_get_phy_mode()` | 获取当前 PHY 通信模式。 |
 | `include/iolinki/device.h` | `iolink_device_get_baudrate()` | 获取当前通信波特率。 |
 | `include/iolinki/device.h` | `iolink_device_get_dll_stats()` | 复制 DLL 统计计数器。 |
@@ -1222,6 +1224,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/port.h` | `iolink_platform_critical_sections_ready()` | 探测平台是否提供了真正的临界区钩子。 |
 | `include/iolinki/port.h` | `iolink_atomic_load()` | 以获取语义读取发布字。 |
 | `include/iolinki/port.h` | `iolink_atomic_store()` | 以释放语义写入发布字。 |
+| `include/iolinki/port_freertos.h` | `iolink_ms_to_ticks_ceil()` | 把"还有多少毫秒就该再调一次主泵"换算成 tick 数。 |
 | `include/iolinki/result.h` | `iolink_result_ok()` | 构造成功结果。 |
 | `include/iolinki/result.h` | `iolink_result_error()` | 构造错误结果（负值内部错误或正值 ISDU ErrorCode）。 |
 | `include/iolinki/result.h` | `iolink_result_succeeded()` | 结果是否成功。 |

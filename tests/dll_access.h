@@ -734,6 +734,24 @@ static inline uint32_t test_isr_cycles_total(const iolink_dll_main_t* dll)
     return dll->shared.i_isr_cycles_total;
 }
 
+/** @brief 空闲链路诊断窗口（ms）；0 = 关闭（构建默认）。 */
+static inline uint16_t test_idle_timeout_ms(const iolink_dll_main_t* dll)
+{
+    return dll->shared.c_idle_timeout_ms;
+}
+
+/** @brief 覆盖空闲链路诊断窗口（白盒：驱动 timer 表分发用例）。 */
+static inline void test_set_idle_timeout_ms(iolink_dll_main_t* dll, uint16_t ms)
+{
+    dll->shared.c_idle_timeout_ms = ms;
+}
+
+/** @brief PHY 故障位轮询上限间隔（ms）；0 = 只在主泵已运行时采样。 */
+static inline uint16_t test_fault_poll_ms(const iolink_dll_main_t* dll)
+{
+    return dll->shared.c_fault_poll_ms;
+}
+
 /* =====================================================================
  * 日志汇点（c_log）
  * ===================================================================== */

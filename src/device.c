@@ -23,6 +23,7 @@
 #include "dll_internal.h"
 #include "dll_isr_internal.h"
 #include "od_internal.h"
+#include "pump_schedule_internal.h"
 #include <string.h>
 
 /** @brief DLL 状态变化回调：分发到应用的 startup/preoperate/operate 钩子。 */
@@ -96,6 +97,11 @@ static void device_apply_stack_config(iolink_device_ctx_t* ctx)
      * M-sequence（PD/OD 长度与波特率）推导，并受应用下限约束。 */
     ctx->dll.main.min_cycle_time_us =
         (uint32_t) iolink_dll_compute_min_cycle_time(&ctx->dll.main) * IOLINK_CYCLE_TIME_UNIT_US;
+
+    /* 空闲诊断与故障轮询窗口是主泵调度的一部分：0 = 关闭 / 只在泵运行时采样。
+     * 两者都会引入周期唤醒，因此默认关闭，由应用显式开启。 */
+    ctx->dll.main.shared.c_idle_timeout_ms = stack->idle_timeout_ms;
+    ctx->dll.main.shared.c_fault_poll_ms = stack->fault_poll_ms;
 
     /* 时序强制的默认值来自构建档位，栈配置可以显式覆盖。 */
     if (stack->timing_enforce == IOLINK_STACK_TIMING_ENFORCE) {
@@ -635,12 +641,13 @@ static void device_apply_isr_pd_out(iolink_device_ctx_t* ctx)
     (void) memcpy(ctx->dll.main.pd_out, snapshot, taken);
 }
 
-void iolink_device_process(iolink_device_ctx_t* ctx)
+uint32_t iolink_device_process(iolink_device_ctx_t* ctx)
 {
     if (!device_service_window_ready(ctx)) {
-        return;
+        /* Timer B 未授权：库不知道端口是否把该节拍接到了任务通知，所以不能给
+         * 一个具体时间，也不能报积压（会把邮箱当成活导致自旋）。 */
+        return IOLINK_PUMP_FOREVER;
     }
-
     iolink_dll_process(&ctx->dll.main);
 
     /* 必须在主泵处理完邮箱之后：帧内 PD-out 已经写过一次，这里补上被
@@ -652,6 +659,10 @@ void iolink_device_process(iolink_device_ctx_t* ctx)
     device_notify_master_lost(ctx);
     device_dispatch_resets(ctx);
     device_run_app_callbacks(ctx);
+
+    /* 判据与延迟值同源：同一个聚合入口先看"有活"再看"最小截止时间"。
+     * 两者分开写会出现"返回非零但实际有活"的睡死缺陷。 */
+    return device_pump_spin_guard(ctx, device_pump_delay_ms(ctx));
 }
 
 iolink_device_pd_result_t iolink_device_pd_input_update(iolink_device_ctx_t* ctx,
@@ -735,6 +746,12 @@ iolink_caps_t iolink_device_capabilities(const iolink_device_ctx_t* ctx)
 bool iolink_device_master_lost(const iolink_device_ctx_t* ctx)
 {
     return ctx->dll.main.master_lost;
+}
+
+uint32_t iolink_device_service_lag(const iolink_device_ctx_t* ctx)
+{
+    /* 32 位无符号差值：两边都是自由计数，主泵每轮把 consumed 追到当前值。 */
+    return ctx->dll.main.shared.i_isr_cycles_total - ctx->dll.main.isr_cycles_consumed;
 }
 
 iolink_dll_state_t iolink_device_get_state(const iolink_device_ctx_t* ctx)

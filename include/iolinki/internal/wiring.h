@@ -35,9 +35,25 @@ extern "C" {
 
 IOLINK_ASSUME_NONNULL_BEGIN
 
+/**
+ * @brief `dll_process_body()` 本次为什么提前返回（主泵调度用）。
+ *
+ * `iolink_dll_process()` 保持 `void`：早退原因只记录在
+ * `iolink_dll_main_t::last_blocked`，由设备层读出来决定
+ * `iolink_device_process()` 的返回值。取值顺序无关，但 `NONE` 必须为 0
+ * （初始化清零即表示"没有门控"）。
+ */
+typedef enum
+{
+    IOLINK_DLL_BLOCK_NONE = 0,  /**< 没有早退：本轮正常走完了 */
+    IOLINK_DLL_BLOCK_T_PD = 1,  /**< t_PD 保护窗口：邮箱帧被丢弃 */
+    IOLINK_DLL_BLOCK_SIO = 2,   /**< SIO 模式：等待 C/Q 唤醒脉冲 */
+    IOLINK_DLL_BLOCK_T_WU = 3,  /**< T_WU 唤醒窗口：等待首帧 */
+    IOLINK_DLL_BLOCK_UNINIT = 4 /**< 上下文未绑定 PHY */
+} iolink_dll_block_t;
+
 /** @brief 切换到 SIO 模式（协议状态机）。 */
 int iolink_dll_set_sio_mode(iolink_dll_main_t* ctx);
-
 /** @brief 切换到 SDCI 模式（协议状态机）。 */
 int iolink_dll_set_sdci_mode(iolink_dll_main_t* ctx);
 

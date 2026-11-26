@@ -79,6 +79,12 @@ struct iolink_dll_shared
 
     uint32_t c_min_cycle_time_app_us; /**< 周期时间的应用层下限 */
 
+    uint16_t c_idle_timeout_ms; /**< 空闲链路诊断窗口（ms）；0 = 关闭（默认）。
+                                     每周期重装，因此开启即常驻周期唤醒。 */
+
+    uint16_t c_fault_poll_ms; /**< PHY 故障位轮询上限间隔（ms）；0 = 只在主泵已运行时
+                                   采样（默认）。 */
+
     /**
      * @name 应答计划表（初始化时单次写入 / ISR 只读）
      *

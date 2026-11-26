@@ -222,6 +222,15 @@ typedef struct
     uint8_t reserved;             /**< 保留，必须为 0 */
     uint16_t event_min_appear_ms; /**< 事件最短出现间隔（ms）；0 = 构建默认 */
     uint16_t event_min_repeat_ms; /**< 同一事件重复上报间隔（ms）；0 = 构建默认 */
+    uint16_t idle_timeout_ms;     /**< 1 s 静默链路诊断窗口（ms）。0（默认）= 关闭。
+                                       关闭后 `IOLINK_TIMER_IDLE` 不装载，主泵在没有其它
+                                       截止时间时才能真正返回 `IOLINK_PUMP_FOREVER`；
+                                       该定时器每周期重装，等价于常驻 1 Hz 唤醒。 */
+    uint16_t fault_poll_ms;       /**< PHY 故障位轮询上限间隔（ms）。0（默认）= 只在主泵
+                                       已因其它原因运行时采样。`get_faults()` 是拉取接口，
+                                       空闲期不采样会漏报瞬时故障边沿；电平式采样保证
+                                       "主站回来时仍存在"的故障一定被报出。需要空闲期
+                                       边沿统计的设备显式设值，并把该周期唤醒计入功耗。 */
 } iolink_stack_config_t;
 
 /**

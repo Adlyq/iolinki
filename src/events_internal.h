@@ -51,6 +51,41 @@ void iolink_event_trigger_src(iolink_events_ctx_t* ctx, uint16_t code, iolink_ev
  */
 void iolink_events_reset_request(iolink_events_ctx_t* ctx);
 
+/**
+ * @brief `iolink_events_next_delay_ms()` 的"没有定时工作"返回值。
+ *
+ * 不能与 0 混淆：0 表示"现在就有到期动作"，而本值表示"事件引擎不会因为
+ * 时间流逝而产生任何工作"。
+ */
+#define IOLINK_EVENTS_NO_DELAY UINT32_MAX
+
+/**
+ * @brief 距离下一个事件引擎"有时间依赖的工作"还有多少毫秒。
+ *
+ * 由主泵调度聚合使用：主泵没有可立即推进的工作时，需要知道多久之后必须
+ * 再调一次，否则事件窗口（延迟出现 / 延迟消失 / 槽位释放）与 PULSE 保持
+ * 窗口会永远不被处理。
+ *
+ * 判据必须与 `iolink_events_process()` 逐条对应：
+ *  - 延迟出现：`present && !reported`，等 `last_appears + min_repeat`；
+ *    没有 `appears_valid` 时不等待（立即可发）。
+ *  - 延迟消失：`!present && reported`，两个门取较晚——appears 门是
+ *    `last_appears + min_appear`（代码不检查 `appears_valid`），disappears
+ *    门是 `last_disappears + min_repeat`（仅在 `disappears_valid` 时参与）。
+ *  - 槽位释放：`!present && !reported`，两个门都用 `min_repeat`
+ *    （`event_appears_elapsed()` 用的就是 `min_repeat`）。
+ *  - PULSE 保持：注册表 `PULSE`、`hold_ms != 0`、条件 `present` 时，
+ *    等 `quiet_since_ms + hold_ms`。
+ *
+ * 排除：`hold_ms == 0`（不自动消失）、`Notification` 单次事件（无窗口）。
+ * 已过窗口按 0 上报（`(int32_t)` 差值判定，因此 32 位毫秒回绕安全）。
+ *
+ * @param ctx 事件上下文（未绑定时钟时返回 `IOLINK_EVENTS_NO_DELAY`）
+ * @return 相对毫秒数；没有定时工作返回 `IOLINK_EVENTS_NO_DELAY`
+ * @note 主上下文专属；只读，不改变任何状态。
+ */
+uint32_t iolink_events_next_delay_ms(const iolink_events_ctx_t* ctx);
+
 #endif /* IOLINK_FEATURE_EVENTS */
 
 IOLINK_ASSUME_NONNULL_END

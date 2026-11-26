@@ -169,6 +169,7 @@ flowchart LR
 | `iolink_dll_shared_t.i_isr_fallback_pending` | `i_` | isr | main | ISR 接受 FALLBACK 的一次性请求；主泵清除 |
 | `iolink_dll_shared_t.b_fallback_clear_request` | `b_` | both | main | 已应用非 FALLBACK 命令；主泵清 0 并取消 T_FBD |
 | `iolink_dll_shared_t.i_isr_cycle_served` | `i_` | isr | main | ISR 已服务一个周期的交接标志；主泵清除 |
+| `iolink_dll_shared_t.i_isr_cycles_total` | `i_` | isr | main | ISR 累计服务的 MasterCycle 数；自由计数、永不清零，主泵做差得到 service_lag |
 | `iolink_dll_shared_t.b_isdu_restart_pending` | `b_` | both | main | 重启请求：ISR 进入 STARTUP 或主泵在旧帧路径上登记；主泵消费并清除 |
 | `iolink_dll_shared_t.i_isr_startup_pending` | `i_` | isr | main | ISR 单独进入 STARTUP 的一次性指示；主泵先交付 STARTUP 再交付当前状态后清除 |
 | `iolink_dll_shared_t.i_isr_device_startup_requested` | `i_` | isr | main | ISR 累计收到的 0x97 请求计数；主泵在临界区内取走并逐个完成协议错误记账与 STARTUP 迁移 |
@@ -176,6 +177,8 @@ flowchart LR
 | `iolink_dll_shared_t.c_pd_in_len` | `c_` | init | both | 输入过程数据长度 |
 | `iolink_dll_shared_t.c_od_width` | `c_` | init | both | OPERATE 的 OD 宽度 m |
 | `iolink_dll_shared_t.c_min_cycle_time_app_us` | `c_` | init | both | 周期时间的应用层下限 |
+| `iolink_dll_shared_t.c_idle_timeout_ms` | `c_` | init | both | 空闲链路诊断窗口（ms）；0 = 关闭 |
+| `iolink_dll_shared_t.c_fault_poll_ms` | `c_` | init | both | PHY 故障位轮询上限间隔（ms）；0 = 只在主泵已运行时采样 |
 | `iolink_dll_shared_t.m_master_cycle_time` | `m_` | main | isr | DPP1 MasterCycleTime 字节（Table B.1/B.3）；0 = 尚未写入 |
 | `iolink_dll_shared_t.m_isr_isdu_pub` | `m_` | main | isr | ISDU 读视图发布字；ISR 采纳 |
 | `iolink_dll_shared_t.i_isr_isdu_read_reset` | `i_` | isr | main | ISDU 读传输层复位请求；主泵清除 |

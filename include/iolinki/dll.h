@@ -302,6 +302,9 @@ typedef struct
     uint32_t last_rx_expected_len; /**< 该帧按当前配置推导的期望长度 */
     uint32_t isdu_flowctrl_aborts; /**< ISDU 写因 FlowCTRL 缺口被中止的次数
                                         （Table 54 `ISDUError`/T15） */
+    uint32_t pump_spins;           /**< 抗自旋保险触发次数：主泵连续返回"有活"但待办
+                                        指纹未变，被降级为 1 ms 的次数。非零说明存在
+                                        "判据为真却推不动"的缺陷，与会话无关 */
 } iolink_dll_stats_t;
 
 /**

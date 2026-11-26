@@ -624,6 +624,9 @@ static void dll_apply_isr_deadline_requests(iolink_dll_main_t* ctx)
         ctx->shared.i_isr_cycle_served = 0U;
         dll_count_served_cycle(ctx);
     }
+    /* `service_lag` 的记账点：主泵在这里追上 ISR 的累计计数。放在一次性
+     * 标志之后，使两者的"已消费"语义在同一次 pump 内对齐。 */
+    ctx->isr_cycles_consumed = ctx->shared.i_isr_cycles_total;
 }
 
 /**
@@ -735,20 +738,30 @@ static void dll_timer_expire_master_lost(iolink_dll_main_t* ctx)
     }
 }
 
-/** @brief 同步 1 s 空闲诊断 timer（活动时间戳由主/ISR 共同推进）。 */
+/** @brief 同步空闲链路诊断 timer（活动时间戳由主/ISR 共同推进）。
+ *
+ * 窗口长度来自 `stack.idle_timeout_ms`；0（默认）表示关闭。该 timer 每次
+ * 同步都会重装，等于常驻周期唤醒——这正是主泵唯一无法返回
+ * `IOLINK_PUMP_FOREVER` 的原因，因此默认关闭，需要 1 s 静默诊断的设备显式开。
+ */
 static void dll_timer_sync_idle(iolink_dll_main_t* ctx)
 {
+    const uint32_t window_ms = ctx->shared.c_idle_timeout_ms;
+    if (window_ms == 0U) {
+        dll_timer_cancel(ctx, IOLINK_TIMER_IDLE);
+        return;
+    }
     const uint32_t b_last_activity_ms = ctx->shared.b_last_activity_ms;
     if (b_last_activity_ms == 0U) {
         dll_timer_cancel(ctx, IOLINK_TIMER_IDLE);
         return;
     }
-    /* 原条件为 now_ms - last > 1000（32 位无符号差值）。这里用同一差值
+    /* 原条件为 now_ms - last > window（32 位无符号差值）。这里用同一差值
      * 换算绝对微秒截止时间，跨 49 天毫秒回绕仍成立。 */
     const uint64_t now_us = dll_time_us(&ctx->shared);
     const uint32_t elapsed = (uint32_t) (now_us / 1000U) - b_last_activity_ms;
     const uint64_t deadline =
-        (elapsed > 1000U) ? now_us : now_us + (uint64_t) (1001U - elapsed) * 1000U;
+        (elapsed > window_ms) ? now_us : now_us + (uint64_t) (window_ms + 1U - elapsed) * 1000U;
     dll_timer_arm(ctx, IOLINK_TIMER_IDLE, deadline);
 }
 
@@ -1030,6 +1043,8 @@ static void dll_take_isr_device_startup_requests(iolink_dll_main_t* ctx)
 /** @brief 主泵主体；公共入口随后投递状态。 */
 static void dll_process_body(iolink_dll_main_t* ctx)
 {
+    /* 早退原因先按"没有门控"清空：本轮若走到末尾就是正常完成。 */
+    ctx->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_NONE;
 #if IOLINK_FEATURE_EVENTS
     /* ISR 迁入 STARTUP 只登记了复位请求：在诊断轮询（会重新置位条件）
        之前应用，使事件引擎的写状态始终只属于本上下文。 */
@@ -1076,13 +1091,16 @@ static void dll_process_body(iolink_dll_main_t* ctx)
     dll_timers_dispatch(ctx, 0U);
 
     if (dll_check_t_pd(ctx)) {
+        ctx->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_T_PD;
         return;
     }
     if (dll_handle_sio_wakeup(ctx)) {
+        ctx->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_SIO;
         return;
     }
     dll_timers_dispatch(ctx, 1U);
     if (dll_wakeup_window_active(ctx)) {
+        ctx->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_T_WU;
         return;
     }
 
@@ -1092,6 +1110,7 @@ static void dll_process_body(iolink_dll_main_t* ctx)
 void iolink_dll_process(iolink_dll_main_t* ctx)
 {
     if (ctx->shared.c_phy == NULL) {
+        ctx->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_UNINIT;
         return;
     }
     dll_process_body(ctx);

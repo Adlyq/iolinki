@@ -239,10 +239,21 @@ int iolink_device_get_phy_error(const iolink_device_ctx_t* ctx);
  * @brief 运行设备状态机的一次迭代。
  *
  * 驱动 DLL/PHY：处理待处理的帧、时序和应用事件。
- * 请从主循环中周期性调用它。
- * @param ctx 设备上下文。
+ *
+ * @param ctx 设备上下文
+ * @return 下一次必须调用本函数的相对毫秒数：
+ *         - `IOLINK_PUMP_NOW`（0）：仍有可立即推进的工作，应立即再调用一次；
+ *         - `IOLINK_PUMP_FOREVER`：没有工作也没有软件截止时间，可阻塞到外部
+ *           唤醒（数据中断、PHY 唤醒/故障中断、Timer B 节拍）；
+ *         - 其它：向上取整的毫秒数，至少为 1。
+ *
+ * @note 返回值是**上限建议**而不是下限：提前唤醒并再次调用总是安全的，只是
+ *       这一轮很可能又返回同一个值。端口无法提供某个中断时，可以自行把
+ *       timeout 上限压到本地轮询间隔（`min(delay, poll)`），不需要库配置项。
+ * @note 被 t_PD / T_WU / SIO 唤醒窗口挡住时返回**该窗口的剩余时间**，而不是
+ *       `IOLINK_PUMP_NOW`（会自旋）或 `IOLINK_PUMP_FOREVER`（会睡过窗口）。
  */
-void iolink_device_process(iolink_device_ctx_t* ctx);
+uint32_t iolink_device_process(iolink_device_ctx_t* ctx);
 
 /**
  * @brief 双泵传输的 ISR 侧泵。
@@ -349,6 +360,23 @@ iolink_dll_state_t iolink_device_get_state(const iolink_device_ctx_t* ctx);
  *         状态不会改变）。
  */
 bool iolink_device_master_lost(const iolink_device_ctx_t* ctx);
+
+/**
+ * @brief 主泵被饿住了多少个 MasterCycle。
+ *
+ * 等于"ISR 已服务的周期数 − 主泵已记账的周期数"。RTOS 下用它判断任务是否
+ * 被更高优先级任务或过长临界区挤掉：稳态应为 0，持续增长说明主泵没拿到
+ * CPU，此时线上应答仍然正确（由 ISR 负责），但事件窗口、master-lost 判定
+ * 与应用回调都会滞后。
+ *
+ * `i_isr_cycle_served` 是一次性标志，只能表达"至少服务过一个周期"，无法
+ * 回答"饿住了多久"；因此另有 `i_isr_cycles_total` 自由计数（32 位，在
+ * 0.4 ms 周期下约 19 天回绕）与主上下文自己的已消费值做无符号差值。
+ *
+ * @param ctx 设备上下文
+ * @return 错过的周期数（0 表示主泵跟得上）
+ */
+uint32_t iolink_device_service_lag(const iolink_device_ctx_t* ctx);
 
 /**
  * @brief 获取当前 PHY 通信模式。

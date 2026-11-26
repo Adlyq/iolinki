@@ -78,6 +78,7 @@ set(IOLINK_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/data_storage.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/device_info.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/device.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/pump_schedule.c
 )
 add_library(iolinki STATIC ${IOLINK_SOURCES})
 target_include_directories(iolinki PUBLIC
@@ -190,6 +191,7 @@ endif()
 add_subdirectory(examples/simple_device)
 if(IOLINK_PLATFORM STREQUAL "LINUX")
     add_subdirectory(examples/host_demo)
+    add_subdirectory(examples/event_driven_host)
 elseif(IOLINK_PLATFORM STREQUAL "BAREMETAL")
     add_subdirectory(examples/bare_metal_app)
 endif()

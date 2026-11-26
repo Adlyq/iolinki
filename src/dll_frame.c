@@ -854,7 +854,13 @@ void dll_poll_diagnostics(iolink_dll_main_t* ctx)
         return;
     }
 
-    /* 故障位掩码是唯一的物理诊断通道。 */
+    /* 故障位掩码是唯一的物理诊断通道。
+     *
+     * `get_faults()` 是拉取接口，因此每次主泵运行都会采样一次；空闲期是否
+     * 采样由 `stack.fault_poll_ms` 决定——它作为调度截止时间参与聚合
+     * （见 src/pump_schedule.c），为 0 时主泵可以真正睡到 `FOREVER`。
+     * `iolink_diag_set_level()` 是电平式的，所以"主站回来时故障仍存在"一定
+     * 会被报出；只有完全落在空闲窗口内的瞬时边沿会漏一次计数。 */
     if (ctx->shared.c_phy->get_faults != NULL) {
         dll_poll_phy_faults(ctx);
     }

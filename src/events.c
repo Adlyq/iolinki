@@ -698,4 +698,91 @@ uint8_t iolink_events_get_all(iolink_events_ctx_t* ctx, iolink_event_t* out_even
     return copied;
 }
 
+/* -------------------------------------------------------------------------
+ * 下一截止时间（供主泵调度聚合）
+ * ------------------------------------------------------------------------- */
+
+/** @brief 把"相对当前 @p now 的等待毫秒"合并进 @p best（取最小）。 */
+static void events_merge_after(uint32_t* best, uint32_t now, uint32_t at_ms)
+{
+    /* 32 位无符号差值处理毫秒回绕：已过窗口则为 0。 */
+    const uint32_t elapsed = now - at_ms;
+    const bool due = (int32_t) (elapsed) >= 0;
+    const uint32_t rel = due ? 0U : (uint32_t) (0U - elapsed);
+    if (rel < *best) {
+        *best = rel;
+    }
+}
+
+uint32_t iolink_events_next_delay_ms(const iolink_events_ctx_t* ctx)
+{
+    if ((ctx == NULL) || (ctx->clock == NULL)) {
+        return IOLINK_EVENTS_NO_DELAY;
+    }
+    const uint32_t now = events_now_ms(ctx);
+    const uint32_t min_repeat = events_min_repeat_ms(ctx);
+    const uint32_t min_appear = events_min_appear_ms(ctx);
+    uint32_t best = IOLINK_EVENTS_NO_DELAY;
+
+    for (uint8_t i = 0U; i < IOLINK_EVENT_PENDING_MAX; i++) {
+        const iolink_event_pending_t* p = &ctx->pending[i];
+
+        if (p->active && p->present && !p->reported) {
+            /* 延迟出现：等 min_repeat 窗口打开。没有时间戳时立即可发。 */
+            if (p->appears_valid) {
+                events_merge_after(&best, now, p->last_appears_ms + min_repeat);
+            }
+            else {
+                best = 0U;
+            }
+            continue;
+        }
+        if (p->active && !p->present && p->reported) {
+            /* 延迟消失：两个门都要过，取较晚的那个。
+             * 代码里的 appears 门是无条件读 last_appears_ms 的（不检查
+             * appears_valid），这里保持同一判据。 */
+            uint32_t at_ms = p->last_appears_ms + min_appear;
+            if (p->disappears_valid) {
+                const uint32_t dis = p->last_disappears_ms + min_repeat;
+                if ((int32_t) (dis - at_ms) > 0) {
+                    at_ms = dis;
+                }
+            }
+            events_merge_after(&best, now, at_ms);
+            continue;
+        }
+        if (p->active && !p->present && !p->reported) {
+            /* 纯槽位释放：两个门都用 min_repeat（`event_appears_elapsed()`
+             * 用的就是 min_repeat，不是 min_appear）。 */
+            const uint32_t appears_at = p->appears_valid ? (p->last_appears_ms + min_repeat) : now;
+            const uint32_t disappears_at =
+                p->disappears_valid ? (p->last_disappears_ms + min_repeat) : now;
+            const uint32_t at_ms =
+                ((int32_t) (disappears_at - appears_at) > 0) ? disappears_at : appears_at;
+            events_merge_after(&best, now, at_ms);
+        }
+    }
+
+    /* PULSE 保持窗口：条件仍成立时，最后一次发生 + hold_ms 之后才撤销。 */
+    for (uint8_t i = 0U; i < (uint8_t) IOLINK_DIAG_SRC_COUNT; i++) {
+        const iolink_diag_desc_t* desc = iolink_diag_src_desc((iolink_diag_src_t) i);
+        if ((desc == NULL) || ((desc->flags & IOLINK_DIAG_F_PULSE) == 0U) ||
+            (desc->hold_ms == 0U)) {
+            continue;
+        }
+        const iolink_event_pending_t* p = NULL;
+        for (uint8_t k = 0U; k < IOLINK_EVENT_PENDING_MAX; k++) {
+            if (ctx->pending[k].active && (ctx->pending[k].code == desc->code)) {
+                p = &ctx->pending[k];
+                break;
+            }
+        }
+        if ((p == NULL) || !p->present) {
+            continue;
+        }
+        events_merge_after(&best, now, ctx->diag.quiet_since_ms[i] + desc->hold_ms);
+    }
+    return best;
+}
+
 #endif /* IOLINK_FEATURE_EVENTS */

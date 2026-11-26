@@ -69,6 +69,10 @@ static void init_ctx(iolink_dll_ctx_t* ctx)
     iolink_dll_init(&ctx->main, &ctx->isr, &phy);
     test_clock(test_dll_main(ctx))->time_us = test_time_us;
     ctx->main.enforce_timing = true;
+    /* 这些用例验证 DLL 的截止时间表分发本身，与"应用层是否开启空闲诊断"
+     * 无关；窗口默认关闭（`stack.idle_timeout_ms == 0`）由设备层配置，
+     * 这里直接给出 1 s 窗口以保持原测试意图。 */
+    test_set_idle_timeout_ms(test_dll_main(ctx), 1000U);
     g_now = 1000000U;
 }
 

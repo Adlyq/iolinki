@@ -23,6 +23,8 @@ iolink_dll_shared_t,c_m_seq_type,c_,init,both,支持的 M 序列类型
 iolink_dll_shared_t,c_pd_in_len,c_,init,both,输入过程数据长度
 iolink_dll_shared_t,c_od_width,c_,init,both,OPERATE 的 OD 宽度 m
 iolink_dll_shared_t,c_min_cycle_time_app_us,c_,init,both,周期时间的应用层下限
+iolink_dll_shared_t,c_idle_timeout_ms,c_,init,both,空闲链路诊断窗口（ms）；0 = 关闭
+iolink_dll_shared_t,c_fault_poll_ms,c_,init,both,PHY 故障位轮询上限间隔（ms）；0 = 只在主泵已运行时采样
 iolink_dll_shared_t,m_master_cycle_time,m_,main,isr,DPP1 MasterCycleTime 字节（Table B.1/B.3）；0 = 尚未写入
 iolink_dll_shared_t,m_isr_isdu_pub,m_,main,isr,ISDU 读视图发布字；ISR 采纳
 iolink_dll_shared_t,i_isr_isdu_read_reset,i_,isr,main,ISDU 读传输层复位请求；主泵清除

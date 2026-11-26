@@ -74,6 +74,30 @@ struct iolink_dll_main
 
     uint8_t isr_tx_next; /**< 主泵下一个填充的槽位（0/1） */
 
+    uint32_t isr_cycles_consumed; /**< 主泵记账过的 ISR 服务周期数（与
+                                       `shared.i_isr_cycles_total` 做差得到 service_lag） */
+
+    /**
+     * @brief 上一次主泵返回时的"待办指纹"（抗自旋保险）。
+     *
+     * 只由 §3.2 各判据的布尔值构成，**不含**时间戳、代号、计数器等每轮都会
+     * 变化的量——否则指纹永不重复，保险永不触发。触发即说明存在"判据为真
+     * 但主泵推不动"的真实缺陷，因此只降级为返回 1（并计入 `pump_spins`），
+     * 不试图修复。
+     */
+    uint32_t pump_fingerprint;
+
+    uint32_t pump_spins; /**< 抗自旋保险触发次数（可经 DLL 统计读取） */
+
+    /**
+     * @brief 最近一次 `dll_process_body()` 的早退原因。
+     *
+     * 设备层据此决定返回"该门控的截止时间"而不是 `NOW` 或 `FOREVER`
+     * （见 docs/API_INTEGRATION.md 的主泵调度一节）。取值见内部枚举
+     * `dll_process_block_t`。
+     */
+    uint8_t last_blocked;
+
     uint32_t min_cycle_time_us; /**< 最小周期时间，单位为微秒 */
 
     bool enforce_timing; /**< 启用定时检查（t_ren / t_cycle） */
@@ -152,7 +176,6 @@ struct iolink_dll_main
 
 /**
  * @name 截止时间表内部操作（库私有，dll_ 前缀）
- *
  * 仅供 src/dll*.c（含 dll_isr*.c）与单元测试使用，不属于公开 iolink_ API。
  * `deadline == 0` 表示未装载；装载与取消都只改表和 next_deadline。
  * @{
