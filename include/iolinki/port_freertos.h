@@ -47,6 +47,13 @@
  * 代价在任务侧：任何 `taskENTER_CRITICAL()` 都会推后数据中断，必须保证最坏
  * 情况仍满足 t_A（COM3 约 43 µs）。
  *
+ * @par 编译器要求
+ *
+ * 发布字的获取/释放语义用 `__atomic_load_n` / `__atomic_store_n`，它们是
+ * GCC/Clang 内建；**ARM Compiler 5（AC5）不提供**。AC5 端口请改用
+ * `IOLINK_FENCE_LEVEL` 分级 + 默认 `volatile` 实现，不要定义
+ * `IOLINK_ATOMIC_*_IMPL`。
+ *
  * @par 为什么不用 `pdMS_TO_TICKS()`
  *
  * `pdMS_TO_TICKS()` 向下取整：`configTICK_RATE_HZ < 1000` 时

@@ -311,6 +311,10 @@ static inline void iolink_atomic_store(volatile IOLINK_ATOMIC_UINT_T* word,
 #if IOLINK_NEED_CRITICAL
 #if defined(IOLINK_CRITICAL_ENTER) && defined(IOLINK_CRITICAL_EXIT)
 #define IOLINK_PLATFORM_CRITICAL_READY 1
+#elif defined(IOLINK_CRITICAL_ENTER) || defined(IOLINK_CRITICAL_EXIT)
+/* 只接管一半会把端口宏与弱符号混配（例如 ENTER 是宏、EXIT 是弱默认空实现），
+ * 现场会表现为"临界区不生效"，远离真正原因。在编译期直接拒绝。 */
+#error "define both IOLINK_CRITICAL_ENTER and IOLINK_CRITICAL_EXIT, or neither"
 #else
 #ifndef IOLINK_CRITICAL_ENTER
 #define IOLINK_CRITICAL_ENTER() iolink_critical_enter()

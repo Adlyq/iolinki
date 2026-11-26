@@ -660,6 +660,12 @@ static inline uint32_t test_isr_plan_misses(const iolink_dll_main_t* dll)
     return dll->shared.i_isr_plan_misses;
 }
 
+/** @brief 因长度门整帧丢弃的次数（RX FRAME 请求长度门 + RX BYTE 截断帧）。 */
+static inline uint32_t test_len_gate_rejects(const iolink_dll_main_t* dll)
+{
+    return dll->shared.i_isr_len_gate_rejects;
+}
+
 /** @brief 由 ISR 完全处理、不进入邮箱的帧数。 */
 static inline uint32_t test_isr_frames_consumed(const iolink_dll_main_t* dll)
 {

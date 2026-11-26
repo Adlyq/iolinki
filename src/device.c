@@ -707,6 +707,15 @@ bool iolink_device_process_isr(iolink_device_ctx_t* ctx)
     return dll_isr_take_main_work(&ctx->dll.main.shared);
 }
 
+bool iolink_device_process_isr_timeout(iolink_device_ctx_t* ctx)
+{
+    /* Timer A 是独立中断向量：它置的标志必须在这里取走，不能被下一次数据
+     * 中断入口清掉。`iolink_dll_process_isr()` 不会在入口清零工作标志
+     * （清零只发生在取走时），因此两条入口互不吞并。 */
+    iolink_dll_on_rx_timeout(&ctx->dll.main.shared);
+    return dll_isr_take_main_work(&ctx->dll.main.shared);
+}
+
 int iolink_device_pd_output_read(const iolink_device_ctx_t* ctx, uint8_t* data, size_t len)
 {
     uint8_t read_len;

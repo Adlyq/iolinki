@@ -898,9 +898,10 @@ void iolink_dll_process_isr(iolink_dll_shared_t* ctx)
         ctx->c_isr->isr_reentry_pending = 1U;
         return;
     }
-    /* 本次进入的工作标志只在最外层清一次：reentry 循环内的每一轮都可能
-     * 产生主上下文工作，标志必须跨轮累积（不清零），由最外层在返回前读走。 */
-    ctx->c_isr->isr_did_main_work = 0U;
+    /* 工作标志由取走方（`dll_isr_take_main_work()`）清零，不在本入口清：
+     * Timer A 是独立中断向量，它在两次数据中断之间置的位如果被数据中断入口
+     * 清掉，端口就永远看不到、也就不会唤醒主泵。取走即清因此是唯一的清零点，
+     * 两条入口（数据 ISR 与 Timer A）互不吞并。 */
     ctx->i_in_isr = 1U;
     do {
         ctx->c_isr->isr_reentry_pending = 0U;

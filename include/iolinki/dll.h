@@ -492,8 +492,17 @@ void iolink_dll_process_isr(iolink_dll_shared_t* shared);
  */
 void iolink_dll_flush_state_callbacks(iolink_dll_main_t* ctx);
 
-/** @brief Timer A（t_A 单次定时）在无应答的情况下到期。
- * @param shared DLL 共享区（`&ctx->shared`） */
+/**
+ * @brief Timer A（t_A 应答超时）在无应答时到期。
+ *
+ * 转发 PHY 的应答超时定时器中断。必须在**同一个**数据中断路径里与
+ * `iolink_device_process_isr()` 一起使用：它本身不返回值，端口按
+ * "Timer A 到期一定是主上下文工作"无条件唤醒主泵任务。
+ *
+ * @param shared DLL 共享区（`&ctx->dll.main.shared`）
+ * @note 设备层应用通常用 `iolink_device_process_isr_timeout()`，它在转发之后
+ *       还会把工作标志取走并返回，语义与 `iolink_device_process_isr()` 一致。
+ */
 void iolink_dll_on_rx_timeout(iolink_dll_shared_t* shared);
 
 /** @brief Timer B 节拍：授权一个主上下文服务窗口。

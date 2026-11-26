@@ -258,23 +258,40 @@ int iolink_device_get_phy_error(const iolink_device_ctx_t* ctx);
 uint32_t iolink_device_process(iolink_device_ctx_t* ctx);
 
 /**
- * @brief 双泵传输的 ISR 侧泵。
+ * @brief 数据 ISR 的一次进入。
  *
  * 从 PHY 数据中断中调用：对进入的 M-sequence 进行组帧，并供给
  * 回复字节，将已完成的请求发布到由
  * iolink_device_process() 消费的邮箱。不运行任何协议逻辑。
  *
  * @param ctx 设备上下文
- * @return 本次进入是否产生了主上下文工作（帧完成、帧级长度拒绝、
- *         `rx_octet()` 错误、Timer A 到期）。端口应据此决定是否唤醒主泵
- *         任务（例如 `vTaskNotifyGiveFromISR()`）。
+ * @return 本次是否产生了主上下文工作（帧完成、帧级长度拒绝、
+ *         `rx_octet()` 错误，或此前 Timer A 到期尚未被取走）。端口应据此
+ *         决定是否唤醒主泵任务（例如 `vTaskNotifyGiveFromISR()`）。
  *
  *         纯 TX 八位组推进、空泵、只发送主泵暂存的应答、未初始化与
  *         初始化窗口内返回 false：这些都没有需要主上下文处理的东西。
  *         该返回值是**唤醒提示**而不是"有积压"的判据——主泵是否还有活由
  *         `iolink_device_process()` 的返回值回答。
+ * @note 标志是"取走即清"，因此 Timer A 在两次数据中断之间置的位不会在这里
+ *       被吞掉；它由下一次调用（数据 ISR 或
+ *       `iolink_device_process_isr_timeout()`）取走。
  */
 bool iolink_device_process_isr(iolink_device_ctx_t* ctx);
+
+/**
+ * @brief Timer A（t_A 应答超时）中断的 ISR 侧入口。
+ *
+ * 转发 PHY 的应答超时定时器中断，并报告是否产生了主上下文工作。Timer A 是
+ * 独立中断向量，因此需要自己的入口：如果只在数据 ISR 里取走标志，静默链路上
+ * 的超时（正是 t_A 起作用的场景）就可能永远等不到下一个数据中断，主泵也就
+ * 停在 `IOLINK_PUMP_FOREVER` 上。
+ *
+ * @param ctx 设备上下文
+ * @return 恒为 true —— t_A 到期一定需要主泵消费（`timeout_errors`、COMM_TIMEOUT
+ *         诊断与响应定时器状态）。端口无条件唤醒主泵任务即可。
+ */
+bool iolink_device_process_isr_timeout(iolink_device_ctx_t* ctx);
 
 /**
  * @brief iolink_device_pd_input_update() 的运行期结果代码。

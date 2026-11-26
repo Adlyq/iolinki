@@ -1205,7 +1205,8 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/device.h` | `iolink_device_get_workspace()` | 返回设备当前绑定的工作区。 |
 | `include/iolinki/device.h` | `iolink_device_get_phy_error()` | 返回最近一次 `iolink_device_init()` 中 PHY `init` 回调的原始错误码。 |
 | `include/iolinki/device.h` | `iolink_device_process()` | 运行设备状态机的一次迭代。 |
-| `include/iolinki/device.h` | `iolink_device_process_isr()` | 双泵传输的 ISR 侧泵。 |
+| `include/iolinki/device.h` | `iolink_device_process_isr()` | 数据 ISR 的一次进入。 |
+| `include/iolinki/device.h` | `iolink_device_process_isr_timeout()` | Timer A（t_A 应答超时）中断的 ISR 侧入口。 |
 | `include/iolinki/device.h` | `iolink_device_pd_input_update()` | 更新输入过程数据（设备 -> 主站）。 |
 | `include/iolinki/device.h` | `iolink_device_capabilities()` | 取本实例的能力位。 |
 | `include/iolinki/device.h` | `iolink_device_pd_output_read()` | 读取最新的输出过程数据（主站 -> 设备）。 |
@@ -1250,7 +1251,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/dll.h` | `iolink_dll_publish_reply_plans()` | 编译并发布应答计划表（主上下文调用，数据 ISR 静止）。 |
 | `include/iolinki/dll.h` | `iolink_dll_process_isr()` | 面向原始字节（单字节收发器）PHY 的 ISR 侧泵。 |
 | `include/iolinki/dll.h` | `iolink_dll_flush_state_callbacks()` | 把当前 DLL 状态交付给状态变更钩子。 |
-| `include/iolinki/dll.h` | `iolink_dll_on_rx_timeout()` | Timer A（t_A 单次定时）在无应答的情况下到期。 |
+| `include/iolinki/dll.h` | `iolink_dll_on_rx_timeout()` | Timer A（t_A 应答超时）在无应答时到期。 |
 | `include/iolinki/dll.h` | `iolink_dll_on_stack_tick()` | Timer B 节拍：授权一个主上下文服务窗口。 |
 | `include/iolinki/dll.h` | `iolink_dll_take_service_window()` | 消费 Timer B 的授权（1 = 用户代码可以运行）。 |
 | `include/iolinki/dll.h` | `iolink_dll_get_pd_length()` | 获取当前 PD 长度（初始化时由 `shared.c_pd_in_len` / `shared.c_pd_out_len_current` 固定） |

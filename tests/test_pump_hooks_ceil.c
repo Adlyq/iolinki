@@ -31,14 +31,18 @@
 
 #include "FreeRTOS.h"
 
-#include "iolinki/device.h"
-
 /* 通过真实的 `IOLINK_PORT_CONFIG_FILE` seam 启用端口配置头。这正是应用集成
- * 时的用法：port.h 先定义默认宏与 `IOLINK_PLATFORM_CRITICAL_READY 0`，
- * port_freertos.h 再撤下并接管。放在这里而不是 `-D` 里，是为了让这个
- * 启用路径本身也被本测试编译到。 */
+ * 时的用法：应用先包含 FreeRTOS，再由 `port.h` 在解析默认值之前把
+ * `port_freertos.h` 拉进来。
+ *
+ * 顺序很重要：`iolinki/port.h` 必须先于任何会间接包含它的头（例如
+ * `iolinki/device.h`）被引入，否则 `IOLINK_PORT_H` 保护宏已置位，这一行
+ * 就变成空操作、"seam 被编译到"的断言也就成了假的。下面的用例断言
+ * `IOLINK_PLATFORM_CRITICAL_READY == 1`，即端口宏确实接管了。 */
 #define IOLINK_PORT_CONFIG_FILE "iolinki/port_freertos.h"
 #include "iolinki/port.h"
+
+#include "iolinki/device.h"
 
 static UBaseType_t g_mask_set_count;
 static UBaseType_t g_mask_clear_count;
@@ -57,10 +61,22 @@ void portCLEAR_INTERRUPT_MASK_FROM_ISR(UBaseType_t state)
 }
 
 /* port.h 经 IOLINK_PORT_CONFIG_FILE 已经引入 port_freertos.h，这里再 include
- * 一次是幂等的（保护宏），同时保证单独 include 的顺序也被编译到。 */
+ * 一次是幂等的（保护宏），同时保证"直接 include"这条用法也被编译到。 */
 #include "iolinki/port_freertos.h"
 
 /* --- 用例 ---------------------------------------------------------------- */
+
+/**
+ * @brief `IOLINK_PORT_CONFIG_FILE` seam 确实生效：端口宏接管了临界区。
+ *
+ * 这条断言是"seam 路径被真正编译到"的证据。若 include 顺序退回成"先
+ * `device.h` 再 seam"，本用例会失败，而不是像之前那样静默地什么都没测。
+ */
+static void test_port_config_seam_took_over(void** state)
+{
+    (void) state;
+    assert_int_equal(IOLINK_PLATFORM_CRITICAL_READY, 1);
+}
 
 static void test_now_maps_to_zero(void** state)
 {
@@ -118,6 +134,7 @@ static void test_critical_section_token_roundtrip(void** state)
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_port_config_seam_took_over),
         cmocka_unit_test(test_now_maps_to_zero),
         cmocka_unit_test(test_forever_maps_to_max_delay),
         cmocka_unit_test(test_ceil_never_rounds_to_zero),
