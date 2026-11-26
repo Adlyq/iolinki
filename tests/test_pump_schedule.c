@@ -29,6 +29,7 @@
 
 #include "dll_access.h"
 #include "iolinki/device.h"
+#include "iolinki/port.h"
 #include "iolinki/iolink.h"
 #include "iolinki/protocol.h"
 #include "pump_schedule_probe.h"
@@ -44,7 +45,8 @@ static uint64_t test_time_us(iolink_app_t* IOLINK_NULLABLE self)
     return s_now_us;
 }
 
-static int mock_rx_octet(iolink_app_t* IOLINK_NULLABLE self, uint8_t* data, uint8_t* status)
+static IOLINK_MAYBE_UNUSED int mock_rx_octet(iolink_app_t* IOLINK_NULLABLE self, uint8_t* data,
+                                             uint8_t* status)
 {
     (void) self;
     (void) data;
@@ -52,14 +54,14 @@ static int mock_rx_octet(iolink_app_t* IOLINK_NULLABLE self, uint8_t* data, uint
     return 0;
 }
 
-static int mock_tx_octet(iolink_app_t* IOLINK_NULLABLE self, uint8_t data)
+static IOLINK_MAYBE_UNUSED int mock_tx_octet(iolink_app_t* IOLINK_NULLABLE self, uint8_t data)
 {
     (void) self;
     (void) data;
     return 0;
 }
 
-static void mock_tx_done(iolink_app_t* IOLINK_NULLABLE self)
+static IOLINK_MAYBE_UNUSED void mock_tx_done(iolink_app_t* IOLINK_NULLABLE self)
 {
     (void) self;
 }

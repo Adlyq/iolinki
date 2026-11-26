@@ -104,8 +104,8 @@ IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5256u,
 #else /* IOLINK_ISR_RX_FRAME */
 #if IOLINK_STATS_MODE == IOLINK_STATS_SHARED
 #if IOLINK_PD_IN_BUFFERS == 3U
-IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5072u, "dll ctx (RX FRAME, TX FRAME) changed");
-IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5256u,
+IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 5056u, "dll ctx (RX FRAME, TX FRAME) changed");
+IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5240u,
                      "device ctx (RX FRAME, TX FRAME) changed");
 #else
 IOLINK_STATIC_ASSERT(sizeof(iolink_dll_ctx_t) == 4992u, "dll ctx (RX FRAME, TX BYTE) changed");
