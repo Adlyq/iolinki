@@ -44,6 +44,24 @@ static void pump_isr(iolink_device_ctx_t* ctx)
     }
 }
 
+/* 宿主虚拟 PHY 不会自己产生数据中断：字节只有在主上下文轮询时才被搬运。
+ * 因此把库给出的等待上限压到本地轮询间隔是这一端口的显式选择，不是库的
+ * 默认行为；能提供中断的端口应阻塞到中断唤醒。 */
+#define HOST_DEMO_POLL_MS 1U
+
+/** @brief 等到"下一次必须调主泵"或本地轮询上限；NOW 表示不睡。 */
+static void host_demo_wait(uint32_t delay_ms)
+{
+    if (delay_ms == IOLINK_PUMP_NOW) {
+        return; /* 有活：这一轮连续跑完，不要睡 */
+    }
+    if ((delay_ms == IOLINK_PUMP_FOREVER) || (delay_ms > HOST_DEMO_POLL_MS)) {
+        /* 提前唤醒总是安全：只是这一轮很可能又返回同一个上限。 */
+        delay_ms = HOST_DEMO_POLL_MS;
+    }
+    usleep((useconds_t) (delay_ms * 1000U));
+}
+
 static uint8_t g_tags[3][32];
 static uint8_t g_tag_len[3];
 static iolink_od_entry_t g_tag_entries[3];
@@ -188,7 +206,11 @@ int main(int argc, char* argv[])
 
     while (1) {
         pump_isr(&ctx);
-        iolink_device_process(&ctx);
+        uint32_t delay_ms;
+        /* NOW 表示还有活：立刻再来一轮，不睡；其余值决定等待上限。 */
+        while ((delay_ms = iolink_device_process(&ctx)) == IOLINK_PUMP_NOW) {
+            /* 这一轮本来就该连续跑完，不需要 yield。 */
+        }
         /* Send a reply staged by a main-context handler (request_service). */
         pump_isr(&ctx);
 
@@ -209,9 +231,8 @@ int main(int argc, char* argv[])
             iolink_device_pd_input_update(&ctx, pd_buffer, (size_t) len, true);
         }
 
-        /* 1ms cycle time simulation */
-        /* Note: For accurate timing, use a timer or sleep less */
-        usleep(1000); /* 1ms polling to reduce CPU load */
+        /* 等待下一次必须调主泵；虚拟 PHY 无数据中断，见 HOST_DEMO_POLL_MS。 */
+        host_demo_wait(delay_ms);
     }
 
     return 0;

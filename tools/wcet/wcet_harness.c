@@ -355,7 +355,9 @@ static int wcet_device_setup(iolink_m_seq_type_t type, uint8_t pd_in_len, uint8_
 static void wcet_main_step(void)
 {
     g_m.main_pumps++;
-    iolink_device_process(&g_dev.ctx);
+    /* 确定性基准：时间只由 WCET_TIME_STEP_US 显式推进，调用次数必须保持
+     * 不变，因此不按返回值改变节奏，只是显式忽略它。 */
+    (void) iolink_device_process(&g_dev.ctx);
     g_now_us += WCET_TIME_STEP_US;
 }
 

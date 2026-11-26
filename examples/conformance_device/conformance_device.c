@@ -240,7 +240,9 @@ void conformance_device_process(conformance_device_t* app)
     while (app->device.dll.main.shared.b_isr_tx_active != 0U) {
         iolink_device_process_isr(&app->device);
     }
-    iolink_device_process(&app->device);
+    /* 主机 PTY 集成测试由外部 CLI 驱动节奏，这里不根据返回值改变等待：
+     * 显式忽略它，而不是把它当成"无活可做"。 */
+    (void) iolink_device_process(&app->device);
     while (app->device.dll.main.shared.b_isr_tx_active != 0U) {
         iolink_device_process_isr(&app->device);
     }
