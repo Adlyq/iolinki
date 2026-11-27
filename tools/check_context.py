@@ -1,8 +1,7 @@
-#!/ usr / bin / env python3
-""
-    "Check that ISR-reachable code cannot write main-owned state (and vice versa).
+#!/usr/bin/env python3
+"""Check that ISR-reachable code cannot write main-owned state (and vice versa).
 
-    The gate builds a call graph from the clang AST of every ``src/*.c``
+The gate builds a call graph from the clang AST of every ``src/*.c``
 translation unit, merges it across TUs (static functions are keyed by
 ``file:function``), and computes which contexts reach each function. A
 compile-time dispatch table (``g_dll_sm``) is not a call edge, so the functions
@@ -76,8 +75,9 @@ ISR_ROOTS = {
     "iolink_dll_on_rx_timeout",
     "iolink_dll_on_stack_tick",
     "iolink_device_process_isr",
-    # Timer A 向量在设备层的入口：与 `iolink_device_process_isr` 同为 ISR 根，
-    # 否则它调用的 `iolink_dll_on_rx_timeout()` 会被当成主上下文可达。
+    # Timer A vector's device-layer entry: an ISR root like its data-ISR
+    # sibling, otherwise the `iolink_dll_on_rx_timeout()` it calls is treated as
+    # main-reachable and its ISR-exclusive writes are reported.
     "iolink_device_process_isr_timeout",
 }
 ISR_SIDE_PUBLIC = ISR_ROOTS | {
