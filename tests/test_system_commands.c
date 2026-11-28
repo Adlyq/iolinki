@@ -818,6 +818,52 @@ static void test_factory_reset_discards_active_download(void** state)
     }
 }
 
+/** @brief 0x83 用的失败钩子：应用表复位不被接受。 */
+static iolink_result_t back_to_box_failing_hook(iolink_app_t* IOLINK_NULLABLE self,
+                                                const iolink_od_app_t* app)
+{
+    (void) self;
+    (void) app;
+    return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
+}
+
+/**
+ * @brief 0x83 的复位钩子失败时只回否定应答，**不**请求停信。
+ *
+ * 这条是安全语义而不是风格：`back_to_box_pending` 一旦在失败判定之前置位，
+ * 设备会在复位失败后进入 `COMM_DISABLED`，主站永久失联且不可恢复。用例同时
+ * 断言 ISDU 侧标志与 DLL 侧请求都没被置位。
+ */
+static void test_back_to_box_hook_failure_keeps_communication(void** state)
+{
+    (void) state;
+    iolink_isdu_ctx_t ctx;
+    iolink_dll_main_t dll;
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = back_to_box_failing_hook};
+    uint8_t resp[2] = {0U};
+
+    (void) memset(&dll, 0, sizeof(dll));
+    iolink_events_init(test_events_ctx(&dll));
+
+    iolink_isdu_init(&ctx);
+    test_isdu_bind_params(&ctx, &g_test_env);
+    /* 本用例自己的表：它带一个会失败的 reset 钩子。 */
+    ctx.od = &app;
+    ctx.od_self = NULL;
+    ctx.dll_ctx = &dll;
+    ctx.event_ctx = test_events_ctx(&dll);
+
+    assert_int_equal(send_system_command(&ctx, IOLINK_CMD_BACK_TO_BOX), 1);
+    iolink_isdu_process(&ctx);
+
+    assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 2);
+    assert_int_equal(resp[0], 0x80U);
+    assert_int_equal(resp[1], IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
+
+    assert_false(ctx.back_to_box_pending);
+    assert_false(dll.back_to_box_pending);
+}
+
 /* 工厂复位返回非 0 时，0x82 只回否定应答（0x36），不再继续复位流程。 */
 static void test_restore_factory_settings_failure_returns_temp_unavailable(void** state)
 {
@@ -1932,6 +1978,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(
             test_restore_factory_settings_failure_returns_temp_unavailable, test_setup,
             test_teardown),
+        cmocka_unit_test_setup_teardown(test_back_to_box_hook_failure_keeps_communication,
+                                        test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_ds_command_busy, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_param_lock_does_not_block_ds_download, test_setup,
                                         test_teardown),

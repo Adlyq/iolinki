@@ -694,8 +694,8 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
      *  - 不可写的表项（`IOLINK_OD_ACCESS_RO`）：主站也无法写它，它不是"可复位
      *    的参量"，复位成默认值只会破坏应用维护的内容。
      *
-     * `HANDLER` 后端（计算型对象）与内建处理器表项不归库：默认值只存在于
-     * 应用的实现里，交给 `reset` 钩子。
+     * `HANDLER` 后端（计算型对象）不归库：默认值只存在于应用的实现里，交给
+     * `reset` 钩子；内建处理器表项由 ISDU 层的复位步骤处理，不经过这里。
      *
      * 逐项继续：某个表项失败不回滚已生效的，也不阻止其余表项复位；返回第一个
      * 错误（与 `iolink_ds_factory_reset()` 同一取舍）。 */

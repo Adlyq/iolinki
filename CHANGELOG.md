@@ -79,12 +79,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scalar `scalar_default`; an octet string gets its length set to 0, because
   `block_len` is a capacity, not the length of the default content. Those
   entries go through the normal write path so each `on_change` fires once, but
-  skip `validate` and the range check: a default is a compile-time constant,
-  not an untrusted input. `IOLINK_OD_STORAGE_DS` entries are deliberately
-  skipped -- `iolink_ds_factory_reset()` owns them, and both handling the same
-  entry would write it twice and fire `on_change` twice -- and `HANDLER`
-  backends plus built-in handler entries stay with the hook, which is the only
-  place their defaults exist.
+  skip `validate`: a default is a compile-time constant, not an untrusted
+  input. The datatype codec's length and range checks still apply, so an
+  out-of-range `scalar_default` makes the reset fail -- with
+  `IOLINK_FEATURE_VALIDATE=1` such a table is rejected at init anyway.
+  `IOLINK_OD_WRITE_TRIGGER` entries and read-only entries are skipped too: the
+  former does not store a value (its `on_change` is the action), the latter is
+  not a parameter. `IOLINK_OD_STORAGE_DS` entries are deliberately skipped --
+  `iolink_ds_factory_reset()` owns them, and both handling the same entry would
+  write it twice and fire `on_change` twice -- and `HANDLER` backends stay with
+  the hook, which is the only place their defaults exist. Built-in handler
+  entries are handled by the ISDU command path's own reset steps, not by this
+  function or the hook.
 
 ### Changed (critical section takes a token)
 - **Breaking:** `iolink_critical_enter()` returns `iolink_critical_state_t`

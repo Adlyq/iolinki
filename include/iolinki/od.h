@@ -732,9 +732,9 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
  * 会让同一条表项被写两次、`on_change` 触发两次。调用方按先 DS、后本函数的
  * 顺序组合即可。
  *
- * `HANDLER` 后端（计算型对象）与内建处理器表项不归库：默认值只存在于应用的
- * 实现里，交给 `app->reset`。逐项继续——某个表项失败不回滚已生效的，也不阻止
- * 其后的表项；返回第一个错误。
+ * `HANDLER` 后端（计算型对象）不归库：默认值只存在于应用的实现里，交给
+ * `app->reset`。内建处理器表项由 ISDU 层的复位步骤处理，不经过本函数与钩子。
+ * 逐项继续——某个表项失败不回滚已生效的，也不阻止其后的表项；返回第一个错误。
  *
  * @param app  应用表（可为 NULL；为 NULL 时直接成功）
  * @param self 应用实例指针，原样传给写钩子与 `app->reset`
