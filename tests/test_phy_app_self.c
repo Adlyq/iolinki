@@ -611,6 +611,39 @@ static void test_fault_poll_receives_own_instance(void** state)
 #endif
 }
 
+/** 主泵暂存路径：STARTUP/AWAITING 切片里 3 字节页写地址 0 是 DEFER 计划，
+ *  ISR 投邮箱不即时应答；主泵消费邮箱→dll_handle_master_command→dll_send→
+ *  request_service。0x99/0x98 会被 dll_reject_startup_operate 拒，故选 0x9A。 */
+static void test_startup_page_write_reaches_request_service(void** state)
+{
+    (void) state;
+    reset_apps();
+    init_both();
+
+    g_apps[0].wakeup = 1U;
+    (void) pump_once(&g_apps[0]);
+    assert_int_equal(iolink_device_get_state(&g_apps[0].device), IOLINK_DLL_STATE_AWAITING_COMM);
+
+    hits_snapshot_t b_before = snapshot_hits(&g_apps[1]);
+
+    uint8_t frame[3];
+    frame[0] = (uint8_t) IOLINK_MC_CHANNEL_PAGE; /* 0x20 页写地址 0 */
+    frame[1] = IOLINK_MSEQ_TYPE_0;
+    frame[2] = (uint8_t) IOLINK_CMD_DEVICE_PREOPERATE; /* 0x9A */
+    frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, 3U));
+
+    feed(&g_apps[0], frame, sizeof(frame));
+    set_expected(&g_apps[0]);
+    (void) iolink_device_process_isr(&g_apps[0].device); /* DEFER → 邮箱 */
+
+    (void) pump_once(&g_apps[0]); /* 主泵消费邮箱 → dll_send */
+
+    assert_int_equal(iolink_device_get_state(&g_apps[0].device), IOLINK_DLL_STATE_PREOPERATE);
+    assert_true(hits_of(&g_apps[0], HOOK_REQUEST_SERVICE) >= 1U);
+    assert_hits_unchanged(&g_apps[1], &b_before, "while operating A");
+    assert_int_equal(g_bad_self, 0U);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -618,6 +651,7 @@ int main(void)
         cmocka_unit_test(test_main_pump_wakeup_touches_one_instance),
         cmocka_unit_test(test_isr_path_receives_own_instance),
         cmocka_unit_test(test_fault_poll_receives_own_instance),
+        cmocka_unit_test(test_startup_page_write_reaches_request_service),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
