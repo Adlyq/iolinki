@@ -61,13 +61,13 @@ static uint64_t dll_init_counting_time_us(iolink_app_t* IOLINK_NULLABLE self)
     return 123456U;
 }
 
-static void assert_dll_init_rejection_preserves_state(
-    const iolink_clock_t* IOLINK_NULLABLE clock, int expected_result)
+static void assert_dll_init_rejection_preserves_state(const iolink_clock_t* IOLINK_NULLABLE clock,
+                                                      int expected_result)
 {
     iolink_dll_ctx_t dll;
     iolink_app_t* IOLINK_NULLABLE no_instance = NULL;
-    const iolink_clock_t valid_clock = {
-        .time_us = dll_init_counting_time_us, .self_ref = &no_instance};
+    const iolink_clock_t valid_clock = {.time_us = dll_init_counting_time_us,
+                                        .self_ref = &no_instance};
     uint8_t before[sizeof(dll)];
 
     (void) memset(&dll, 0, sizeof(dll));
@@ -85,8 +85,7 @@ static void assert_dll_init_rejection_preserves_state(
 
     int result;
     if (clock == NULL) {
-        result = iolink_dll_init(main, &dll.isr, &s_dll_init_phy,
-                                 TEST_NULL(const iolink_clock_t*));
+        result = iolink_dll_init(main, &dll.isr, &s_dll_init_phy, TEST_NULL(const iolink_clock_t*));
     }
     else {
         result = iolink_dll_init(main, &dll.isr, &s_dll_init_phy, clock);
@@ -129,8 +128,7 @@ static void test_dll_init_accepts_null_instance_target(void** state)
     (void) state;
     iolink_dll_ctx_t dll;
     iolink_app_t* IOLINK_NULLABLE no_instance = NULL;
-    const iolink_clock_t clock = {
-        .time_us = dll_init_counting_time_us, .self_ref = &no_instance};
+    const iolink_clock_t clock = {.time_us = dll_init_counting_time_us, .self_ref = &no_instance};
 
     (void) memset(&dll, 0, sizeof(dll));
     g_dll_init_time_calls = 0U;
@@ -2014,8 +2012,8 @@ static void test_dll_main_pump_type1_2_reply(void** state)
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test_setup_teardown(test_dll_init_rejects_missing_clock_descriptor,
-                                        test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_dll_init_rejects_missing_clock_descriptor, test_setup,
+                                        test_teardown),
         cmocka_unit_test_setup_teardown(test_dll_init_rejects_missing_clock_callback, test_setup,
                                         test_teardown),
         cmocka_unit_test_setup_teardown(test_dll_init_rejects_missing_clock_cell, test_setup,
