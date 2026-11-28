@@ -1208,6 +1208,10 @@ static void test_device_failed_reinit_revokes_all_accessors(void** state)
     /* 阳性对照：成功状态下入口可用。 */
     assert_ptr_equal(iolink_device_get_workspace(&dev.ctx), &ws);
     assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), 0);
+    uint8_t pd_buf[2] = {0x11U, 0x22U};
+    assert_int_equal(iolink_device_pd_input_update(&dev.ctx, pd_buf, sizeof pd_buf, true),
+                     IOLINK_DEVICE_PD_OK);
+    assert_true(iolink_device_pd_output_read(&dev.ctx, pd_buf, sizeof pd_buf) >= 0);
 
     /* 失败重 init：负码，且 config 被清空。 */
     assert_true(iolink_device_init(&dev.ctx, TEST_NULL(const iolink_device_config_t*)) < 0);
@@ -1228,6 +1232,11 @@ static void test_device_failed_reinit_revokes_all_accessors(void** state)
     assert_false(iolink_device_process_isr(&dev.ctx));
     assert_false(iolink_device_process_isr_timeout(&dev.ctx));
     assert_int_equal(iolink_device_process(&dev.ctx), IOLINK_PUMP_FOREVER);
+
+    /* PD 入口同样不得读/写上次成功 init 留下的 PHY 能力与实际 PD 数据。 */
+    assert_true(iolink_device_pd_input_update(&dev.ctx, pd_buf, sizeof pd_buf, true) !=
+                IOLINK_DEVICE_PD_OK);
+    assert_true(iolink_device_pd_output_read(&dev.ctx, pd_buf, sizeof pd_buf) < 0);
 }
 
 static int group_setup(void** state)

@@ -772,6 +772,11 @@ iolink_device_pd_result_t iolink_device_pd_input_update(iolink_device_ctx_t* ctx
     if ((ctx == NULL) || (data == NULL)) {
         return IOLINK_DEVICE_PD_ERR_ARG;
     }
+    if (ctx->config == NULL) {
+        /* 失败重初始化已撤销配置：不得再触碰旧 PHY 的 c_caps/c_pd_in_len
+         * 或发布 PD 到上一次成功 init 留下的缓冲区。 */
+        return IOLINK_DEVICE_PD_ERR_ARG;
+    }
     /* 回调路径已选中时拒绝轮询调用：两条路径混用会让线上 PD 在
      * 回调输出与调用方数据之间跳变。 */
     if (iolink_caps_has(ctx->dll.main.shared.c_caps, IOLINK_CAP_PD_IN_CALLBACK)) {
@@ -830,6 +835,10 @@ int iolink_device_pd_output_read(const iolink_device_ctx_t* ctx, uint8_t* data, 
     uint8_t read_len;
 
     if ((ctx == NULL) || (data == NULL)) {
+        return -1;
+    }
+    if (ctx->config == NULL) {
+        /* 未初始化/失败重 init：不返回上一次成功 init 留下的旧 PD-out。 */
         return -1;
     }
 
