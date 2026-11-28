@@ -6,8 +6,9 @@
  *
  * 两个长期有效的应用实例共用同一张 PHY vtable（vtable 没有上下文）。每个
  * 实例按"应用组合对象"定义：`iolink_app` 是首成员，协议状态后面跟它自己的
- * 收发队列。若库传错实例、传 NULL 或回调之间漂移到另一个实例，钩子里的
- * 归属检查会把他们记进 `bad_self`，不会靠直接调用驱动来"证明"。
+ * 收发队列。每次真实库操作前测试侧设置期望实例，钩子里的归属检查要求 self
+ * 精确等于该实例；传错实例、传 NULL 或回调之间漂移到另一个实例都会让测试
+ * 明确失败，不会靠直接调用驱动来"证明"，也不会对非法指针写入。
  *
  * 覆盖的是库实际执行的路径与上下文，而不是 typed driver 调用本身：
  *  - `iolink_device_init()`：PHY `init` 与 DLL 绑定后的初始 `set_mode`；
@@ -86,7 +87,6 @@ typedef struct
     uint8_t faults;
 
     unsigned hits[HOOK_COUNT];
-    unsigned bad_self;
 } phy_app_t;
 
 IOLINK_STATIC_ASSERT(offsetof(phy_app_t, app) == 0U, "application instance must lead the object");
@@ -94,13 +94,23 @@ IOLINK_STATIC_ASSERT(offsetof(phy_app_t, app) == 0U, "application instance must 
 static phy_app_t g_apps[2];
 static unsigned g_bad_self;
 
+/* 当前这次库操作所期望的实例：测试侧在执行每个真实库调用之前显式设置。
+ * app_of 不只检查"属于 A 或 B 之一"，而是精确检查等于本次 expected。 */
+static phy_app_t* g_expected;
+
+static void set_expected(phy_app_t* app)
+{
+    g_expected = app;
+}
+
 static phy_app_t* app_of(iolink_app_t* IOLINK_NULLABLE self)
 {
     phy_app_t* app = (phy_app_t*) (void*) self;
-    if ((app != &g_apps[0]) && (app != &g_apps[1])) {
-        /* 库传了别的指针（含 NULL）：记下来，调用方据此失败。 */
+    if (app != g_expected) {
+        /* 非法指针（含 NULL）只让测试明确失败，绝不对它解引用写入。 */
         g_bad_self++;
-        app->bad_self++;
+        fail_msg("PHY callback got unexpected self pointer (expected %p, got %p)",
+                 (void*) g_expected, (void*) self);
         return NULL;
     }
     return app;
@@ -346,10 +356,34 @@ static unsigned hits_of(const phy_app_t* app, hook_id_t id)
     return app->hits[id];
 }
 
+typedef struct
+{
+    unsigned hits[HOOK_COUNT];
+} hits_snapshot_t;
+
+static hits_snapshot_t snapshot_hits(const phy_app_t* app)
+{
+    hits_snapshot_t snap;
+    (void) memcpy(snap.hits, app->hits, sizeof(snap.hits));
+    return snap;
+}
+
+static void assert_hits_unchanged(const phy_app_t* app, const hits_snapshot_t* snap,
+                                  const char* where)
+{
+    for (unsigned id = 0U; id < HOOK_COUNT; id++) {
+        if (app->hits[id] != snap->hits[id]) {
+            fail_msg("%s: unrelated instance hook %u changed %u -> %u", where, id, snap->hits[id],
+                     app->hits[id]);
+        }
+    }
+}
+
 static void reset_apps(void)
 {
     (void) memset(g_apps, 0, sizeof(g_apps));
     g_bad_self = 0U;
+    g_expected = NULL;
     for (size_t i = 0U; i < 2U; i++) {
         g_apps[i].tag = (uint32_t) (0xA0U + i);
         g_apps[i].now_us = 1000000U;
@@ -369,8 +403,10 @@ static void reset_apps(void)
 
 static void init_both(void)
 {
+    set_expected(&g_apps[0]);
     assert_int_equal(iolink_device_init(&g_apps[0].device, &g_apps[0].config),
                      IOLINK_DEVICE_INIT_OK);
+    set_expected(&g_apps[1]);
     assert_int_equal(iolink_device_init(&g_apps[1].device, &g_apps[1].config),
                      IOLINK_DEVICE_INIT_OK);
 }
@@ -384,7 +420,9 @@ static void init_both(void)
  */
 static uint32_t pump_once(phy_app_t* app)
 {
+    set_expected(app);
     iolink_dll_on_stack_tick(test_dll_main_shared(test_dll(&app->device)));
+    set_expected(app);
     return iolink_device_process(&app->device);
 }
 
@@ -400,19 +438,33 @@ static void feed(phy_app_t* app, const uint8_t* frame, size_t len)
 #endif
 }
 
-/** 反复进入数据 ISR 直到该实例没有待发送的应答。 */
+/** 反复进入数据 ISR 直到该实例没有待发送的应答。
+ *
+ * guard 耗尽是测试失败（不是正常返回）：说明应答永远没完成。有效完成条件
+ * 与构建模式相关——BYTE 看 `tx_active` 归零，FRAME 在单次 ISR 后退出。
+ */
 static void drain_isr(phy_app_t* app)
 {
-    for (unsigned guard = 0U; guard < 32U; guard++) {
+    unsigned guard;
+    for (guard = 0U; guard < 32U; guard++) {
+        set_expected(app);
         (void) iolink_device_process_isr(&app->device);
-#if IOLINK_ISR_TX_MODE != IOLINK_ISR_TX_FRAME
+#if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
+        break;
+#else
         if (app->tx_active == 0U) {
             break;
         }
-#else
-        break;
 #endif
     }
+    if (guard == 32U) {
+        fail_msg("ISR did not quiesce after 32 passes (tx_active=%u)", app->tx_active);
+    }
+#if IOLINK_ISR_TX_MODE != IOLINK_ISR_TX_FRAME
+    /* BYTE：最终状态必须已释放发送租约；tx_done 必须真的被库调用过。 */
+    assert_int_equal(app->tx_active, 0U);
+    assert_true(hits_of(app, HOOK_TX_DONE) > 0U);
+#endif
 }
 
 static void type0_page_read(uint8_t mc, uint8_t out[2])
@@ -453,6 +505,7 @@ static void test_main_pump_wakeup_touches_one_instance(void** state)
      * 节拍授权时主泵按契约直接返回、不进泵体——PHY 钩子一次都不会被调用。
      * 这不是"多跑几次总会过"，而是门控本身可观测。 */
     g_apps[0].wakeup = 1U;
+    set_expected(&g_apps[0]);
     assert_int_equal(iolink_device_process(&g_apps[0].device), IOLINK_PUMP_FOREVER);
     assert_int_equal(hits_of(&g_apps[0], HOOK_DETECT_WAKEUP), 0U);
     assert_int_equal(iolink_device_get_state(&g_apps[0].device), IOLINK_DLL_STATE_STARTUP);
@@ -487,29 +540,49 @@ static void test_isr_path_receives_own_instance(void** state)
     /* T1：Type-0 页读（DPP1 0x00），ISR 负责应答并关闭 t_A。 */
     type0_page_read((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK | 0x02U), frame);
 
+    /* 交错基线：对 A 操作前先快照 B 的整个 hits[]，操作后逐项比对不变。 */
+    hits_snapshot_t b_before_a = snapshot_hits(&g_apps[1]);
     feed(&g_apps[0], frame, sizeof(frame));
     drain_isr(&g_apps[0]);
     (void) pump_once(&g_apps[0]);
+    assert_hits_unchanged(&g_apps[1], &b_before_a, "while operating A");
 
     assert_true(hits_of(&g_apps[0], HOOK_INT_ACTIVE) > 0U);
     assert_true(hits_of(&g_apps[0], HOOK_RX) > 0U);
     assert_true(hits_of(&g_apps[0], HOOK_TX) > 0U);
     assert_true(hits_of(&g_apps[0], HOOK_RSP_TIMER_START) > 0U);
     assert_true(hits_of(&g_apps[0], HOOK_RSP_TIMER_STOP) > 0U);
+#if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_BYTE
+    /* BYTE：栈节拍计时器与 tx_done 是真实要求，缺一则失败。 */
     assert_true(hits_of(&g_apps[0], HOOK_STACK_TIMER) > 0U);
+    assert_true(hits_of(&g_apps[0], HOOK_TX_DONE) > 0U);
+#else
+    /* FRAME：不要求"没有回调"，也不宣称 tx_busy 租约被测；检查实际 TX frame
+     * 命中、帧输出非空，以及库已有的可观察完成（状态已推进到 PREOPERATE）。
+     */
+    assert_true(hits_of(&g_apps[0], HOOK_TX) > 0U);
+    assert_true(g_apps[0].tx_n > 0U);
+#endif
     assert_int_equal(iolink_device_get_state(&g_apps[0].device), IOLINK_DLL_STATE_PREOPERATE);
 
     /* B 未参与：它的 ISR 钩子计数一个都没动。 */
-    assert_int_equal(hits_of(&g_apps[1], HOOK_INT_ACTIVE), 0U);
-    assert_int_equal(hits_of(&g_apps[1], HOOK_RX), 0U);
-    assert_int_equal(hits_of(&g_apps[1], HOOK_TX), 0U);
+    assert_int_equal(hits_of(&g_apps[1], HOOK_INT_ACTIVE), b_before_a.hits[HOOK_INT_ACTIVE]);
+    assert_int_equal(hits_of(&g_apps[1], HOOK_RX), b_before_a.hits[HOOK_RX]);
+    assert_int_equal(hits_of(&g_apps[1], HOOK_TX), b_before_a.hits[HOOK_TX]);
 
-    /* 交错：同型请求交给 B。 */
+    /* 交错：同型请求交给 B。对 B 操作前快照 A 的完整 hits[]，之后逐项比对
+     * 不变——B 的操作绝不能误触 A。 */
+    hits_snapshot_t a_before_b = snapshot_hits(&g_apps[0]);
     feed(&g_apps[1], frame, sizeof(frame));
     drain_isr(&g_apps[1]);
     (void) pump_once(&g_apps[1]);
+    assert_hits_unchanged(&g_apps[0], &a_before_b, "while operating B");
+
     assert_true(hits_of(&g_apps[1], HOOK_RX) > 0U);
     assert_true(hits_of(&g_apps[1], HOOK_TX) > 0U);
+#if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
+    assert_true(g_apps[1].tx_n > 0U);
+#endif
     assert_int_equal(iolink_device_get_state(&g_apps[1].device), IOLINK_DLL_STATE_PREOPERATE);
     assert_int_equal(g_bad_self, 0U);
 }
