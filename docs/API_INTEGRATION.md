@@ -1450,12 +1450,18 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_restore_value()` | 恢复一个值，不执行 validate/on_change/持久化。 |
 | `include/iolinki/od.h` | `iolink_od_reset_app()` | 把应用表能自己复位的表项写回默认值，再调用应用钩子。 |
 | `include/iolinki/phy_generic.h` | `iolink_phy_generic_get()` | 获取通用 PHY API（模板）。 |
-| `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_init()` | 初始化：把 vtable 的 `self` 绑定到这个 ctx，回调里的 `self` 因此恒为该值，不会是 NULL（传 NULL 属调用方错误）。 |
-| `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_get()` |  |
+| `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_init()` | 初始化：只为类型化操作准备状态，不写任何 vtable。 |
+| `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_initialize()` | 类型化驱动操作。板级适配器的 PHY 回调按需调用其中之一：- initialize / set_mode / set_cq_line / detect_wakeup 与 vtable 钩子一一对应；- 传输钩子（rx/tx/int_active/...）由适配器自己实现，驱动不参与。 |
+| `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_set_mode()` |  |
+| `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_set_cq_line()` |  |
+| `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_detect_wakeup()` |  |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_overload()` | 1=过载有效；0=无故障；-1=不可用。不推断短路/热故障原因。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_fault()` | DIAG 故障仅在 EN 请求为高时才有意义；否则为 -1。有效时聚合截止/UVLO/过温；无法识别具体原因。 |
-| `include/iolinki/phy_tiol112.h` | `iolink_phy_tiol112_init()` | 复制 IO 回调；driver 和 io.user 的生命周期必须长于设备。初始化后 vtable 的 `self` 恒为该 driver，回调里的 `self` 不会是 NULL。 |
-| `include/iolinki/phy_tiol112.h` | `iolink_phy_tiol112_get()` |  |
+| `include/iolinki/phy_tiol112.h` | `iolink_phy_tiol112_init()` | 复制 IO 回调；driver 与 io.board 的生命周期必须长于设备。 |
+| `include/iolinki/phy_tiol112.h` | `iolink_phy_tiol112_initialize()` | 类型化驱动操作。板级适配器的 PHY 回调按需调用其中之一：- initialize / set_mode / set_cq_line / detect_wakeup 与 vtable 钩子一一对应；- 传输钩子（rx/tx/int_active/...）由适配器自己实现，驱动不参与。 |
+| `include/iolinki/phy_tiol112.h` | `iolink_phy_tiol112_set_mode()` |  |
+| `include/iolinki/phy_tiol112.h` | `iolink_phy_tiol112_set_cq_line()` |  |
+| `include/iolinki/phy_tiol112.h` | `iolink_phy_tiol112_detect_wakeup()` |  |
 | `include/iolinki/phy_tiol112.h` | `iolink_phy_tiol112_fault()` | 聚合 NFAULT：欠压、温度或短路。不推断原因。有效时返回 1，无故障返回 0，未初始化或引脚不可用时返回 -1。 |
 | `include/iolinki/phy_virtual.h` | `iolink_phy_virtual_get()` | 获取虚拟 PHY 提供者 |
 | `include/iolinki/phy_virtual.h` | `iolink_phy_virtual_set_port()` | 设置虚拟 PHY 的串口 |

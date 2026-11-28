@@ -1216,9 +1216,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   member at all. Every hook's first parameter is the application instance, so
   the library forwards the one authoritative unit instead of a value a driver
   could have written itself; a driver reaches its own state through the board
-  adapter and the typed driver operations. The TIOL112/L6362A `io.user` (board
-  adapter) and `iolink_dll_state_cb_t` (device context) keep `void*`: they carry
-  the board's and the device's private state, not the application instance.
+  adapter and the typed driver operations. The board adapters keep their state
+  in named opaque types (`iolink_tiol112_board_t *` / `iolink_l6362a_board_t *`
+  in `io.board`), so only `iolink_dll_state_cb_t` still carries an opaque
+  `void *`: the DLL has no compile-time dependency on the device type above it.
 - `iolink_log_write_fn` and `iolink_ds_flag_persist_fn` take `iolink_app_t*`;
   `iolink_log_sink_t::user` is now `self`.
 - New `IOLINK_DEVICE_INIT_ERR_APP` (-15) when `config.app == NULL`; a trait

@@ -682,7 +682,7 @@ void USART2_IRQHandler(void)
 | `iolink_isdu_ctx_t` | 1616 | 传输状态、两个请求槽发布字、DPP1 映像、内嵌 ISDU scratch（1295 B） |
 | `iolink_events_ctx_t` | 504 | 事件队列、生命周期记录、双事件内存映像、ISR 复位握手 |
 | `iolink_ds_ctx_t` | 344 | DS 状态、缓冲指针、OD 集合、内嵌下载暂存 |
-| `iolink_phy_api_t` | 112（`.rodata`） | 驱动 vtable；配置里只有它的指针占 RAM |
+| `iolink_phy_api_t` | 104（`.rodata`） | 驱动 vtable；配置里只有它的指针占 RAM |
 
 上表是默认档位（RX/TX BYTE、`IOLINK_STATS_SHARED`、两个 PD-in 缓冲）。八个宿主
 组合全部实测如下（DLL / 设备上下文）：
