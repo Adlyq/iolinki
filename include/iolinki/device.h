@@ -354,7 +354,7 @@ int iolink_device_pd_output_read(const iolink_device_ctx_t* ctx, uint8_t* data, 
  * @param ctx 设备上下文。
  * @return 指向设备事件上下文的指针；未初始化（含上次初始化失败）时为 NULL。
  */
-iolink_events_ctx_t* iolink_device_get_events_ctx(iolink_device_ctx_t* ctx);
+iolink_events_ctx_t* IOLINK_NULLABLE iolink_device_get_events_ctx(iolink_device_ctx_t* ctx);
 #endif
 
 #if IOLINK_FEATURE_DATA_STORAGE
@@ -363,7 +363,7 @@ iolink_events_ctx_t* iolink_device_get_events_ctx(iolink_device_ctx_t* ctx);
  * @param ctx 设备上下文。
  * @return 指向设备数据存储上下文的指针；未初始化（含上次初始化失败）时为 NULL。
  */
-iolink_ds_ctx_t* iolink_device_get_ds_ctx(iolink_device_ctx_t* ctx);
+iolink_ds_ctx_t* IOLINK_NULLABLE iolink_device_get_ds_ctx(iolink_device_ctx_t* ctx);
 #endif
 
 /**
