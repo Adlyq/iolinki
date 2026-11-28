@@ -1514,10 +1514,11 @@ static void test_ds_apply_precheck_rejects_before_write(void** state)
 
 static int g_flag_persist_calls;
 static bool g_flag_persist_last;
+static iolink_app_t* IOLINK_NULLABLE g_flag_persist_self;
 
 static void flag_persist_cb(iolink_app_t* IOLINK_NULLABLE self, bool flag)
 {
-    (void) self;
+    g_flag_persist_self = self;
     g_flag_persist_calls++;
     g_flag_persist_last = flag;
 }
@@ -1542,6 +1543,34 @@ static void test_ds_flag_persist_callback(void** state)
     /* 已经是 0 时再次清除不重复通知。 */
     iolink_ds_clear_upload(&ds);
     assert_int_equal(g_flag_persist_calls, 2);
+}
+
+/* flag_persist 回调必须看到 init 时绑定的同一实例单元，而不是 NULL 或
+ * 另一个上下文的单元：这里用局部哨兵在 init 时绑定一次，随后两次标志变化
+ * 的回调都收到精确指针。 */
+static void test_ds_flag_persist_receives_bound_instance(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+    int sentinel = 0;
+    iolink_app_t* const bound = (iolink_app_t*) &sentinel;
+    iolink_app_t* cell = bound;
+
+    assert_int_equal(iolink_ds_init(&ds, &cell), 0);
+    iolink_ds_set_flag_persist(&ds, flag_persist_cb);
+    g_flag_persist_calls = 0;
+    g_flag_persist_last = false;
+    g_flag_persist_self = NULL;
+
+    iolink_ds_request_upload(&ds);
+    assert_int_equal(g_flag_persist_calls, 1);
+    assert_true(g_flag_persist_last);
+    assert_ptr_equal(g_flag_persist_self, bound);
+
+    iolink_ds_clear_upload(&ds);
+    assert_int_equal(g_flag_persist_calls, 2);
+    assert_false(g_flag_persist_last);
+    assert_ptr_equal(g_flag_persist_self, bound);
 }
 
 /* DS_UPLOAD_FLAG 由应用持久化：库只通知变化，应用把保存的值写回新上下文。 */
@@ -1613,6 +1642,7 @@ int main(void)
         cmocka_unit_test(test_ds_0080_local_change_upload),
         cmocka_unit_test(test_ds_0081_upload_abort_points),
         cmocka_unit_test(test_ds_flag_persist_callback),
+        cmocka_unit_test(test_ds_flag_persist_receives_bound_instance),
         cmocka_unit_test(test_ds_0374_upload_flag_non_volatile),
     };
     return cmocka_run_group_tests(tests, NULL, test_tx_all_asserted);
