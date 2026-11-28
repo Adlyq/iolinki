@@ -616,6 +616,7 @@ static void test_ds_factory_reset_discards_active_upload(void** state)
     iolink_ds_init(&ds);
     iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
 
+    /* 只摆状态：`ds_upload_flag` 归调用方按命令语义处理，复位本身不动它。 */
     ds.state = IOLINK_DS_STATE_UPLOADING;
     assert_int_equal(iolink_ds_factory_reset(&ds), 0);
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);

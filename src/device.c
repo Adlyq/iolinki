@@ -647,9 +647,8 @@ static void device_apply_isr_pd_out(iolink_device_ctx_t* ctx)
  * 而下面的标志描述的是"参数集是否与主站的备份一致"——它仍然需要按动作更新，
  * 否则主站会拿着一份已被改写的参数集继续认为"已同步"。
  *
- * 每个枚举项都显式列出，`default` 只是兜底（gcc 的 `-Wswitch-default` 要求
- * 有它，`-Wswitch-enum` 要求枚举项全部出现）。新增动作时忘了处理会落到
- * `default` 的"什么都不做"，因此新增动作必须同步改这里。
+ * 每个枚举项都显式列出。新增动作时 `-Wswitch-enum` 会让这里直接编译失败；
+ * `default` 只是 gcc `-Wswitch-default` 的形态要求，不承担"兜底处理新动作"。
  */
 static void device_apply_reset_action(iolink_dll_main_t* dll, iolink_deferred_action_t action)
 {

@@ -853,7 +853,13 @@ MasterCycle——这与 Back-to-box 同一套节拍，因为请求可能来自 `
 诊断（后两者需要 Data Storage 引擎，`IOLINK_FEATURE_DATA_STORAGE=0` 时登记返回 `-1`
 而不是静默成功）。重复请求覆盖前一个（同时只能有一组默认值）并重新计时。执行结果无处上报
 （调用方已返回），失败会记日志并让设备停在"部分复位"状态；需要严格报告失败时走主站
-路径或用 `iolink_ds_factory_reset()`。本接口不写 NVM，也不停止通信。
+路径或用 `iolink_ds_factory_reset()`。本接口不写参数 NVM；但
+`DS_UPLOAD_FLAG` 变化时会调用 `ds_flag_persist` 钩子（若配置了），由应用决定是否把它
+写进自己的 NVM。它也不停止通信，且 `IOLINK_APP_RESET_FULL` **不**复位
+`DeviceAccessLocks`（Table 101 的 "Access locks = Default" 只属于 0x82/0x83）。
+
+登记要求 `iolink_device_init()` 已经成功：未初始化的上下文返回 `-1`，因为没有任何东西
+会执行登记的动作。
 
 待执行动作**不额外唤醒主泵**（`pump_has_work()` 不为它报 `IOLINK_PUMP_NOW`）。
 计数只在"服务了一个 MasterCycle"时推进，而那一定伴随一次主泵运行（ISR 交接

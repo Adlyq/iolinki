@@ -65,7 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   action and restart its window -- the replacement has its own response on the
   wire. `iolink_app_reset_action_t` selects values-only,
   values-plus-upload-request, or values-plus-flag-and-diagnosis; the last two
-  need the Data Storage engine and fail with `-1` when it is compiled out.
+  need the Data Storage engine and fail with `-1` when it is compiled out; an
+  uninitialised context is rejected the same way, because nothing would run the
+  booked action.
   Booking does not wake the pump on its own -- the counter only advances on a
   served MasterCycle, which already runs the pump -- so a pending action waits
   indefinitely on a link with no master. Start-up defaulting therefore stays in

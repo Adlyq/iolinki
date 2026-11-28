@@ -447,7 +447,9 @@ void dll_count_served_cycle(iolink_dll_main_t* ctx)
         ctx->back_to_box_cycles++;
     }
     /* 应用侧复位同样延迟：`on_change` 里请求的复位必须等当前 ISDU 应答
-     * 送出、主站再跑若干周期后才执行。饱和避免长期待处理时回绕。 */
+     * 送出、主站再跑若干周期后才执行。防御性饱和：受支持的调用模型下计数不会
+     * 超过 `IOLINK_DEFERRED_CYCLES`，该判断只在绕过设备层直接驱动 DLL 时才有
+     * 意义。 */
     if ((ctx->deferred != IOLINK_DEFERRED_NONE) && (ctx->deferred_cycles < 0xFFU)) {
         ctx->deferred_cycles++;
     }
