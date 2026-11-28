@@ -304,9 +304,8 @@ static int ds_serialize_entries(iolink_ds_ctx_t* ctx, uint8_t* out, size_t cap,
             /* 直接把值读入输出缓冲尾部，再补记录头：无额外镜像副本。 */
             const iolink_result_t read_res =
                 ds_params_get(ctx, index, subindex, &out[pos + DS_RECORD_HEADER], value_cap);
-            if (!iolink_result_succeeded(read_res) &&
-                (read_res.code != IOLINK_RESULT_NOT_HANDLED)) {
-                return -1; /* 真正的读错误：中止序列化，不写入截断的记录 */
+            if ((read_res.code < 0) && (read_res.code != IOLINK_RESULT_NOT_HANDLED)) {
+                return -1; /* 真正的内部读错误：中止序列化，不写入截断的记录 */
             }
             size_t n = iolink_result_succeeded(read_res) ? (size_t) read_res.len : 0U;
             if (n > value_cap) {
@@ -326,9 +325,8 @@ static int ds_serialize_entries(iolink_ds_ctx_t* ctx, uint8_t* out, size_t cap,
                 chunk_cap = sizeof(chunk);
             }
             const iolink_result_t read_res = ds_params_get(ctx, index, subindex, chunk, chunk_cap);
-            if (!iolink_result_succeeded(read_res) &&
-                (read_res.code != IOLINK_RESULT_NOT_HANDLED)) {
-                return -1; /* 真正的读错误：中止序列化，不写入截断的记录 */
+            if ((read_res.code < 0) && (read_res.code != IOLINK_RESULT_NOT_HANDLED)) {
+                return -1; /* 真正的内部读错误：中止序列化，不写入截断的记录 */
             }
             size_t n = iolink_result_succeeded(read_res) ? (size_t) read_res.len : 0U;
             if (n > chunk_cap) {
