@@ -22,6 +22,7 @@
 #include "dll_access.h"
 #include "crc_oracle.h"
 #include "test_helpers.h"
+#include "test_null.h"
 
 #include "conformance_test.h"
 
@@ -42,6 +43,103 @@ static int test_teardown(void** state)
 static void deliver_frame_to_main(iolink_device_ctx_t* ctx);
 static void deliver_frame_to_dll(iolink_device_ctx_t* ctx);
 static void feed_frame_bytes(const uint8_t* frame, size_t len);
+
+static unsigned g_dll_init_time_calls;
+
+static void dll_init_noop_set_mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t mode)
+{
+    (void) self;
+    (void) mode;
+}
+
+static const iolink_phy_api_t s_dll_init_phy = {.set_mode = dll_init_noop_set_mode};
+
+static uint64_t dll_init_counting_time_us(iolink_app_t* IOLINK_NULLABLE self)
+{
+    (void) self;
+    g_dll_init_time_calls++;
+    return 123456U;
+}
+
+static void assert_dll_init_rejection_preserves_state(
+    const iolink_clock_t* IOLINK_NULLABLE clock, int expected_result)
+{
+    iolink_dll_ctx_t dll;
+    iolink_app_t* IOLINK_NULLABLE no_instance = NULL;
+    const iolink_clock_t valid_clock = {
+        .time_us = dll_init_counting_time_us, .self_ref = &no_instance};
+    uint8_t before[sizeof(dll)];
+
+    (void) memset(&dll, 0, sizeof(dll));
+    g_dll_init_time_calls = 0U;
+    assert_int_equal(iolink_dll_init(test_dll_main(&dll), &dll.isr, &s_dll_init_phy, &valid_clock),
+                     IOLINK_DLL_INIT_OK);
+    assert_int_equal(g_dll_init_time_calls, 1U);
+
+    iolink_dll_main_t* const main = test_dll_main(&dll);
+    test_set_last_byte_us(main, 0x12345678U);
+    test_set_state_seq(main, 0x4321U);
+    test_set_isr_tx_active(main, 1U);
+    dll.isr.stack_tick_pending = 1U;
+    (void) memcpy(before, &dll, sizeof(dll));
+
+    int result;
+    if (clock == NULL) {
+        result = iolink_dll_init(main, &dll.isr, &s_dll_init_phy,
+                                 TEST_NULL(const iolink_clock_t*));
+    }
+    else {
+        result = iolink_dll_init(main, &dll.isr, &s_dll_init_phy, clock);
+    }
+
+    assert_int_equal(result, expected_result);
+    assert_int_equal(g_dll_init_time_calls, 1U);
+    assert_memory_equal(&dll, before, sizeof(dll));
+    assert_int_equal(test_last_byte_us(main), 0x12345678U);
+    assert_int_equal(test_state_seq(main), 0x4321U);
+    assert_int_equal(test_isr_tx_active(main), 1U);
+    assert_int_equal(dll.isr.stack_tick_pending, 1U);
+}
+
+static void test_dll_init_rejects_missing_clock_descriptor(void** state)
+{
+    (void) state;
+    assert_dll_init_rejection_preserves_state(NULL, IOLINK_DLL_INIT_ERR_NULL);
+}
+
+static void test_dll_init_rejects_missing_clock_callback(void** state)
+{
+    (void) state;
+    iolink_app_t* IOLINK_NULLABLE no_instance = NULL;
+    const iolink_clock_t clock = {.self_ref = &no_instance};
+
+    assert_dll_init_rejection_preserves_state(&clock, IOLINK_DLL_INIT_ERR_CLOCK);
+}
+
+static void test_dll_init_rejects_missing_clock_cell(void** state)
+{
+    (void) state;
+    const iolink_clock_t clock = {.time_us = dll_init_counting_time_us};
+
+    assert_dll_init_rejection_preserves_state(&clock, IOLINK_DLL_INIT_ERR_CLOCK);
+}
+
+static void test_dll_init_accepts_null_instance_target(void** state)
+{
+    (void) state;
+    iolink_dll_ctx_t dll;
+    iolink_app_t* IOLINK_NULLABLE no_instance = NULL;
+    const iolink_clock_t clock = {
+        .time_us = dll_init_counting_time_us, .self_ref = &no_instance};
+
+    (void) memset(&dll, 0, sizeof(dll));
+    g_dll_init_time_calls = 0U;
+    assert_int_equal(iolink_dll_init(test_dll_main(&dll), &dll.isr, &s_dll_init_phy, &clock),
+                     IOLINK_DLL_INIT_OK);
+    assert_int_equal(g_dll_init_time_calls, 1U);
+    assert_ptr_equal(test_clock_const(test_dll_main_const(&dll))->self_ref, &no_instance);
+    assert_null(*test_clock_const(test_dll_main_const(&dll))->self_ref);
+}
 
 /* 用于固定测试配置的独立 Direct Parameter page 1 向量（Interface Spec B.1）。
  * 这些是字面量，不调用生产代码中的 DPP1 构建器，因此用例
@@ -1916,6 +2014,14 @@ static void test_dll_main_pump_type1_2_reply(void** state)
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test_setup_teardown(test_dll_init_rejects_missing_clock_descriptor,
+                                        test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_dll_init_rejects_missing_clock_callback, test_setup,
+                                        test_teardown),
+        cmocka_unit_test_setup_teardown(test_dll_init_rejects_missing_clock_cell, test_setup,
+                                        test_teardown),
+        cmocka_unit_test_setup_teardown(test_dll_init_accepts_null_instance_target, test_setup,
+                                        test_teardown),
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_BYTE
         cmocka_unit_test_setup_teardown(test_dll_receive_error_discards_partial_frame, test_setup,
                                         test_teardown),
