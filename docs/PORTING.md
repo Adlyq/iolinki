@@ -670,7 +670,7 @@ void USART2_IRQHandler(void)
 | `iolink_dll_ctx_t` | 5056 | DLL 状态、定时器、应答计划表（48 × 24 B，四个状态切片）、帧邮箱 |
 | `iolink_isdu_ctx_t` | 1616 | 传输状态、两个请求槽发布字、DPP1 映像、内嵌 ISDU scratch（1295 B） |
 | `iolink_events_ctx_t` | 504 | 事件队列、生命周期记录、双事件内存映像、ISR 复位握手 |
-| `iolink_ds_ctx_t` | 352 | DS 状态、缓冲指针、OD 集合、内嵌下载暂存 |
+| `iolink_ds_ctx_t` | 344 | DS 状态、缓冲指针、OD 集合、内嵌下载暂存 |
 | `iolink_phy_api_t` | 112（`.rodata`） | 驱动 vtable；配置里只有它的指针占 RAM |
 
 上表是默认档位（RX/TX BYTE、`IOLINK_STATS_SHARED`、两个 PD-in 缓冲）。八个宿主
@@ -716,7 +716,7 @@ iolink_device_init(&ctx, &cfg);
 时没有 fallback：上下文只保留指针，缺少工作区时 `iolink_device_init()` 返回
 `IOLINK_DEVICE_INIT_ERR_WORKSPACE`。这是小 MCU 路径——在同一台 64 位宿主上，默认
 上下文从 5240 降到 **3688 B**（`iolink_isdu_ctx_t` 1616→320，`iolink_ds_ctx_t`
-352→96），工作区作为独立的 1551 B 对象搬到 DTCM/CCM。在此基础上再缩小缓冲
+352→88），工作区作为独立的 1551 B 对象搬到 DTCM/CCM。在此基础上再缩小缓冲
 （`IOLINK_ISDU_BUFFER_SIZE=64`、`IOLINK_DS_IMAGE_MAX=64`）得到内嵌 4088 B，
 或外置工作区 3688 B 加 399 B 工作区；矩阵编译该配置，但 `test_ctx_sizes.c` 不钉它。
 

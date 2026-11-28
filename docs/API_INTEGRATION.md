@@ -142,10 +142,12 @@ token 必须是**值**（Cortex-M 的 PRIMASK/BASEPRI 快照、FreeRTOS
 `IOLINK_DEVICE_INIT_ERR_TIME`，不会进入运行阶段。设置后，DLL、ISR 双泵和事件
 引擎的所有时间戳都从该回调获取。
 
-核心只通过应用提供的时间源取时，不调用平台时间函数；直接使用 `iolink_dll_*` 时，调用方必须在
-`iolink_dll_init()` 后自行绑定 `ctx->shared.c_clock`（回调 + 实例指针，
-其中 `ctx` 是 `iolink_dll_main_t*`；初始化需要同时传入 ISR 对象）。未绑定时
-内部计时读数为 0。
+核心只通过应用提供的时间源取时，不调用平台时间函数；直接使用 `iolink_dll_*` 时必须把
+完整时钟描述符（`iolink_clock_t`：`time_us` 回调 + 指向实例单元的 `self_ref`）作为
+第四个参数传给 `iolink_dll_init()`，由它一次写入 `ctx->shared.c_clock`。没有
+"初始化后再绑定"的步骤：清空上下文之后立即安装该时钟，其后所有采样都使用它。
+描述符缺失、`time_us` 为 NULL 或 `self_ref` 为 NULL 时初始化返回
+`IOLINK_DLL_INIT_ERR_CLOCK`，不产生部分初始化状态。
 
 `time_us` 会在主循环和数据 ISR 中调用，因此必须单调、非阻塞、可重入，并在
 上下文生命周期内保持有效。毫秒时间用于事件/状态逻辑，微秒时间用于帧计时以及
@@ -725,7 +727,8 @@ typedef struct {
 
 typedef struct {
     const iolink_od_app_t* app;
-    iolink_app_t* self; /* 传给钩子与 HANDLER 后端；未设置时钩子收到 NULL */
+    /* 指向设备唯一实例单元的引用；NULL = 缺失绑定，目标 NULL = 声明无实例 */
+    iolink_app_t* const* self_ref;
 } iolink_od_ctx_t;
 ```
 
@@ -737,7 +740,7 @@ storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员
 应用需要做的是：用 `IOLINK_OD_SCALAR_STORAGE[_EX]` / `IOLINK_OD_BYTES_STORAGE[_EX]`
 绑定应用变量，或用 `IOLINK_OD_SCALAR_HANDLER[_EX]` / `IOLINK_OD_BYTES_HANDLER[_EX]`
 提供逐表项 `read`/`write` 函数（计算型对象）。表项只保存静态知识，运行期取值由
-表项自己的后端完成，`iolink_od_ctx_t::self` 只传给钩子与 HANDLER 函数。索引归属按域
+表项自己的后端完成，`iolink_od_ctx_t::self_ref` 解引用出的实例只传给钩子与 HANDLER 函数。索引归属按域
 决定，分发顺序、标签例外与保留索引见 [6.1 节](#61-协议栈支持的标准对象)；
 `iolink_od_find()` 实现同一规则，因此应用拥有的标签索引在应用表命中时优先于标准表。
 
@@ -760,6 +763,24 @@ storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员
 使用；库的下载恢复和出厂复位都走 `iolink_od_write_value()` 统一写路径。
 字节串需要一个数组和一个 `uint8_t` 长度变量，库只按长度复制原始字节，
 不添加 NUL。
+
+**从设备取得 OD 视图**：`iolink_device_get_od_ctx(&ctx, &out)` 返回设备当前的应用表与
+实例单元引用，调用方不必自行拼装 `app` 与 `self_ref`。它返回的不是副本：`out.app`
+指向 `config.od`，`out.self_ref` 指向 `&config.app->self`。失败时 `*out` 被清零，
+不会给出看似有效的半绑定对象：参数为 NULL 或初始化未成功（含失败的重初始化）返回
+`IOLINK_RESULT_INVALID`，设备没有应用 OD（`config.od == NULL`）返回
+`IOLINK_RESULT_NOT_HANDLED`；成功返回 0。
+
+**必需绑定**：`iolink_isdu_init()` / `iolink_ds_init()` 接收指向实例单元的引用
+（设备层传 `&config.app->self`），并在清空上下文后立即安装。`self_ref` 为 NULL 是
+缺失：入口返回 `IOLINK_RESULT_INVALID` 且不改动已有状态；`*self_ref == NULL` 是声明
+允许的无实例值，回调按各自契约收到 NULL。`iolink_od_read_value()` /
+`iolink_od_write_value()` / `iolink_od_restore_value()` 在 `ctx->self_ref` 缺失或
+`ctx` 为 NULL 时于任何写入、钩子调用之前返回 `IOLINK_RESULT_INVALID`。
+
+实例单元在初始化完成、数据 ISR 启动之前写入一次，此后应用与库都不再改写它；引用本身
+必须覆盖整个使用期。`iolink_isdu_bind_od()` / `iolink_ds_bind_sources()` 只换表，
+不重绑实例单元，因此两张来源不会各自漂移出不同的应用实例。
 
 **初始化自检**：`IOLINK_FEATURE_VALIDATE`（默认 1）打开时，`iolink_device_init()`
 在绑定子系统之前走一遍应用表，拒绝应用表项复用内建 handler、datatype/access/
@@ -1191,9 +1212,10 @@ void iolink_device_info_ctx_set_access_locks(iolink_device_info_ctx_t* ctx,
 上下文。该回调为必需项：`config.app` 为 NULL 返回 `IOLINK_DEVICE_INIT_ERR_APP`，
 `app->time_us` 为 NULL 返回 `IOLINK_DEVICE_INIT_ERR_TIME`。绑定后，主循环、
 数据 ISR 和事件引擎都使用该回调，核心不再调用平台时间函数。直接使用
-`iolink_dll_*` 时，调用方需在初始化后自行绑定 `ctx->shared.c_clock`；事件引擎的
-`ctx->clock` 可指向同一个实例（设备层就是这么做的），也可以指向独立时钟（`NULL`
-读作时间 0，此时事件计时不推进）。时间源必须在上下文生命周期内保持单调。
+`iolink_dll_*` 时，完整时钟描述符由 `iolink_dll_init()` 的第四个参数一次安装到
+`ctx->shared.c_clock`，没有事后绑定步骤；事件引擎的 `ctx->clock` 指向同一个实例
+（设备层就是这么做的），也可以指向独立时钟（`NULL` 读作时间 0，此时事件计时不
+推进）。时间源必须在上下文生命周期内保持单调。
 
 ### 8.3 上下文绑定
 
@@ -1284,11 +1306,11 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/crc.h` | `iolink_checksum6()` | 计算 IO-Link 报文校验和（A.1.6）。 |
 | `include/iolinki/crc.h` | `iolink_checksum6_from_acc()` | 将已 XOR 累积的 A.1.6 种子压缩为 6 位校验和。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_apply_access_locks()` | 记录当前 DeviceAccessLocks，并收敛待发布的上传请求事件。 |
-| `include/iolinki/data_storage.h` | `iolink_ds_init()` | 初始化数据存储引擎 |
+| `include/iolinki/data_storage.h` | `iolink_ds_init()` | 初始化数据存储引擎，并安装必需的实例单元引用。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_bind_workspace()` | 绑定外部工作区。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_serialize()` | 流式序列化当前 DS 参数集。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_refresh()` | 重新计算当前参数集的长度与校验和（不保存镜像）。 |
-| `include/iolinki/data_storage.h` | `iolink_ds_bind_sources()` | 绑定 DS 的参数来源。 |
+| `include/iolinki/data_storage.h` | `iolink_ds_bind_sources()` | 绑定 DS 的参数来源表。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_calc_checksum()` | 计算参数块的标准 32 位校验和（Fletcher-32） |
 | `include/iolinki/data_storage.h` | `iolink_ds_process()` | 处理数据存储引擎逻辑 |
 | `include/iolinki/data_storage.h` | `iolink_ds_check()` | 触发与主站的 DS 一致性检查 |
@@ -1319,6 +1341,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/device.h` | `iolink_device_pd_output_read()` | 读取最新的输出过程数据（主站 -> 设备）。 |
 | `include/iolinki/device.h` | `iolink_device_get_events_ctx()` | 获取事件处理上下文。 |
 | `include/iolinki/device.h` | `iolink_device_get_ds_ctx()` | 获取数据存储上下文。 |
+| `include/iolinki/device.h` | `iolink_device_get_od_ctx()` | 取得完整的对象字典值访问视图。 |
 | `include/iolinki/device.h` | `iolink_device_get_state()` | 获取当前 DLL 状态。 |
 | `include/iolinki/device.h` | `iolink_device_master_lost()` | 主站是否已静默达到配置的周期数。 |
 | `include/iolinki/device.h` | `iolink_device_service_lag()` | 主泵被饿住了多少个 MasterCycle。 |
@@ -1354,7 +1377,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/diag.h` | `iolink_diag_clear_code()` | 应用级条件释放（iolink_event_clear 的薄封装）。 |
 | `include/iolinki/diag.h` | `iolink_diag_edge_count()` | 某来源累计的边沿/脉冲次数（统计投影）。 |
 | `include/iolinki/dll.h` | `iolink_dll_timer_contract()` | 取时序契约表（只读，进程生命周期内稳定）；count 可传 NULL。 |
-| `include/iolinki/dll.h` | `iolink_dll_init()` | 初始化 DLL 上下文 |
+| `include/iolinki/dll.h` | `iolink_dll_init()` | 初始化 DLL 上下文，并安装必需的时钟绑定 |
 | `include/iolinki/dll.h` | `iolink_dll_process()` | 处理 DLL 逻辑 |
 | `include/iolinki/dll.h` | `iolink_dll_publish_reply_plans()` | 编译并发布应答计划表（主上下文调用，数据 ISR 静止）。 |
 | `include/iolinki/dll.h` | `iolink_dll_process_isr()` | 面向原始字节（单字节收发器）PHY 的 ISR 侧泵。 |
@@ -1386,9 +1409,9 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/iolink.h` | `iolink_cycle_time_encode()` | 将以 0.1 ms 为单位的周期时间编码为 Table B.3 八位组。 |
 | `include/iolinki/iolink.h` | `iolink_mseq_default_od_width()` | M 序列类型的默认 OD 八位组数量 m（Table A.10）。 |
 | `include/iolinki/iolink.h` | `iolink_mseq_operate_code()` | 给定类型与 OD 宽度时，返回 OPERATE M 序列代码（Table A.10）。 |
-| `include/iolinki/isdu.h` | `iolink_isdu_init()` | 初始化 ISDU 引擎 |
+| `include/iolinki/isdu.h` | `iolink_isdu_init()` | 初始化 ISDU 引擎，并安装必需的实例单元引用。 |
 | `include/iolinki/isdu.h` | `iolink_isdu_bind_workspace()` | 绑定外部工作区。 |
-| `include/iolinki/isdu.h` | `iolink_isdu_bind_od()` | 绑定应用对象字典。 |
+| `include/iolinki/isdu.h` | `iolink_isdu_bind_od()` | 绑定应用对象字典（表）。 |
 | `include/iolinki/isdu.h` | `iolink_isdu_bind_caps()` | 绑定实例能力位。 |
 | `include/iolinki/isdu.h` | `iolink_isdu_process()` | 处理 ISDU 引擎逻辑（主上下文）。 |
 | `include/iolinki/isdu.h` | `iolink_isdu_execute_system_command()` | 执行通过 Direct Parameter page 1（0x0F）提供的 SystemCommand。 |
@@ -1442,9 +1465,13 @@ ISR 调用会直接破坏正在运行的泵。
 
 ### 11.1 裸 DLL 集成
 
-直接使用 `dll.h` 时，用 `iolink_dll_init(&ctx.main, &ctx.isr, phy)` 初始化，然后在数据
-ISR 静止时设置 `shared.c_clock`、`shared.c_m_seq_type`、`shared.c_od_width`、`shared.c_pd_in_len`、
-`shared.c_pd_out_len_current` 与能力位，并调用一次 `iolink_dll_publish_reply_plans()`。
+直接使用 `dll.h` 时，用 `iolink_dll_init(&ctx.main, &ctx.isr, phy, &clock)` 初始化，
+其中 `clock` 是完整的 `iolink_clock_t`（`time_us` + 指向实例单元的 `self_ref`），
+初始化一次写入 `shared.c_clock`，返回 `IOLINK_DLL_INIT_OK`（0）；参数为 NULL 返回
+`IOLINK_DLL_INIT_ERR_NULL`，时钟描述符不完整返回 `IOLINK_DLL_INIT_ERR_CLOCK`，
+上下文无法清零/ISR 复位失败返回 `IOLINK_DLL_INIT_ERR_CONTEXT`。随后在数据 ISR 静止时设置 `shared.c_m_seq_type`、
+`shared.c_od_width`、`shared.c_pd_in_len`、`shared.c_pd_out_len_current` 与能力位，
+并调用一次 `iolink_dll_publish_reply_plans()`。
 这些字段和应答计划都只在初始化时定义，之后 `iolink_dll_process()` 不会重发布。
 该发布入口返回 `IOLINK_DLL_PUBLISH_OK`（0）表示表已发布；`ctx` 为 NULL、上下文未经
 `iolink_dll_init()` 初始化或在数据 ISR 内调用时返回负的 `iolink_dll_publish_result_t`，

@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (one instance unit, referenced instead of copied)
+- The device's application instance has exactly one authoritative unit,
+  `iolink_device_app_t::self`. Every persistent binding now stores a reference to
+  it (`iolink_app_t* const*`, i.e. `&config.app->self`) instead of a second,
+  independently drifting copy: `iolink_clock_t::self_ref`,
+  `iolink_od_ctx_t::self_ref`, `iolink_isdu_ctx_t::od_self_ref` and
+  `iolink_ds_ctx_t::self_ref` (which also serves the DS flag-persist callback,
+  replacing the separate `flag_self`). The unit is written once during
+  initialization, before the data ISR can start, and is not modified afterwards;
+  the reference itself must outlive the context that holds it.
+- `self_ref == NULL` is a missing required binding and is rejected before any
+  side effect: `iolink_isdu_init()` / `iolink_ds_init()` return
+  `IOLINK_RESULT_INVALID` without touching the context, and
+  `iolink_od_read_value()` / `iolink_od_write_value()` /
+  `iolink_od_restore_value()` fail with `IOLINK_RESULT_INVALID` before any write
+  or hook. `*self_ref == NULL` is the declared "no instance" value, and callbacks
+  receive NULL.
+- `iolink_dll_init()` takes the complete clock descriptor as a fourth argument
+  (`const iolink_clock_t*`: `time_us` plus `self_ref`) and returns an
+  `iolink_dll_init_result_t` instead of `void`. The clock is validated first,
+  installed immediately after the context is cleared, and used for every
+  subsequent sample, so there is no "clear, then bind later" window.
+  `IOLINK_DLL_INIT_ERR_CLOCK` reports an incomplete descriptor.
+- `iolink_isdu_bind_od()` and `iolink_ds_bind_sources()` bind only the table;
+  the instance unit comes from `iolink_isdu_init()` / `iolink_ds_init()` and is
+  no longer a separate argument, so the two sources cannot diverge onto
+  different application instances.
+- `iolink_log_sink_init()` returns a status and stores `self_ref` instead of a
+  copied pointer. A silent sink (`write == NULL`) is legal; an active binding
+  without a `self_ref` is a configuration error and is rejected rather than
+  silently downgraded to silent.
+- `iolink_device_get_od_ctx()` returns the device's complete object-dictionary
+  view (application table plus instance reference) as one call. A failed call
+  clears the output view: `IOLINK_RESULT_INVALID` for NULL arguments or a context
+  that did not initialize successfully (including a failed re-initialization),
+  `IOLINK_RESULT_NOT_HANDLED` when the device has no application OD.
+- A failed `iolink_device_init()` — including a failed re-initialization of an
+  already working context — now revokes the accessible state (`config`), so
+  accessors cannot observe a half-initialized device.
+
 ### Added (main pump scheduling: the process call answers "when next")
 - `iolink_device_process()` returns `uint32_t` instead of `void`: `IOLINK_PUMP_NOW`
   (0) when work can be advanced immediately, `IOLINK_PUMP_FOREVER`
