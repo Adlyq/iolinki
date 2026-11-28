@@ -461,7 +461,8 @@ typedef enum
  *  2. 复位 DS 集合中库知道默认值的表项（`iolink_ds_factory_reset()`）；
  *  3. 复位应用表里库能自己决定的 `VOLATILE` 表项，再调用应用 OD 表的
  *     `reset` 钩子处理 `HANDLER` 后端（默认值只存在于应用里）。内建处理器表项
- *     由 ISDU 命令路径的复位步骤处理，本接口不经过 ISDU，因此不触碰它们；
+ *     不在这一步的范围内；`IOLINK_APP_RESET_FULL` 时它们由第 4 步的诊断复位
+ *     间接覆盖（ErrorCount、DeviceStatus）；
  *  4. 按 @p action 处理 DS_UPLOAD_FLAG 与诊断。
  *
  * 重复请求会覆盖前一个待执行动作（只保留最后一次），并**重新计时**——新的那次

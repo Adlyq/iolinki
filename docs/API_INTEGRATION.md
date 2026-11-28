@@ -778,7 +778,8 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 | --- | --- | --- |
 | `STORAGE` + `IOLINK_OD_STORAGE_DS` | `iolink_ds_factory_reset()`（`data_storage.c`） | 标量 `scalar_default`，字节串 `block_default` |
 | `STORAGE` + `IOLINK_OD_STORAGE_VOLATILE` | `iolink_od_reset_app()`（`od.c`） | 标量 `scalar_default`；字节串只把长度置 0 |
-| `HANDLER` 后端、内建处理器表项 | `iolink_od_app_t::reset`（应用） | 只存在于应用实现里 |
+| `HANDLER` 后端 | `iolink_od_app_t::reset`（应用） | 只存在于应用实现里 |
+| 内建处理器表项（`< 0x0040`） | ISDU 命令路径的复位步骤 | 见下：应用表无权占用这些索引，钩子碰不到 |
 
 前两段都走统一写路径，因此每条被复位表项的 `on_change` 会触发一次（应用靠它落盘）。
 但要注意两处的默认值处理并不相同：
@@ -797,8 +798,9 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 ```c
 static iolink_result_t app_od_reset(iolink_app_t* self, const iolink_od_app_t* app)
 {
-    /* 只剩 HANDLER 后端与内建处理器表项：库不知道它们的默认值。
-     * VOLATILE 标量/字节串已由 iolink_od_reset_app() 处理。 */
+    /* 只剩 HANDLER 后端：库不知道它们的默认值。
+     * VOLATILE 标量/字节串已由 iolink_od_reset_app() 处理；内建处理器表项由
+     * ISDU 命令路径的复位步骤处理，应用表无权占用那些索引，钩子碰不到。 */
     ...
     return iolink_result_ok(0U);
 }
