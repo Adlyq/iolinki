@@ -348,6 +348,14 @@ const uint8_t* IOLINK_NULLABLE iolink_ds_get_image(iolink_ds_ctx_t* ctx,
  * 复位走统一写路径，应用通过各表项的 `on_change` 收到“已复位、请落盘”通知；
  * 库本身不写 NVM。
  *
+ * 复位**优先于任何在途传输**：先中止块传输（上传与下载都算，Table 101 的
+ * "Block Parameter transfer = Discard"），再写默认值。结束后按与上报/上传同源
+ * 的路径重建 `image_len` 与 `current_checksum`，因此 `Data_Storage_Size`
+ * （0x0003 子索引 3）报告的是**复位后**参数集的大小。
+ *
+ * 参数集放不进镜像（超过 `IOLINK_DS_IMAGE_MAX`）时返回负值且**不**更新校验和
+ * ——给不出可信的大小/校验和就显式失败，不写一个与空参数集无法区分的 0。
+ *
  * 按表项顺序逐项处理：某个表项的编码或写入失败时记录第一个错误并继续
  * 处理其余表项，因此失败之前已经生效的表项保持复位值，失败之后的表项
  * 仍会尽力复位。全部处理完后返回第一个错误码（正值是 ISDU ErrorCode，

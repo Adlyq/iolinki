@@ -780,10 +780,19 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 | `STORAGE` + `IOLINK_OD_STORAGE_VOLATILE` | `iolink_od_reset_app()`（`od.c`） | 标量 `scalar_default`；字节串只把长度置 0 |
 | `HANDLER` 后端、内建处理器表项 | `iolink_od_app_t::reset`（应用） | 只存在于应用实现里 |
 
-前两段都走统一写路径，因此每条被复位表项的 `on_change` 会触发一次（应用靠它落盘），
-但**不**经过 `validate`、也不判 `range_min`/`range_max`：默认值是构造期常量，不是
-主站送来的待审输入。字节串不恢复具体内容，因为表项里的 `block_len` 是容量上限而不是
-默认值长度，库无从知道默认内容多长；需要默认字节的应用在 `reset` 钩子里写。
+前两段都走统一写路径，因此每条被复位表项的 `on_change` 会触发一次（应用靠它落盘）。
+但要注意两处的默认值处理并不相同：
+
+- DS 集合（第一行）是主站可备份/恢复的参数集，字节串的默认内容由 `block_default` 给出，
+  长度就是 `block_len`；复位前会先中止在途块传输（上传与下载都算），结束后重建
+  `Data_Storage_Size` 与 `Parameter_Checksum`。
+- `VOLATILE` 表项（第二行）的字节串只把长度置 0——`block_len` 是容量上限而不是默认值
+  长度，库无从知道默认内容多长；需要默认字节的应用在 `reset` 钩子里写。
+
+两段都**跳过应用自己的 `validate` 钩子**（默认值是构造期常量，不是主站送来的待审输入），
+但 datatype codec 的长度与范围检查仍然生效，因此默认值越界的表项会让复位失败——
+`IOLINK_FEATURE_VALIDATE` 开启时这种表在初始化自检阶段就会被
+`OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝。
 
 ```c
 static iolink_result_t app_od_reset(iolink_app_t* self, const iolink_od_app_t* app)

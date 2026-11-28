@@ -1,6 +1,6 @@
 {
   "allocators": [],
-  "combined": 1408,
+  "combined": 1384,
   "flags": "-std=c99 -Os -fstack-usage -fcallgraph-info=su",
   "indirect_call_functions": [
     "device_pump_delay_ms",
@@ -79,7 +79,7 @@
     "iolink_dll_on_rx_timeout",
     "iolink_dll_on_stack_tick"
   ],
-  "main_max": 896,
+  "main_max": 872,
   "main_path": [
     "iolink_device_process",
     "iolink_dll_process",
@@ -90,7 +90,6 @@
     "iolink_ds_apply_image",
     "iolink_ds_build_image",
     "iolink_ds_serialize",
-    "src/data_storage.c:ds_serialize_entries.constprop.0",
     "src/data_storage.c:ds_params_get.part.0",
     "iolink_od_read_value",
     "iolink_od_encode"

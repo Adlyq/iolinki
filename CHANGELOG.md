@@ -187,6 +187,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is moved back to `upload_held`.
 - SystemCommand 0x80-0x83 discard an active block transfer before the response
   (Table 101).
+- `iolink_ds_factory_reset()` aborts any block transfer before restoring
+  (Table 101: "Block Parameter transfer = Discard" applies to uploads as well
+  as downloads), then rebuilds `image_len` and `current_checksum` through the
+  same serialization the reported size and the upload image use. `0x0003`
+  subindex 3 (Data_Storage_Size) and subindex 4 (Parameter_Checksum) therefore
+  describe the reset parameter set. A parameter set that does not fit
+  `IOLINK_DS_IMAGE_MAX` makes the call fail rather than publish a checksum of 0,
+  which cannot be told apart from an empty set.
 - `iolink_ds_factory_reset()` restores only `IOLINK_OD_BACKEND_STORAGE`
   entries; `IOLINK_OD_BACKEND_HANDLER` entries keep their runtime value and are
   restored by the application from

@@ -428,15 +428,32 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
             first_error = (written.code > 0) ? (int) written.code : -1;
         }
     }
-    /* 参数已变：刷新本地校验和，使 `0x0003 Parameter_Checksum` 立刻反映
-     * 复位后的参数集。
+    /* 参数集已确定：按与上报/上传**同源**的路径重建大小与校验和。
      *
-     * 这里**不能**用 `iolink_ds_refresh()`：它在有暂存镜像时会把序列化结果
-     * 写进那个缓冲并抬高 `image_len`，而该缓冲同时是下载暂存——复位刚把
-     * 暂存丢弃，再填进去会让"暂存已清空"的状态失真。只更新校验和即可。 */
-    uint32_t checksum = 0U;
-    (void) ds_serialize_entries(ctx, NULL, 0U, IOLINK_OD_STORAGE_DS, &checksum);
-    ctx->current_checksum = checksum;
+     * 不能用 `ds_serialize_entries(ctx, NULL, 0U, ...)`：它的只统计分支按
+     * `IOLINK_DS_STREAM_CHUNK`（32 字节）分块读值，超长参数会被截断成 0 长度
+     * 记录，算出的校验和与上传镜像不一致。也不能用 `iolink_ds_refresh()`：
+     * 它丢弃返回值，失败时只能留下一个假的 0。
+     *
+     * 复位已丢弃在途下载，因此这里写进缓冲的是**复位后**的参数集。
+     * `iolink_ds_serialize()` 同时更新 `image_len` 与 `current_checksum`，
+     * `Data_Storage_Size`（0x0003/3）因此仍报告真实大小，而不是 0。 */
+    int measured;
+    if ((ctx->image != NULL) && (ctx->image_size > 0U)) {
+        measured = iolink_ds_serialize(ctx, ctx->image, ctx->image_size);
+    }
+    else {
+        /* 没有绑定工作区：退到只统计的序列化。它与同一构建里的上报口径一致，
+         * 因此大小与校验和仍然自洽。 */
+        measured = iolink_ds_serialize(ctx, NULL, 0U);
+    }
+    ctx->image_valid = false;
+    if (measured < 0) {
+        /* 参数集放不进镜像：给不出可信的大小与校验和。显式失败，而不是把
+         * `current_checksum` 留成 0（0 与"空参数集"不可区分）。已生效的表项
+         * 不回滚，与上面逐项继续的取舍一致。 */
+        return (first_error != 0) ? first_error : measured;
+    }
     return first_error;
 }
 

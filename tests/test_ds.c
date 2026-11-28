@@ -584,6 +584,28 @@ static void test_ds_factory_reset_continues_after_failure(void** state)
 }
 
 /**
+ * @brief 上传进行中调用复位：状态收敛到 IDLE。
+ *
+ * Table 101 的 "Block Parameter transfer = Discard" 对上传同样成立。0x82/0x83
+ * 在调用复位前会自行 abort，但直接调用 `iolink_ds_factory_reset()` 的路径
+ * （设备层延迟复位）没有那一步。
+ */
+static void test_ds_factory_reset_discards_active_upload(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+
+    test_env_init(&g_test_env, NULL);
+    test_env_reset_params(&g_test_env);
+    iolink_ds_init(&ds);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+
+    ds.state = IOLINK_DS_STATE_UPLOADING;
+    assert_int_equal(iolink_ds_factory_reset(&ds), 0);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+}
+
+/**
  * @brief 复位后本地校验和立刻反映新参数集，且不动下载暂存。
  *
  * `0x0003 Parameter_Checksum` 是主站判断"设备参数是否与我的一致"的唯一依据。
@@ -622,12 +644,17 @@ static void test_ds_factory_reset_refreshes_checksum_only(void** state)
     assert_int_equal(iolink_ds_factory_reset(&ds), 0);
     assert_int_equal(g_factory_plain_value, 7U);
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
-    assert_int_equal(ds.image_len, 0U);
 
-    /* 校验和已更新，且与"按新参数集重新序列化"的结果一致。 */
-    assert_int_not_equal(iolink_ds_checksum(&ds), before);
+    /* 复位后报告的大小描述的是**复位后的参数集**，不是暂存的字节数，
+     * 也不是 0：`Data_Storage_Size`（0x0003/3）直接读它。 */
     const uint32_t after_reset = iolink_ds_checksum(&ds);
-    assert_true(iolink_ds_serialize(&ds, NULL, 0U) >= 0);
+    assert_int_not_equal(after_reset, before);
+    assert_int_equal(ds.image_len, (size_t) iolink_ds_size(&ds));
+    assert_true(ds.image_len > 0U);
+
+    /* 与上传镜像同源的绑定缓冲路径必须给出同一个校验和：只统计的序列化会按
+     * 32 字节分块读值，超长参数被截断，两条路的校验和就会分叉。 */
+    assert_true(iolink_ds_build_image(&ds) > 0);
     assert_int_equal(iolink_ds_checksum(&ds), after_reset);
 }
 
@@ -1501,6 +1528,7 @@ int main(void)
         cmocka_unit_test(test_ds_factory_reset_skips_handler_entries),
         cmocka_unit_test(test_ds_factory_reset_continues_after_failure),
         cmocka_unit_test(test_ds_factory_reset_refreshes_checksum_only),
+        cmocka_unit_test(test_ds_factory_reset_discards_active_upload),
         cmocka_unit_test(test_ds_entry_block_len_bounds_value),
         cmocka_unit_test(test_ds_download_end_error_classification),
         cmocka_unit_test(test_ds_download_end_without_staging_buffer),

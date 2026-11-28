@@ -804,7 +804,14 @@ static void test_factory_reset_discards_active_download(void** state)
         iolink_isdu_process(&ctx);
         assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
         assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
-        assert_int_equal(ds.image_len, 0U);
+        /* 暂存被丢弃：被 stage 的标签没有落盘（回到默认的空值）。
+         * 大小与校验和描述的是复位后的参数集，所以不再是 0。 */
+        uint8_t tag[8] = {0U};
+        assert_int_equal(test_params_read(test_env_params(&g_test_env), IOLINK_IDX_APPLICATION_TAG,
+                                          0U, tag, sizeof(tag))
+                             .len,
+                         0);
+        assert_true(ds.image_len > 0U);
         assert_false(ds.ds_upload_flag);
         assert_false(ds.upload_event_pending);
         assert_false(iolink_events_pending(&events));
