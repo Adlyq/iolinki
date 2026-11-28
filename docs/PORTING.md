@@ -254,8 +254,10 @@ void iolink_critical_exit(iolink_critical_state_t state)
   部分 port 上并不存在）；
 - `IOLINK_ATOMIC_LOAD_IMPL` / `IOLINK_ATOMIC_STORE_IMPL`：`__atomic_load_n` 的
   获取语义与 `__atomic_store_n` 的释放语义。库只做单次加载/存储，因此这里不需要、
-  也不该引入 `__atomic_fetch_*`；
-- `iolink_ms_to_ticks_ceil()`：向上取整的毫秒→tick 换算，见 RTOS 集成一节。
+  也不该引入 `__atomic_fetch_*`。
+
+毫秒→tick 的换算不在这个头文件里：它是调用方的调度策略，不是端口契约。RTOS
+集成一节给出一份可直接抄用的实现。
 
 使用前提是数据中断位于 `configMAX_SYSCALL_INTERRUPT_PRIORITY` 这一级，原因见下一节。
 
@@ -310,9 +312,9 @@ handler。绝不能让 Timer A 在 M-sequence 中间抢占数据泵。
 - `tests/test_port_capabilities.c` 在矩阵的 `ISR`（`host_default`）与 `SMP`
   （`host_smp_split`）行运行。`SINGLE` 只作为库行（`target_minimal`）构建，
   那里没有测试二进制。
-- `tests/test_pump_hooks_ceil.c` 用一份最小 FreeRTOS 桩验证上面那个端口头文件：
-  tick 换算边界、`IOLINK_PUMP_NOW`/`IOLINK_PUMP_FOREVER` 的映射，以及 token 的
-  "原样交回"。
+- `tests/test_port_freertos.c` 用一份最小 FreeRTOS 桩验证上面那个端口头文件：
+  `IOLINK_PORT_CONFIG_FILE` seam 确实接管、token 的"原样交回"与嵌套，以及发布字
+  宏在 `__atomic_*` 上的读写往返。
 - `tools/build_matrix.sh` 构建 `SINGLE` 与 `SMP` 档，并检查 `SINGLE` 的库归档里
   **没有未定义的 `iolink_critical_*` 符号**。
 - `./tools/gates.sh build test` 与 `./tools/gates.sh matrix` 是任何触及这些开关的
@@ -436,9 +438,9 @@ Linux 源；自己提供强符号平台钩子时也排除 `platform.c`，并提�
 #include "FreeRTOS.h"
 #include "task.h"
 #include "iolinki/device.h"
-#include "iolinki/port_freertos.h" /* token 临界区 + iolink_ms_to_ticks_ceil()；
-                                      整个构建还要 -DIOLINK_PORT_CONFIG_FILE，
-                                      让库的编译单元也走同一实现 */
+#include "iolinki/port_freertos.h" /* token 临界区；整个构建还要
+                                      -DIOLINK_PORT_CONFIG_FILE，让库的编译
+                                      单元也走同一实现 */
 
 static iolink_device_ctx_t g_ctx;
 static TaskHandle_t g_pump_task;
@@ -480,7 +482,7 @@ static void pump_task(void* arg)
 
         /* 2. 睡到"下一次必须调我"或外部中断唤醒。
          *    0 tick 的等待会让 ulTaskNotifyTake 立即返回，因此换算必须是向上取整。 */
-        (void) ulTaskNotifyTake(pdTRUE, iolink_ms_to_ticks_ceil(delay_ms));
+        (void) ulTaskNotifyTake(pdTRUE, pump_ms_to_ticks_ceil(delay_ms));
     }
 }
 
@@ -488,6 +490,29 @@ int main(void)
 {
     xTaskCreate(pump_task, "IOLink", 512U, NULL, 2U, &g_pump_task);
     vTaskStartScheduler();
+}
+```
+
+毫秒→tick 的换算是调用方的调度策略，库不提供 helper。可以照抄下面这份
+（放在你自己的端口代码里）：
+
+```c
+static TickType_t pump_ms_to_ticks_ceil(uint32_t delay_ms)
+{
+    if (delay_ms == IOLINK_PUMP_FOREVER) {
+        return portMAX_DELAY;
+    }
+    const uint64_t hz = (uint64_t) configTICK_RATE_HZ;
+    /* 先拆整秒与余数，避免 delay_ms * hz 在乘法处溢出。 */
+    uint64_t ticks = (uint64_t) (delay_ms / 1000U) * hz;
+    const uint32_t rest_ms = delay_ms % 1000U;
+    if (rest_ms != 0U) {
+        ticks += ((uint64_t) rest_ms * hz + 999U) / 1000U;
+    }
+    if (ticks == 0U) {
+        return (TickType_t) 1U;
+    }
+    return (ticks >= (uint64_t) portMAX_DELAY) ? portMAX_DELAY : (TickType_t) ticks;
 }
 ```
 
@@ -513,10 +538,10 @@ void USART2_IRQHandler(void) /* PHY 数据中断，优先级见上一节 */
 
 - **为什么不用 `pdMS_TO_TICKS()`**。它向下取整：`configTICK_RATE_HZ < 1000` 时
   `pdMS_TO_TICKS(1)` 为 0，`ulTaskNotifyTake(pdTRUE, 0)` 立即返回，把"按截止时间
-  睡眠"退化成忙等；`pdMS_TO_TICKS(0xFFFFFFFF)` 还会在乘法处溢出。
-  `iolink_ms_to_ticks_ceil()` 先摘出 `IOLINK_PUMP_FOREVER`（映射为
-  `portMAX_DELAY`），其余按 tick 向上取整且最少 1 个。你自己的端口配置头里如果
-  没有转发这个 helper，就按同样的规则自己写一份。
+  睡眠"退化成忙等；`pdMS_TO_TICKS(0xFFFFFFFF)` 还会在乘法处溢出。上面那份
+  `pump_ms_to_ticks_ceil()` 先摘出 `IOLINK_PUMP_FOREVER`（映射为
+  `portMAX_DELAY`），其余按 tick 向上取整且最少 1 个。它是调用方的策略，
+  所以库不提供——复制到自己工程里即可。
 - **返回值是上限建议，不是下限**。提前唤醒并再次调用永远安全，只是这一轮很可能
   又返回同一个值。因此不能用它做"必须恰好睡这么久"的假设。
 - **通知不能省**。主泵在无事可做时报 `IOLINK_PUMP_FOREVER`，之后再产生的任何

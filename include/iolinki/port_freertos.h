@@ -25,7 +25,7 @@
  * 在它之前包含。这样库仓库本身不引入 FreeRTOS 依赖，而应用仍然得到原生
  * 实现，而不是一份需要自己抄的示例。
  *
- * 它只提供三样东西：
+ * 它只提供两样东西：
  *
  *  1. `IOLINK_CRITICAL_ENTER/EXIT`：token 形式的 IRQ 屏蔽，取代
  *     `src/platform.c` 的弱默认实现。token 来自
@@ -34,7 +34,11 @@
  *     `xPortIsInsideInterrupt()`，它在部分 port 上不存在）。
  *  2. `IOLINK_ATOMIC_LOAD/STORE_IMPL`：真实的获取/释放语义，取代
  *     `volatile` + 全屏障。库仍然只用单次加载/存储，不引入读-改-写原子。
- *  3. `iolink_ms_to_ticks_ceil()`：向上取整的毫秒→tick 换算。
+ *
+ * 毫秒→tick 的换算**不在这里**：它是调用方的调度策略，不是端口契约。
+ * `docs/PORTING.md` 的 RTOS 集成一节给出参考写法，并说明为什么不能用
+ * `pdMS_TO_TICKS()`（向下取整会把 1 ms 变成 0 tick、`FOREVER` 会在乘法处
+ * 溢出）。
  *
  * @par 中断优先级前提
  *
@@ -105,45 +109,5 @@
 
 /** @brief 以释放语义写入发布字（此前的数据写入必须先完成）。 */
 #define IOLINK_ATOMIC_STORE_IMPL(word, value) __atomic_store_n((word), (value), __ATOMIC_RELEASE)
-
-/* -------------------------------------------------------------------------
- * 毫秒 → tick：向上取整
- * ------------------------------------------------------------------------- */
-
-/**
- * @brief 把"还有多少毫秒就该再调一次主泵"换算成 tick 数。
- *
- * @param delay_ms `iolink_device_process()` 的返回值：`IOLINK_PUMP_NOW`（0）、
- *                 相对毫秒数，或 `IOLINK_PUMP_FOREVER`。
- * @return 传给 `ulTaskNotifyTake()` / `xTaskNotifyWait()` 的 timeout。
- *         `IOLINK_PUMP_FOREVER` 映射为 `portMAX_DELAY`；其余按 tick 向上取整，
- *         且最小为 1，避免 0 tick 变成忙等。
- *
- * @note 这个函数是纯计算，不读时钟，可以在任何上下文调用。
- */
-static inline TickType_t iolink_ms_to_ticks_ceil(uint32_t delay_ms)
-{
-    if (delay_ms == 0U) {
-        return (TickType_t) 0U;
-    }
-    if (delay_ms == 0xFFFFFFFFU) {
-        return portMAX_DELAY;
-    }
-
-    const uint32_t hz = (uint32_t) configTICK_RATE_HZ;
-    /* 先拆成整秒与余数，避免 delay_ms * hz 在 32 位乘法处溢出。 */
-    uint64_t ticks = ((uint64_t) (delay_ms / 1000U)) * (uint64_t) hz;
-    const uint32_t rest_ms = delay_ms % 1000U;
-    if (rest_ms != 0U) {
-        ticks += ((uint64_t) rest_ms * (uint64_t) hz + 999U) / 1000U;
-    }
-    if (ticks == 0U) {
-        return (TickType_t) 1U;
-    }
-    if (ticks >= (uint64_t) portMAX_DELAY) {
-        return portMAX_DELAY;
-    }
-    return (TickType_t) ticks;
-}
 
 #endif /* IOLINK_PORT_FREERTOS_H */

@@ -7,15 +7,14 @@
  */
 
 /**
- * @file test_pump_hooks_ceil.c
- * @brief `iolink_ms_to_ticks_ceil()` 的换算边界。
+ * @file test_port_freertos.c
+ * @brief 可选 `include/iolinki/port_freertos.h` 的契约。
  *
- * 这个 helper 只有在启用 `include/iolinki/port_freertos.h` 的 FreeRTOS 端口里
- * 才会被用到；它必须对 `IOLINK_PUMP_NOW` / `IOLINK_PUMP_FOREVER` 和
- * `configTICK_RATE_HZ` 不是 1000 整数倍的情况都给出正确结果，否则
- * "按截止时间睡眠"会退化成忙等或睡过头。
+ * 这个头文件只负责两件事：把临界区换成 FreeRTOS 的 token 形式，以及给发布字
+ * 提供真实的获取/释放语义。毫秒→tick 换算**不在这里**——那是调用方的调度
+ * 策略，参考写法见 docs/PORTING.md。
  *
- * 本文件用一份最小的 FreeRTOS 桩来驱动它，不引入 FreeRTOS 依赖。
+ * 本文件用一份最小的 FreeRTOS 桩驱动它，不引入 FreeRTOS 依赖。
  */
 
 #include <stdarg.h>
@@ -78,46 +77,10 @@ static void test_port_config_seam_took_over(void** state)
     assert_int_equal(IOLINK_PLATFORM_CRITICAL_READY, 1);
 }
 
-static void test_now_maps_to_zero(void** state)
-{
-    (void) state;
-    /* 0 = 立即再调一次主泵：0 tick 让 ulTaskNotifyTake 马上返回。 */
-    assert_int_equal(iolink_ms_to_ticks_ceil(IOLINK_PUMP_NOW), (TickType_t) 0);
-}
-
-static void test_forever_maps_to_max_delay(void** state)
-{
-    (void) state;
-    /* 必须先判 FOREVER：pdMS_TO_TICKS(0xFFFFFFFF) 会在乘法处溢出。 */
-    assert_int_equal(iolink_ms_to_ticks_ceil(IOLINK_PUMP_FOREVER), portMAX_DELAY);
-}
-
-static void test_ceil_never_rounds_to_zero(void** state)
-{
-    (void) state;
-    /* 1 ms 在 1024 Hz 下是 1.024 tick：向下取整会得到 0（忙等），
-     * 向上取整必须是 2。 */
-    assert_int_equal(iolink_ms_to_ticks_ceil(1U), (TickType_t) 2);
-}
-
-static void test_exact_multiple_is_not_inflated(void** state)
-{
-    (void) state;
-    /* 1000 ms @1024 Hz = 1024 tick，没有余数，不得多给一个 tick。 */
-    assert_int_equal(iolink_ms_to_ticks_ceil(1000U), (TickType_t) 1024);
-}
-
-static void test_large_delay_saturates_instead_of_overflowing(void** state)
-{
-    (void) state;
-    /* 0xFFFFFFFE ms 换算后会超过 portMAX_DELAY：必须饱和，不能回绕成小值。 */
-    assert_int_equal(iolink_ms_to_ticks_ceil(0xFFFFFFFEU), portMAX_DELAY);
-}
-
+/** @brief 端口的 token 实现必须把 enter 拿到的屏蔽状态原样交回 exit。 */
 static void test_critical_section_token_roundtrip(void** state)
 {
     (void) state;
-    /* 端口的 token 实现必须把 enter 拿到的屏蔽状态原样交回 exit。 */
     g_mask_set_count = 0U;
     g_mask_clear_count = 0U;
     g_mask_value = 0x3U;
@@ -131,16 +94,46 @@ static void test_critical_section_token_roundtrip(void** state)
     assert_int_equal(g_mask_value, (UBaseType_t) 0x3U);
 }
 
+/** @brief 嵌套：每个 token 各自记住进入时的屏蔽状态，退出时写回自己的快照。 */
+static void test_critical_section_token_nests(void** state)
+{
+    (void) state;
+    g_mask_value = 0x1U;
+
+    const iolink_critical_state_t outer = IOLINK_CRITICAL_ENTER();
+    assert_int_equal(outer, (iolink_critical_state_t) 0x1U);
+
+    /* 内层看到的是外层屏蔽后的状态，它自己的快照因此不同。 */
+    g_mask_value = 0x2U;
+    const iolink_critical_state_t inner = IOLINK_CRITICAL_ENTER();
+    assert_int_equal(inner, (iolink_critical_state_t) 0x2U);
+
+    IOLINK_CRITICAL_EXIT(inner);
+    assert_int_equal(g_mask_value, (UBaseType_t) 0x2U);
+    IOLINK_CRITICAL_EXIT(outer);
+    assert_int_equal(g_mask_value, (UBaseType_t) 0x1U);
+}
+
+/** @brief 发布字宏建立在 `__atomic_*` 上，读写往返必须保序保值。 */
+static void test_publish_word_roundtrip(void** state)
+{
+    (void) state;
+    volatile IOLINK_ATOMIC_UINT_T word = 0U;
+
+    iolink_atomic_store(&word, (IOLINK_ATOMIC_UINT_T) 0x5AU);
+    assert_int_equal(iolink_atomic_load(&word), (IOLINK_ATOMIC_UINT_T) 0x5AU);
+
+    iolink_atomic_store(&word, (IOLINK_ATOMIC_UINT_T) 0xA5U);
+    assert_int_equal(iolink_atomic_load(&word), (IOLINK_ATOMIC_UINT_T) 0xA5U);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_port_config_seam_took_over),
-        cmocka_unit_test(test_now_maps_to_zero),
-        cmocka_unit_test(test_forever_maps_to_max_delay),
-        cmocka_unit_test(test_ceil_never_rounds_to_zero),
-        cmocka_unit_test(test_exact_multiple_is_not_inflated),
-        cmocka_unit_test(test_large_delay_saturates_instead_of_overflowing),
         cmocka_unit_test(test_critical_section_token_roundtrip),
+        cmocka_unit_test(test_critical_section_token_nests),
+        cmocka_unit_test(test_publish_word_roundtrip),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

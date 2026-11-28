@@ -221,11 +221,11 @@ The pump contract has three dedicated binaries, split by what they can observe:
 | --- | --- | --- |
 | `test_pump_schedule` | `iolink_device_process()` return value: every "has work" source reports `IOLINK_PUMP_NOW`, every deadline merges into the earliest relative ms, the `t_PD`/`T_WU`/SIO gates report their window's remainder instead of `NOW`/`FOREVER`, an uninitialised context and a missing `T_DSIO` report `FOREVER`, sub-millisecond rounds up to 1, and both `idle_timeout_ms = 0` and `fault_poll_ms = 0` (the defaults) add no deadline | any (device harness) |
 | `test_pump_request` | `iolink_device_process_isr()` return value: a valid frame, a corrupt frame, a frame-level length reject, a plan miss and Timer A expiry report `true`; an empty pump, a pure TX octet step, a staged-reply-only entry and an uninitialised context report `false`; the flag is cleared per entry | `BYTE_ONLY` (the FRAME PHY never produces the per-octet steps these cases pin) |
-| `test_pump_hooks_ceil` | `iolink_ms_to_ticks_ceil()` and the critical-section token round-trip of the optional `include/iolinki/port_freertos.h`, driven by a minimal FreeRTOS stub: `NOW` → 0 ticks, `FOREVER` → `portMAX_DELAY`, ceil never rounds to 0, an exact multiple is not inflated, a huge delay saturates instead of overflowing | n/a (no library) |
+| `test_port_freertos` | The optional `include/iolinki/port_freertos.h`, driven by a minimal FreeRTOS stub: the `IOLINK_PORT_CONFIG_FILE` seam actually takes over (`IOLINK_PLATFORM_CRITICAL_READY == 1`), the token critical section returns and restores the saved mask and nests correctly, and the publish-word macros round-trip through `__atomic_*` | n/a (no library) |
 
 `test_pump_request` is `BYTE_ONLY`: under `IOLINK_TEST_TRANSPORT=FRAME` it is
 not built and the configure log lists it as a skipped BYTE-only target.
-`test_pump_hooks_ceil` is built `NO_IOLINKI` against `tests/mocks/freertos`, so
+`test_port_freertos` is built `NO_IOLINKI` against `tests/mocks/freertos`, so
 the FreeRTOS port header is compiled without a FreeRTOS dependency, and it
 enables the header through the real `IOLINK_PORT_CONFIG_FILE` seam rather than
 a `-D`, so the takeover path itself is compiled.

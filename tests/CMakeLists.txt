@@ -158,7 +158,7 @@ iolink_test(NAME test_timer_table SOURCES test_timer_table.c
         CMOCKA NO_HELPERS)
 # 可选 FreeRTOS 端口的毫秒→tick 换算与临界区 token 往返（用最小 FreeRTOS 桩，
 # 不引入 FreeRTOS 依赖）。
-iolink_test(NAME test_pump_hooks_ceil SOURCES test_pump_hooks_ceil.c
+iolink_test(NAME test_port_freertos SOURCES test_port_freertos.c
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/mocks/freertos
         CMOCKA NO_HELPERS NO_IOLINKI)
 # ISR 返回值：每一次产生主上下文工作的进入都必须报 true，空泵/纯 TX 必须报

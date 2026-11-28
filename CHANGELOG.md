@@ -28,13 +28,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `include/iolinki/port_freertos.h` is an optional FreeRTOS port header, enabled
   through the existing `IOLINK_PORT_CONFIG_FILE` seam. It carries no FreeRTOS
   include of its own (the application includes `FreeRTOS.h` first) and provides
-  a token critical section via `portSET_INTERRUPT_MASK_FROM_ISR()`,
+  a token critical section via `portSET_INTERRUPT_MASK_FROM_ISR()` and
   acquire/release publish-word semantics via `__atomic_*` (still load/store
-  only, no read-modify-write, so ARMv6-M and RV32I remain supported), and
-  `iolink_ms_to_ticks_ceil()`. The ceiling helper exists because
-  `pdMS_TO_TICKS()` truncates -- 1 ms at `configTICK_RATE_HZ < 1000` becomes 0
-  ticks and turns "sleep until the deadline" into a spin -- and overflows on
-  `IOLINK_PUMP_FOREVER`.
+  only, no read-modify-write, so ARMv6-M and RV32I remain supported).
+  Millisecond-to-tick conversion is **not** part of it: that is the caller's
+  scheduling policy, not a port contract, and the porting guide gives a
+  reference implementation (until you have one, remember `pdMS_TO_TICKS()`
+  truncates -- 1 ms at `configTICK_RATE_HZ < 1000` becomes 0 ticks and turns
+  "sleep until the deadline" into a spin -- and overflows on
+  `IOLINK_PUMP_FOREVER`).
 - `iolink_dll_stats_t` gains `pump_spins`.
 
 ### Changed (critical section takes a token)

@@ -118,8 +118,11 @@ token 必须是**值**（Cortex-M 的 PRIMASK/BASEPRI 快照、FreeRTOS
 它不包含 FreeRTOS 头（`FreeRTOS.h` / `task.h` 必须先由应用包含），通过
 `IOLINK_PORT_CONFIG_FILE` 或自行 include 启用，把 `enter/exit` 映射到
 `portSET_INTERRUPT_MASK_FROM_ISR()` / `portCLEAR_INTERRUPT_MASK_FROM_ISR()`，并顺带
-提供获取/释放语义的发布字宏与向上取整的 `iolink_ms_to_ticks_ceil()`。它要求数据中断
-位于 `configMAX_SYSCALL_INTERRUPT_PRIORITY` 这一级或更低，否则屏蔽不到数据中断。
+提供获取/释放语义的发布字宏。它要求数据中断位于
+`configMAX_SYSCALL_INTERRUPT_PRIORITY` 这一级或更低，否则屏蔽不到数据中断。
+
+毫秒→tick 的换算不在这个头里：它是调用方的调度策略，参考实现见
+[PORTING](PORTING.md) 的 RTOS 集成一节。
 
 实现必须可嵌套（`exit` 恢复对应 `enter` 保存的屏蔽状态），并能在 ISR 双泵下保护库
 实际取锁的短操作：诊断条件表的 `isr_pulse` 消费与整表复位、
@@ -1324,7 +1327,6 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/port.h` | `iolink_platform_critical_sections_ready()` | 探测平台是否提供了真正的临界区钩子。 |
 | `include/iolinki/port.h` | `iolink_atomic_load()` | 以获取语义读取发布字。 |
 | `include/iolinki/port.h` | `iolink_atomic_store()` | 以释放语义写入发布字。 |
-| `include/iolinki/port_freertos.h` | `iolink_ms_to_ticks_ceil()` | 把"还有多少毫秒就该再调一次主泵"换算成 tick 数。 |
 | `include/iolinki/result.h` | `iolink_result_ok()` | 构造成功结果。 |
 | `include/iolinki/result.h` | `iolink_result_error()` | 构造错误结果（负值内部错误或正值 ISDU ErrorCode）。 |
 | `include/iolinki/result.h` | `iolink_result_succeeded()` | 结果是否成功。 |
