@@ -707,7 +707,6 @@ uint32_t phy_l6362a_time_ms(void)
 const iolink_phy_api_t* phy_l6362a_raw_get(void)
 {
     static const iolink_phy_api_t api = {
-        .self = NULL,
         .init = l6362_init,
         .set_mode = l6362_set_mode,
     /* ISR-path PHY: the library owns framing/protocol and calls these. */

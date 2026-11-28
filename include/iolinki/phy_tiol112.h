@@ -37,9 +37,16 @@ typedef struct
     bool (*IOLINK_NULLABLE read_nfault)(iolink_tiol112_board_t* IOLINK_NULLABLE board);
 } iolink_tiol112_io_t;
 
+/**
+ * @brief TIOL112 驱动的类型化状态。
+ *
+ * 驱动不实现 `iolink_phy_api_t`：PHY 回调的 `self` 是应用实例，驱动无法
+ * 从中还原自己的状态，也不得强转。板级适配器把本结构作为**应用组合对象
+ * 的一个成员**（偏移任意），在自己的 vtable 回调里从应用实例找到组合对象，
+ * 再把本结构的地址交给下面的类型化操作。
+ */
 typedef struct
 {
-    iolink_phy_api_t phy;
     iolink_tiol112_io_t io;
     iolink_phy_mode_t mode;
     uint32_t baud;
@@ -48,10 +55,17 @@ typedef struct
     bool initialized;
 } iolink_tiol112_ctx_t;
 
-/* 复制 IO 回调；driver 和 io.user 的生命周期必须长于设备。
-   初始化后 vtable 的 `self` 恒为该 driver，回调里的 `self` 不会是 NULL。 */
+/* 复制 IO 回调；driver 与 io.board 的生命周期必须长于设备。 */
 int iolink_phy_tiol112_init(iolink_tiol112_ctx_t* driver, const iolink_tiol112_io_t* io);
-const iolink_phy_api_t* IOLINK_NULLABLE iolink_phy_tiol112_get(iolink_tiol112_ctx_t* driver);
+
+/* 类型化驱动操作。板级适配器的 PHY 回调按需调用其中之一：
+ * - initialize / set_mode / set_cq_line / detect_wakeup 与 vtable 钩子一一对应；
+ * - 传输钩子（rx/tx/int_active/...）由适配器自己实现，驱动不参与。 */
+int iolink_phy_tiol112_initialize(iolink_tiol112_ctx_t* driver);
+void iolink_phy_tiol112_set_mode(iolink_tiol112_ctx_t* driver, iolink_phy_mode_t mode);
+void iolink_phy_tiol112_set_cq_line(iolink_tiol112_ctx_t* driver, uint8_t state);
+int iolink_phy_tiol112_detect_wakeup(iolink_tiol112_ctx_t* driver);
+
 /* 聚合 NFAULT：欠压、温度或短路。不推断原因。
  * 有效时返回 1，无故障返回 0，未初始化或引脚不可用时返回 -1。 */
 int iolink_phy_tiol112_fault(const iolink_tiol112_ctx_t* driver);

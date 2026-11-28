@@ -251,7 +251,6 @@ static uint8_t plan_int_active(iolink_app_t* IOLINK_NULLABLE self)
 }
 
 static const iolink_phy_api_t s_phy = {
-    .self = (iolink_app_t * IOLINK_NULLABLE) & s_dll,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
     .rx_frame = plan_rx_frame,
 #else
@@ -269,7 +268,6 @@ static const iolink_phy_api_t s_phy = {
 
 /** @brief 只收不发的 PHY（用于"计划命中但无法执行"的兜底路径）。 */
 static const iolink_phy_api_t s_phy_rx_only = {
-    .self = (iolink_app_t * IOLINK_NULLABLE) & s_dll,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
     .rx_frame = plan_rx_frame,
 #else

@@ -331,7 +331,6 @@ static void bind_test_identity(iolink_dll_main_t* main)
 static void init_ctx(iolink_dll_ctx_t* dll, iolink_app_t* const * cell)
 {
     iolink_dll_main_t* const main = test_dll_main(dll);
-    g_phy.self = (iolink_app_t * IOLINK_NULLABLE) dll;
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
     g_phy.rx_frame = rx_frame;
 #else
@@ -416,7 +415,6 @@ static void make_type0(uint8_t mc, uint8_t* frame, size_t len)
 static void init_type0_ctx(iolink_dll_ctx_t* dll, iolink_app_t* const * cell)
 {
     iolink_dll_main_t* const main = test_dll_main(dll);
-    g_phy.self = (iolink_app_t * IOLINK_NULLABLE) dll;
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
     g_phy.rx_frame = rx_frame;
 #else

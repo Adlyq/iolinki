@@ -196,7 +196,6 @@ static void mock_request_service(iolink_app_t* IOLINK_NULLABLE self)
 }
 
 static iolink_phy_api_t g_phy = {
-    .self = NULL,
     .rx_frame = mock_rx_frame,
     .tx_frame = mock_tx_frame,
     .tx_busy = mock_tx_busy,
@@ -218,7 +217,6 @@ static void feed_process_read(void)
 
 static void init_ctx(iolink_dll_ctx_t* dll, iolink_app_t* const * cell)
 {
-    g_phy.self = (iolink_app_t * IOLINK_NULLABLE) dll;
     const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = cell};
     assert_int_equal(iolink_dll_init(&dll->main, &dll->isr, &g_phy, &clock), IOLINK_DLL_INIT_OK);
     dll->main.phy_mode = IOLINK_PHY_MODE_SDCI;
@@ -345,7 +343,6 @@ static void init_device_ctx(iolink_device_ctx_t* ctx, iolink_stack_config_t* sta
     stack->od_width = 1U;
     stack->pd_in_len = 2U;
     stack->pd_out_len = 0U;
-    g_phy.self = (iolink_app_t * IOLINK_NULLABLE) ctx;
     cfg.stack = stack;
     cfg.phy = &g_phy;
     cfg.app = &device_app;

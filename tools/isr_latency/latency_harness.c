@@ -140,7 +140,6 @@ static uint8_t lat_int_active(iolink_app_t* self)
 }
 
 static const iolink_phy_api_t s_phy = {
-    .self = (iolink_app_t*) &s_dll,
     .rx_octet = lat_rx_octet,
     .tx_octet = lat_tx_octet,
     .tx_done = lat_tx_done,

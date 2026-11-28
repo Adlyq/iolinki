@@ -110,12 +110,18 @@ interrupt-to-main-loop-to-EN path with a scope before claiming validation.
 
 Provide the callbacks the board implements in `iolink_tiol112_io_t` (every member
 is optional; NULL means the board does not offer that signal), then call
-`iolink_phy_tiol112_init()` and pass `*iolink_phy_tiol112_get()` to the device
-configuration. Callbacks receive the board state as `iolink_tiol112_board_t*`;
-define `struct iolink_tiol112_board` in the board translation unit, or leave
-`io.board` NULL for a single-instance adapter. Driver storage, board state and
-device configuration must all outlive the device context;
-`reference_device_init()` shows the lifetime and the application layer.
+`iolink_phy_tiol112_init()` and drive its typed operations from your own
+`iolink_phy_api_t` adapter. Callbacks receive the board state as
+`iolink_tiol112_board_t*`; define `struct iolink_tiol112_board` in the board
+translation unit, or leave `io.board` NULL for a single-instance adapter.
+
+The PHY vtable carries no driver context: every hook receives the application
+instance (`iolink_device_app_t::self`). This example therefore gives the library
+its composite `board_device_t` and lets the adapter call
+`iolink_phy_tiol112_initialize()` / `_set_mode()` / `_set_cq_line()` /
+`_detect_wakeup()` on the driver member, which sits at any offset. Driver
+storage, board state and device configuration must all outlive the device
+context; `reference_device_init()` shows the lifetime and the application layer.
 
 The contract the adapter must satisfy beyond the pin table:
 

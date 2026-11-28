@@ -113,7 +113,7 @@ void dll_isr_start_staged_tx(iolink_dll_shared_t* ctx, uint8_t slot, uint8_t len
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     (void) has_cks; /* 整帧交付：CKS 已在暂存字节里 */
     if (ctx->c_phy->tx_frame != NULL) {
-        if (ctx->c_phy->tx_frame(ctx->c_phy->self, ctx->m_isr_tx_payload[slot], len) != 0) {
+        if (ctx->c_phy->tx_frame(dll_app_self(ctx), ctx->m_isr_tx_payload[slot], len) != 0) {
             IOLINK_LOG_ISR_WARN(&ctx->c_log, "tx_frame failed: len=%u", (unsigned) len);
             /* 由 SINGLE 档主泵与 ISR 泵共享：将丢弃归属到
              * 正在运行的上下文，使 SPLIT 计数器保持精确。 */
@@ -183,7 +183,7 @@ void dll_isr_tx_step(iolink_dll_shared_t* ctx)
 
     if (ctx->b_isr_tx_idx < len) {
         const uint8_t octet = ctx->c_isr->isr_tx_base[ctx->b_isr_tx_idx];
-        (void) ctx->c_phy->tx_octet(ctx->c_phy->self, octet);
+        (void) ctx->c_phy->tx_octet(dll_app_self(ctx), octet);
         if (has_cks != 0U) {
             ctx->c_isr->isr_tx_acc = (uint8_t) (ctx->c_isr->isr_tx_acc ^ octet);
         }
@@ -192,15 +192,15 @@ void dll_isr_tx_step(iolink_dll_shared_t* ctx)
     else if ((has_cks != 0U) && (ctx->b_isr_tx_idx == len)) {
         /* 负载完成：输出 CKS = flags | checksum6(acc ^ flags)。 */
         const uint8_t cks = dll_reply_cks(ctx->c_isr->isr_tx_acc, ctx->c_isr->isr_tx_flags);
-        (void) ctx->c_phy->tx_octet(ctx->c_phy->self, cks);
+        (void) ctx->c_phy->tx_octet(dll_app_self(ctx), cks);
         ctx->b_isr_tx_idx++;
     }
     else {
         if (ctx->c_phy->tx_done != NULL) {
-            ctx->c_phy->tx_done(ctx->c_phy->self);
+            ctx->c_phy->tx_done(dll_app_self(ctx));
         }
         if (ctx->c_phy->stack_timer_start != NULL) {
-            ctx->c_phy->stack_timer_start(ctx->c_phy->self); /* 帧结束 -> Timer B */
+            ctx->c_phy->stack_timer_start(dll_app_self(ctx)); /* 帧结束 -> Timer B */
         }
         ctx->b_isr_tx_active = 0U;
         /* TX BYTE：回复已完成，因此 ISR 租用的 PD-in 槽位
@@ -341,7 +341,7 @@ static uint8_t dll_isr_status_flags(const iolink_dll_shared_t* ctx, IOLINK_ATOMI
 static void dll_isr_send_staged(iolink_dll_shared_t* ctx, uint8_t slot, uint8_t len, uint8_t flags)
 {
     if (ctx->c_phy->response_timer_stop != NULL) {
-        ctx->c_phy->response_timer_stop(ctx->c_phy->self); /* 回复开始 -> 停止 t_A */
+        ctx->c_phy->response_timer_stop(dll_app_self(ctx)); /* 回复开始 -> 停止 t_A */
     }
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_FRAME
     /* 短回复：第一个八位组一移入
@@ -357,7 +357,7 @@ static void dll_isr_send_staged(iolink_dll_shared_t* ctx, uint8_t slot, uint8_t 
     const uint8_t frame_len = (uint8_t) (len + 1U);
     ctx->b_isr_tx_active = 0U;
     if (ctx->c_phy->tx_frame != NULL) {
-        if (ctx->c_phy->tx_frame(ctx->c_phy->self, payload, frame_len) != 0) {
+        if (ctx->c_phy->tx_frame(dll_app_self(ctx), payload, frame_len) != 0) {
             IOLINK_STAT_ISR(ctx, b_isr_tx_dropped, isr_tx_dropped)++; /* PHY 忙：回复丢失 */
         }
     }
@@ -448,7 +448,7 @@ static bool dll_isr_start_reply_frame(iolink_dll_shared_t* ctx, uint8_t* base, u
 {
     ctx->b_isr_tx_active = 0U;
     if (ctx->c_phy->response_timer_stop != NULL) {
-        ctx->c_phy->response_timer_stop(ctx->c_phy->self);
+        ctx->c_phy->response_timer_stop(dll_app_self(ctx));
     }
     /* 对于 1-2 个八位组的应答，DMA 几乎立即读取 CKS（TDR
      * 在帧开始时就清空）。只有当 CKS 之前至少有两个八位组时（out_len >= 3），
@@ -460,7 +460,7 @@ static bool dll_isr_start_reply_frame(iolink_dll_shared_t* ctx, uint8_t* base, u
     if (out_len >= 3U) {
         int tx_rc = -1;
         if (ctx->c_phy->tx_frame != NULL) {
-            tx_rc = ctx->c_phy->tx_frame(ctx->c_phy->self, base, out_len);
+            tx_rc = ctx->c_phy->tx_frame(dll_app_self(ctx), base, out_len);
         }
         if (tx_rc != 0) {
             return false;
@@ -479,7 +479,7 @@ static bool dll_isr_start_reply_frame(iolink_dll_shared_t* ctx, uint8_t* base, u
         }
         base[out_len - 1U] = dll_reply_cks(acc, flags);
         if ((ctx->c_phy->tx_frame == NULL) ||
-            (ctx->c_phy->tx_frame(ctx->c_phy->self, base, out_len) != 0)) {
+            (ctx->c_phy->tx_frame(dll_app_self(ctx), base, out_len) != 0)) {
             return false;
         }
     }
@@ -498,7 +498,7 @@ static bool dll_isr_start_reply_byte(iolink_dll_shared_t* ctx, uint8_t* base, ui
     ctx->c_isr->tx_stream_has_cks = 1U;
     ctx->b_isr_tx_active = 1U;
     if (ctx->c_phy->response_timer_stop != NULL) {
-        ctx->c_phy->response_timer_stop(ctx->c_phy->self);
+        ctx->c_phy->response_timer_stop(dll_app_self(ctx));
     }
     dll_isr_tx_step(ctx);
     return true;
@@ -656,7 +656,7 @@ static bool dll_isr_plan_action(iolink_dll_shared_t* ctx, const iolink_reply_pla
 /** @brief TX FRAME：报告线路状态的 PHY 表示上一应答可能仍在总线上。 */
 static bool dll_isr_phy_busy(const iolink_dll_shared_t* ctx)
 {
-    return (ctx->c_phy->tx_busy != NULL) && (ctx->c_phy->tx_busy(ctx->c_phy->self) != 0U);
+    return (ctx->c_phy->tx_busy != NULL) && (ctx->c_phy->tx_busy(dll_app_self(ctx)) != 0U);
 }
 
 /** @brief 回收上一应答的 PD-in 租约（TX FRAME）。
@@ -669,7 +669,7 @@ static bool dll_isr_phy_busy(const iolink_dll_shared_t* ctx)
 static void dll_isr_release_pd_lease(iolink_dll_shared_t* ctx)
 {
     if ((ctx->b_pd_in_captured != 0xFFU) && (ctx->c_phy->tx_busy != NULL) &&
-        (ctx->c_phy->tx_busy(ctx->c_phy->self) == 0U)) {
+        (ctx->c_phy->tx_busy(dll_app_self(ctx)) == 0U)) {
         ctx->b_pd_in_captured = 0xFFU;
     }
 }
@@ -691,7 +691,7 @@ void dll_pd_lease_reclaim(iolink_dll_shared_t* ctx)
      * 与这里的回收使用同一个临界区，因此"线路空闲 -> 租约可回收"的判定
      * 不会被新的捕获插进来；反过来，ISR 记录的新捕获也不会被判成空闲。 */
     const iolink_critical_state_t crit = IOLINK_CRITICAL_ENTER();
-    if ((ctx->b_pd_in_captured != 0xFFU) && (ctx->c_phy->tx_busy(ctx->c_phy->self) == 0U)) {
+    if ((ctx->b_pd_in_captured != 0xFFU) && (ctx->c_phy->tx_busy(dll_app_self(ctx)) == 0U)) {
         ctx->b_pd_in_captured = 0xFFU;
     }
     IOLINK_CRITICAL_EXIT(crit);
@@ -728,7 +728,7 @@ bool dll_isr_plan_execute(iolink_dll_shared_t* ctx, const iolink_reply_plan_t* p
     if ((plan->flags & IOLINK_REPLY_FLAG_CLOSE_WINDOW) != 0U) {
         /* 按规范有意不应答（复位请求）：关闭 t_A 窗口。 */
         if (ctx->c_phy->response_timer_stop != NULL) {
-            ctx->c_phy->response_timer_stop(ctx->c_phy->self);
+            ctx->c_phy->response_timer_stop(dll_app_self(ctx));
         }
         dll_isr_touch_activity(ctx);
         return true;
@@ -822,7 +822,7 @@ static bool dll_isr_tx_pending(iolink_dll_shared_t* ctx)
         return false;
     }
     if (ctx->c_phy->response_timer_stop != NULL) {
-        ctx->c_phy->response_timer_stop(ctx->c_phy->self);
+        ctx->c_phy->response_timer_stop(dll_app_self(ctx));
     }
     dll_isr_start_staged_tx(ctx, slot, len, has_cks);
     return true;
@@ -874,7 +874,7 @@ static void dll_isr_process(iolink_dll_shared_t* ctx)
 
     /* 电平复查：数据中断可能锁存串扰边沿；在零
      * 成本下退出，除非收发器确实在请求服务。 */
-    if (ctx->c_phy->int_active(ctx->c_phy->self) == 0U) {
+    if (ctx->c_phy->int_active(dll_app_self(ctx)) == 0U) {
         return;
     }
 
@@ -931,7 +931,7 @@ void iolink_dll_on_rx_timeout(iolink_dll_shared_t* ctx)
     IOLINK_CRITICAL_EXIT(crit);
 #endif
     if ((ctx->c_phy != NULL) && (ctx->c_phy->response_timer_stop != NULL)) {
-        ctx->c_phy->response_timer_stop(ctx->c_phy->self);
+        ctx->c_phy->response_timer_stop(dll_app_self(ctx));
     }
     /* 主泵必须消费这次超时：活动/诊断与响应定时器状态都需要它服务。 */
     dll_isr_note_main_work(ctx);

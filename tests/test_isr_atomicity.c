@@ -238,7 +238,6 @@ static int phy_detect_wakeup(iolink_app_t* IOLINK_NULLABLE self)
 }
 
 static const iolink_phy_api_t s_phy = {
-    .self = NULL,
     .init = phy_init,
     .set_mode = phy_set_mode,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME

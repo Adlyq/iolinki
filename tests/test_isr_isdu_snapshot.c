@@ -248,7 +248,6 @@ static int test_eager_isdu_snapshot(void)
 {
     iolink_dll_ctx_t dll;
     const iolink_phy_api_t phy = {
-        .self = (iolink_app_t * IOLINK_NULLABLE) & dll,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
         .rx_frame = rx_frame,
 #else
@@ -370,7 +369,6 @@ static int test_request_service_staging(void)
 {
     iolink_dll_ctx_t dll;
     const iolink_phy_api_t phy = {
-        .self = (iolink_app_t * IOLINK_NULLABLE) & dll,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
         .rx_frame = rx_frame,
 #else
@@ -431,7 +429,6 @@ static int test_type0_diagnosis_read_isr(void)
 {
     iolink_dll_ctx_t dll;
     const iolink_phy_api_t phy = {
-        .self = (iolink_app_t * IOLINK_NULLABLE) & dll,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
         .rx_frame = rx_frame,
 #else

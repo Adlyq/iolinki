@@ -374,6 +374,8 @@ iolink_test(NAME test_locking SOURCES test_locking.c CMOCKA NO_HELPERS)
 iolink_test(NAME test_config SOURCES test_config_verification.c CMOCKA)
 iolink_test(NAME test_pd_variable SOURCES test_pd_variable.c CMOCKA)
 iolink_test(NAME test_baudrate SOURCES test_baudrate.c CMOCKA)
+# PHY 回调收到的应用实例：库边界上的双实例交错（init / 主泵 / 数据 ISR）。
+iolink_test(NAME test_phy_app_self SOURCES test_phy_app_self.c CMOCKA NO_HELPERS)
 iolink_test(NAME test_phy_diagnostics SOURCES test_phy_diagnostics.c CMOCKA)
 iolink_test(NAME test_phy_tiol112 SOURCES test_phy_tiol112.c CMOCKA)
 iolink_test(NAME test_app_pd SOURCES test_app_pd.c CMOCKA)

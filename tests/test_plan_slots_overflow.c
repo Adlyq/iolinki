@@ -25,7 +25,7 @@
 #include "dll_access.h"
 #include "iolinki/iolink.h"
 
-static const iolink_phy_api_t s_phy = {.self = NULL};
+static const iolink_phy_api_t s_phy = {0};
 
 static iolink_app_t* const s_no_instance_cell = NULL;
 

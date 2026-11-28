@@ -7,9 +7,8 @@ static void enable(iolink_l6362a_ctx_t* d, bool on)
     d->io.set_enable(d->io.board, on);
     d->enabled = on;
 }
-static int initialize(iolink_app_t* IOLINK_NULLABLE self)
+int iolink_phy_l6362a_initialize(iolink_l6362a_ctx_t* d)
 {
-    iolink_l6362a_ctx_t* d = (iolink_l6362a_ctx_t*) self;
     if (d->initialized) enable(d, false);
     d->error = d->io.init(d->io.board);
     d->initialized = d->error == 0;
@@ -17,9 +16,8 @@ static int initialize(iolink_app_t* IOLINK_NULLABLE self)
     if (d->initialized) enable(d, false);
     return d->error;
 }
-static void mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t m)
+void iolink_phy_l6362a_set_mode(iolink_l6362a_ctx_t* d, iolink_phy_mode_t m)
 {
-    iolink_l6362a_ctx_t* d = (iolink_l6362a_ctx_t*) self;
     if (!d->initialized) return;
     enable(d, false);
     d->mode = m;
@@ -32,15 +30,13 @@ static void mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t m)
     else if (m != IOLINK_PHY_MODE_INACTIVE)
         d->error = -1;
 }
-static int wake(iolink_app_t* IOLINK_NULLABLE self)
+int iolink_phy_l6362a_detect_wakeup(iolink_l6362a_ctx_t* d)
 {
-    iolink_l6362a_ctx_t* d = (iolink_l6362a_ctx_t*) self;
     return d->initialized ? d->io.consume_wakeup(d->io.board) : 0;
 }
 
-static void cq(iolink_app_t* IOLINK_NULLABLE self, uint8_t b)
+void iolink_phy_l6362a_set_cq_line(iolink_l6362a_ctx_t* d, uint8_t b)
 {
-    iolink_l6362a_ctx_t* d = (iolink_l6362a_ctx_t*) self;
     d->cq = b != 0;
     if (d->initialized && !d->error && d->mode == IOLINK_PHY_MODE_SIO) {
         /* IN1=GND：table 14 中 CQ=IN2。IN2 跳变具有死区保护。 */
@@ -57,16 +53,7 @@ int iolink_phy_l6362a_init(iolink_l6362a_ctx_t* d, const iolink_l6362a_io_t* io)
     memset(d, 0, sizeof(*d));
     d->io = *io;
     d->baud = IOLINK_COM_HZ;
-    d->phy.self = (iolink_app_t * IOLINK_NULLABLE) d;
-    d->phy.init = initialize;
-    d->phy.set_mode = mode;
-    d->phy.detect_wakeup = wake;
-    d->phy.set_cq_line = cq;
     return 0;
-}
-const iolink_phy_api_t* IOLINK_NULLABLE iolink_phy_l6362a_get(iolink_l6362a_ctx_t* d)
-{
-    return d ? &d->phy : NULL;
 }
 int iolink_phy_l6362a_fault(const iolink_l6362a_ctx_t* d)
 {

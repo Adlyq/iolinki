@@ -174,7 +174,7 @@ void dll_send(iolink_dll_main_t* ctx, const uint8_t* data, size_t len)
          * 该钩子属于端口代码（可能进行 SPI 访问或获取锁）。
          * 其间自然产生的数据中断只会排空暂存
          * 应答，随后额外的服务请求便无事可做。 */
-        ctx->shared.c_phy->request_service(ctx->shared.c_phy->self);
+        ctx->shared.c_phy->request_service(dll_app_self(&ctx->shared));
         return;
     }
 
@@ -185,7 +185,7 @@ void dll_send(iolink_dll_main_t* ctx, const uint8_t* data, size_t len)
     ctx->shared.b_isr_tx_pending = 0U;
     if (ctx->shared.b_isr_tx_active != 0U) {
         if (ctx->shared.c_phy->tx_done != NULL) {
-            ctx->shared.c_phy->tx_done(ctx->shared.c_phy->self);
+            ctx->shared.c_phy->tx_done(dll_app_self(&ctx->shared));
         }
         ctx->shared.b_isr_tx_active = 0U;
         ctx->shared.b_isr_tx_dropped++; /* 上一帧未发完即被收尾 */
@@ -815,7 +815,7 @@ void dll_handle_operate_type1_2(iolink_dll_main_t* ctx)
 static void dll_poll_phy_faults(iolink_dll_main_t* ctx)
 {
 #if IOLINK_FEATURE_EVENTS
-    const uint8_t faults = ctx->shared.c_phy->get_faults(ctx->shared.c_phy->self);
+    const uint8_t faults = ctx->shared.c_phy->get_faults(dll_app_self(&ctx->shared));
 
     if (DLL_DIAG_SET_LEVEL(&ctx->shared.b_events, IOLINK_DIAG_SRC_PHY_UNDERVOLTAGE,
                            (faults & IOLINK_PHY_FAULT_UNDERVOLTAGE) != 0U)) {
@@ -886,7 +886,7 @@ bool dll_frame_drop_if_stopped(iolink_dll_main_t* ctx)
         }
         ctx->back_to_box_pending = false;
         if ((ctx->shared.c_phy != NULL) && (ctx->shared.c_phy->set_mode != NULL)) {
-            ctx->shared.c_phy->set_mode(ctx->shared.c_phy->self, IOLINK_PHY_MODE_INACTIVE);
+            ctx->shared.c_phy->set_mode(dll_app_self(&ctx->shared), IOLINK_PHY_MODE_INACTIVE);
         }
         ctx->frame_index = 0U;
         return true;

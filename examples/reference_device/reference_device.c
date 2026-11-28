@@ -17,15 +17,19 @@ static const iolink_device_info_t identity = {
     .revision_id = IOLINK_REVISION_ID_1_1,
 };
 
-int reference_device_init(reference_device_t* app, const iolink_phy_api_t* phy,
-                          iolink_device_time_us_fn time_us)
+/* 应用实例由调用方显式给出。NULL 是声明允许的"无实例"值：本设备没有需要
+ * 实例的回调，因此原样存进 trait（`app->self` 为 NULL 时库按自身契约处理）。
+ * 只有需要把自己的状态挂在实例上的板级适配器（例如从 self 找回驱动成员）
+ * 才必须传非 NULL，不能在这里替它兜底成 app 地址。 */
+int reference_device_init(reference_device_t* app, iolink_app_t* app_self,
+                          const iolink_phy_api_t* phy, iolink_device_time_us_fn time_us)
 {
     if ((app == NULL) || (phy == NULL) || (time_us == NULL)) {
         return -1;
     }
     memset(app, 0, sizeof(*app));
     app->config.phy = phy;
-    app->app_trait.self = (iolink_app_t * IOLINK_NULLABLE) app;
+    app->app_trait.self = app_self;
     app->app_trait.time_us = time_us;
     app->config.app = &app->app_trait;
     app->config.device_info = &identity;

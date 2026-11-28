@@ -3,9 +3,8 @@
 #include <limits.h>
 #include <string.h>
 
-static int initialize(iolink_app_t* IOLINK_NULLABLE self)
+int iolink_phy_tiol112_initialize(iolink_tiol112_ctx_t* d)
 {
-    iolink_tiol112_ctx_t* d = (iolink_tiol112_ctx_t*) self;
     if (d->initialized) d->io.set_enable(d->io.board, false);
     d->mode = IOLINK_PHY_MODE_INACTIVE;
     d->error = d->io.init(d->io.board);
@@ -14,9 +13,8 @@ static int initialize(iolink_app_t* IOLINK_NULLABLE self)
     return d->error;
 }
 
-static void set_mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t mode)
+void iolink_phy_tiol112_set_mode(iolink_tiol112_ctx_t* d, iolink_phy_mode_t mode)
 {
-    iolink_tiol112_ctx_t* d = (iolink_tiol112_ctx_t*) self;
     if (!d->initialized) return;
     d->io.set_enable(d->io.board, false);
     d->mode = mode;
@@ -32,16 +30,14 @@ static void set_mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t mode)
     }
 }
 
-static int detect_wakeup(iolink_app_t* IOLINK_NULLABLE self)
+int iolink_phy_tiol112_detect_wakeup(iolink_tiol112_ctx_t* d)
 {
-    iolink_tiol112_ctx_t* d = (iolink_tiol112_ctx_t*) self;
     if (!d->initialized) return 0;
     return d->io.consume_wakeup(d->io.board);
 }
 
-static void set_cq(iolink_app_t* IOLINK_NULLABLE self, uint8_t state)
+void iolink_phy_tiol112_set_cq_line(iolink_tiol112_ctx_t* d, uint8_t state)
 {
-    iolink_tiol112_ctx_t* d = (iolink_tiol112_ctx_t*) self;
     d->cq = state != 0U ? 1U : 0U;
     if ((d->mode == IOLINK_PHY_MODE_SIO) && (d->error == 0)) {
         /* TI table 8-2：TX 高电平时 CQ 为灌电流，TX 低电平时 CQ 为拉电流。 */
@@ -65,15 +61,5 @@ int iolink_phy_tiol112_init(iolink_tiol112_ctx_t* d, const iolink_tiol112_io_t* 
     memset(d, 0, sizeof(*d));
     d->io = *io;
     d->baud = IOLINK_COM_HZ;
-    d->phy.self = (iolink_app_t * IOLINK_NULLABLE) d;
-    d->phy.init = initialize;
-    d->phy.set_mode = set_mode;
-    d->phy.detect_wakeup = detect_wakeup;
-    d->phy.set_cq_line = set_cq;
     return 0;
-}
-
-const iolink_phy_api_t* IOLINK_NULLABLE iolink_phy_tiol112_get(iolink_tiol112_ctx_t* d)
-{
-    return d != NULL ? &d->phy : NULL;
 }

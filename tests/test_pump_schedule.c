@@ -91,7 +91,6 @@ static void init_ctx(iolink_device_ctx_t* dev)
 {
     iolink_dll_ctx_t* dll = test_dll_ctx(dev);
     (void) memset(&s_phy, 0, sizeof(s_phy));
-    s_phy.self = (iolink_app_t * IOLINK_NULLABLE) dll;
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_BYTE
     s_phy.rx_octet = mock_rx_octet;
 #endif

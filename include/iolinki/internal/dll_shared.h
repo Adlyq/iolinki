@@ -701,6 +701,24 @@ static inline uint8_t dll_pd_out_take(iolink_dll_shared_t* shared, uint8_t* out,
  * 只做薄委托：能力判定点唯一，且本文件不再出现 vtable 形状相关的
  * `#if`。
  */
+/**
+ * @brief PHY 回调的应用实例实参：唯一权威单元的解引用。
+ *
+ * PHY vtable 不自带 `self`，每个回调的第一个参数就是应用实例。初始化之后
+ * 该值只来自 `c_clock.self_ref` 指向的那一个单元，因此主泵与数据 ISR 看到
+ * 同一个指针，不再有第二份可漂移的副本；也不调用时钟、不做任何缓存。
+ *
+ * 绑定缺失在 `iolink_dll_init()` 已被拒绝，`*self_ref == NULL` 是声明允许
+ * 的"无实例"值，原样返回（回调按自己的契约处理 NULL）。
+ */
+static inline iolink_app_t* IOLINK_NULLABLE dll_app_self(const iolink_dll_shared_t* shared)
+{
+    if ((shared == NULL) || (shared->c_clock.self_ref == NULL)) {
+        return NULL;
+    }
+    return *shared->c_clock.self_ref;
+}
+
 static inline bool dll_phy_has_rx(const iolink_dll_shared_t* ctx)
 {
     return (ctx != NULL) && iolink_caps_has(ctx->c_caps, IOLINK_CAP_RX);
@@ -721,7 +739,7 @@ static inline int dll_phy_detect_wakeup(iolink_dll_shared_t* ctx)
     if (!dll_phy_has_wakeup(ctx)) {
         return 0;
     }
-    return ctx->c_phy->detect_wakeup(ctx->c_phy->self);
+    return ctx->c_phy->detect_wakeup(dll_app_self(ctx));
 }
 
 IOLINK_ASSUME_NONNULL_END

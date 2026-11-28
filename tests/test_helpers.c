@@ -511,8 +511,7 @@ static uint8_t mock_int_active(iolink_app_t* IOLINK_NULLABLE self)
 #endif
 }
 
-const iolink_phy_api_t g_phy_mock = {.self = NULL,
-                                     .init = mock_phy_init,
+const iolink_phy_api_t g_phy_mock = {.init = mock_phy_init,
                                      .set_mode = mock_phy_set_mode,
                                      .detect_wakeup = mock_phy_detect_wakeup,
                                      .set_cq_line = mock_phy_set_cq_line,

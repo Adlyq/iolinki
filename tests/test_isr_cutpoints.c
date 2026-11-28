@@ -173,7 +173,6 @@ static void test_main_pass_cutpoint(void** state)
     (void) state;
     iolink_dll_ctx_t ctx;
     const iolink_phy_api_t phy = {
-        .self = NULL,
         .get_faults = poll_faults_publish,
     };
 

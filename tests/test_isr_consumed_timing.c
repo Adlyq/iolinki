@@ -177,7 +177,6 @@ static void test_request_service(iolink_app_t* IOLINK_NULLABLE self)
 }
 
 static const iolink_phy_api_t s_phy = {
-    .self = (iolink_app_t * IOLINK_NULLABLE) & s_dll,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
     .rx_frame = test_rx_frame,
 #else

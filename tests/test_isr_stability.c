@@ -173,7 +173,6 @@ static int run_all(void)
 {
     iolink_dll_ctx_t ctx;
     const iolink_phy_api_t phy = {
-        .self = (iolink_app_t * IOLINK_NULLABLE) & ctx,
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
         .rx_frame = rx_frame,
 #else

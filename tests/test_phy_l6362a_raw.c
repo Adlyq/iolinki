@@ -121,7 +121,6 @@ static void test_api_and_hw_init(void** state)
     (void) state;
     boot();
 
-    assert_null(s_phy->self);
     assert_non_null(s_phy->init);
     assert_non_null(s_phy->set_mode);
     assert_non_null(s_phy->rx_frame);
@@ -188,6 +187,10 @@ static void test_api_and_hw_init(void** state)
     assert_int_equal(TIM3->CR1 & TIM_CR1_CEN, 0U);
     assert_int_equal(TIM3->SR & TIM_SR_UIF, 0U);
 }
+
+/* 本适配器不保存应用实例：`self` 只是回调签名的一部分，vtable 无 `.self` 字段
+ * 已由 test_api_and_hw_init 钉住。跨回调的实例归属由库边界上的用例覆盖
+ * （test_isl_* 系列的 dll_app_self 断言），这里不再引入生产侧观察钩子。 */
 
 static void test_rx_frame(void** state)
 {

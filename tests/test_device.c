@@ -233,24 +233,26 @@ static void test_device_init_clears_stale_phy_error(void** state)
     assert_int_equal(iolink_device_get_phy_error(&ctx), 0);
 }
 
-static void test_device_forwards_phy_self(void** state)
+static void test_device_init_hands_app_instance_to_phy(void** state)
 {
     (void) state;
-    static int phy_ctx;
+    static int app_cell;
+    static iolink_device_app_t app = {.time_us = iolink_test_time_us};
     iolink_device_ctx_t ctx;
     iolink_stack_config_t stack;
     iolink_phy_api_t phy;
     iolink_device_config_t config = make_device_config(&stack, &phy);
 
-    /* 库必须把 config.phy.self 原样交给 PHY 回调，而不是换成 app->self。 */
+    /* 早期 PHY 初始化还没有 DLL 时钟绑定，库必须把 config.app->self
+     * （唯一权威应用实例）交给它；PHY vtable 不再有自己的 self。 */
     phy.init = record_phy_init;
     phy.set_mode = record_phy_set_mode;
-    phy.self = (iolink_app_t * IOLINK_NULLABLE) & phy_ctx;
-
+    app.self = (iolink_app_t * IOLINK_NULLABLE) & app_cell;
+    config.app = &app;
     g_phy_self_seen = NULL;
     assert_int_equal(iolink_device_init(&ctx, &config), IOLINK_DEVICE_INIT_OK);
-    assert_ptr_equal(g_phy_self_seen, (iolink_app_t * IOLINK_NULLABLE) & phy_ctx);
-    assert_ptr_not_equal(g_phy_self_seen, config.app->self);
+    assert_ptr_equal(g_phy_self_seen, (iolink_app_t * IOLINK_NULLABLE) & app_cell);
+    assert_ptr_equal(g_phy_self_seen, app.self);
 }
 
 static void test_device_binds_instance_context(void** state)
@@ -1204,7 +1206,7 @@ int main(void)
         cmocka_unit_test(test_device_init_clears_stale_phy_error),
         cmocka_unit_test(test_device_init_rejection_clears_stale_phy_error),
         cmocka_unit_test(test_device_init_validates_config_not_context),
-        cmocka_unit_test(test_device_forwards_phy_self),
+        cmocka_unit_test(test_device_init_hands_app_instance_to_phy),
         cmocka_unit_test(test_device_binds_instance_context),
         cmocka_unit_test(test_device_init_accepts_valid_config),
         cmocka_unit_test(test_device_pd_input_bounds),

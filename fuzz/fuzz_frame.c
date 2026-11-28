@@ -146,7 +146,6 @@ static int fuzz_phy_detect_wakeup(iolink_app_t* IOLINK_NULLABLE self)
 }
 
 static const iolink_phy_api_t k_phy = {
-    .self = NULL,
     .init = fuzz_phy_init,
     .set_mode = fuzz_phy_set_mode,
     .rx_octet = fuzz_phy_rx_octet,

@@ -137,7 +137,6 @@ static void init_ctx(iolink_dll_ctx_t* dll, iolink_app_t* const * cell)
 {
     iolink_dll_main_t* const main = test_dll_main(dll);
     (void) memset(&s_phy, 0, sizeof(s_phy));
-    s_phy.self = (iolink_app_t * IOLINK_NULLABLE) dll;
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_FRAME
     /* 本文件只驱动 RX BYTE 形状的逐字节路径以避免两套 mock；FRAME 构建下
      * 该成员为 NULL，用例在 main() 里跳过（见 test_only_byte_rx_build）。 */

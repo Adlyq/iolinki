@@ -30,11 +30,11 @@ IOLINK_ASSUME_NONNULL_BEGIN
  */
 
 /*
- * PHY 上下文就是应用实例（@ref iolink_app_t）：库把它原样传给每个
- * 回调，从不访问它的字段。驱动在自己的回调里把它转回自己的状态
- * 类型，因此驱动状态放在哪里由应用决定——把驱动上下文嵌进
- * `struct iolink_app`（偏移 0）时，@ref iolink_phy_api_t::self 与
- * @ref iolink_device_app_t::self 是同一个值，一个实例只有一个指针。
+ * PHY 回调的第一个参数是应用实例（@ref iolink_app_t），即
+ * @ref iolink_device_app_t::self 的当前值：库只原样转发，从不访问它的
+ * 字段，也不把驱动状态塞进这张表。驱动需要状态时由板级适配器把实例转成
+ * 自己的应用组合类型，再用类型化驱动操作访问其中的驱动成员；驱动成员
+ * 在组合对象里的偏移由适配器决定，不要求为 0。
  */
 
 /**
@@ -97,16 +97,15 @@ typedef enum
  *
  * 每个钩子都是可选项：@ref iolink_caps_resolve 探测钩子是否存在，把对应
  * 能力位置位，库只在能力位成立时调用它（`int_active` 另有显式的判空门控）。
- * 因此钩子为 NULL 表示"该 PHY 不支持这项能力"，而不是错误；`self` 是应用
- * 放在绑定里的不透明上下文，库只原样转发，自建 vtable 时可以自行约定它的
- * 含义。内置收发器驱动（`phy_l6362a`、`phy_tiol112`）把它绑成自己的 ctx，
- * 因此那些回调里 `self` 恒为非 NULL；`phy_virtual`/`phy_generic` 不用它，
- * 保持 NULL。
+ * 因此钩子为 NULL 表示"该 PHY 不支持这项能力"，而不是错误。
+ *
+ * 每个钩子的第一个参数都是应用实例：设备早期初始化（`init`）用
+ * `config->app->self`，DLL 绑定之后的主泵与 ISR 从已验证的
+ * `shared.c_clock.self_ref` 读同一个单元。`*self_ref == NULL` 是声明允许的
+ * "无实例"值，此时回调收到 NULL；驱动不得把它与自己的状态混用。
  */
 typedef struct
 {
-    iolink_app_t* IOLINK_NULLABLE self; /**< 库原样转发的上下文；内置驱动的值是驱动 ctx。 */
-
     /**
      * @brief 初始化收发器硬件
      *

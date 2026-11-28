@@ -172,7 +172,7 @@ static inline void dll_isr_complete_frame(iolink_dll_shared_t* ctx, const uint8_
             /* 内容相关判定归主泵（例如启动期 MasterCommand 的接受/拒绝）：
              * ISR 不应答、不消费、不计未命中，帧原样交给主泵。 */
             if (ctx->c_phy->response_timer_stop != NULL) {
-                ctx->c_phy->response_timer_stop(ctx->c_phy->self);
+                ctx->c_phy->response_timer_stop(dll_app_self(ctx));
             }
             (void) dll_isr_publish_frame(ctx, frame, len, 0U);
             return;
@@ -202,7 +202,7 @@ static inline void dll_isr_complete_frame(iolink_dll_shared_t* ctx, const uint8_
             /* 计划命中但本次无法执行（例如线路忙、ISDU 写尚未就绪）：
              * 不是覆盖缺口，交给主泵兜底处理（旧行为）。 */
             if (ctx->c_phy->response_timer_stop != NULL) {
-                ctx->c_phy->response_timer_stop(ctx->c_phy->self);
+                ctx->c_phy->response_timer_stop(dll_app_self(ctx));
             }
             (void) dll_isr_publish_frame(ctx, frame, len, 0U);
             return;
@@ -225,7 +225,7 @@ static inline void dll_isr_complete_frame(iolink_dll_shared_t* ctx, const uint8_
         }
 #endif
         if (ctx->c_phy->response_timer_stop != NULL) {
-            ctx->c_phy->response_timer_stop(ctx->c_phy->self);
+            ctx->c_phy->response_timer_stop(dll_app_self(ctx));
         }
         return;
     }
@@ -268,7 +268,7 @@ static void dll_isr_drain_rx_frame(iolink_dll_shared_t* ctx)
      * ISR 返回之前复制，因此 PHY 可以复用其缓冲区。 */
     uint8_t status = 0U;
     uint8_t len = 0U;
-    const uint8_t* frame = ctx->c_phy->rx_frame(ctx->c_phy->self, &status, &len);
+    const uint8_t* frame = ctx->c_phy->rx_frame(dll_app_self(ctx), &status, &len);
     (void) status;
     if (frame == NULL) {
         return;
@@ -286,7 +286,7 @@ static void dll_isr_drain_rx_frame(iolink_dll_shared_t* ctx)
         if (ctx->c_phy->response_timer_start != NULL) {
             /* 仅为将被应答的请求装载 t_A 看门狗：
              * 被拒绝或虚假的帧不得计为 t_A 超时。 */
-            ctx->c_phy->response_timer_start(ctx->c_phy->self);
+            ctx->c_phy->response_timer_start(dll_app_self(ctx));
         }
     }
     dll_isr_complete_frame(ctx, frame, len, valid);
@@ -330,7 +330,7 @@ static void dll_isr_rx_byte_gap(iolink_dll_shared_t* ctx)
      * （TX 排空会调用 tx_done）。在 TX FRAME 构建中没有 tx_done：
      * PHY 拥有两端传输并自行释放接收器。 */
     if ((ctx->b_isr_tx_active == 0U) && (ctx->c_phy->tx_done != NULL)) {
-        ctx->c_phy->tx_done(ctx->c_phy->self);
+        ctx->c_phy->tx_done(dll_app_self(ctx));
     }
 #endif
 }
@@ -339,7 +339,7 @@ static void dll_isr_rx_byte_gap(iolink_dll_shared_t* ctx)
 static void dll_isr_rx_byte_accumulate(iolink_dll_shared_t* ctx, uint8_t data)
 {
     if ((ctx->c_isr->isr_rx_cnt == 0U) && (ctx->c_phy->response_timer_start != NULL)) {
-        ctx->c_phy->response_timer_start(ctx->c_phy->self); /* 第一个八位组 -> Timer A */
+        ctx->c_phy->response_timer_start(dll_app_self(ctx)); /* 第一个八位组 -> Timer A */
     }
     if (ctx->c_isr->isr_rx_cnt == 0U) {
         ctx->c_isr->isr_rx_acc = 0x52U; /* A.1.6 种子（帧起始） */
@@ -393,7 +393,7 @@ static bool dll_isr_drain_rx_byte(iolink_dll_shared_t* ctx)
 {
     uint8_t data = 0U;
     uint8_t status = 0U;
-    const int ok = ctx->c_phy->rx_octet(ctx->c_phy->self, &data, &status);
+    const int ok = ctx->c_phy->rx_octet(dll_app_self(ctx), &data, &status);
 
     if ((status & IOLINK_PHY_STATUS_CHK) != 0U) {
         dll_isr_rx_byte_gap(ctx);
@@ -433,7 +433,7 @@ static bool dll_isr_drain_rx_byte(iolink_dll_shared_t* ctx)
  */
 void dll_isr_drain(iolink_dll_shared_t* ctx)
 {
-    for (uint32_t guard = 0U; (guard < 64U) && (ctx->c_phy->int_active(ctx->c_phy->self) != 0U);
+    for (uint32_t guard = 0U; (guard < 64U) && (ctx->c_phy->int_active(dll_app_self(ctx)) != 0U);
          guard++) {
 #if IOLINK_ISR_TX_MODE == IOLINK_ISR_TX_BYTE
         /* 回复排空（TX BYTE）：收发器请求下一个回复八位组。

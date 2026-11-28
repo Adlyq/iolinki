@@ -262,7 +262,6 @@ static int wcet_phy_detect_wakeup(iolink_app_t* self)
 }
 
 static const iolink_phy_api_t g_phy_api = {
-    .self = NULL,
     .init = wcet_phy_init,
     .set_mode = wcet_phy_set_mode,
     .rx_octet = wcet_phy_rx_octet,
@@ -621,8 +620,8 @@ static int wcet_enter_operate(void)
                "唤醒后未进入 AWAITING_COMM");
 
     /* T1：Type-0 页读（DPP1 MinCycleTime）。 */
-    len = wcet_build_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK | 0x02U), -1,
-                           frame);
+    len =
+        wcet_build_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK | 0x02U), -1, frame);
     wcet_exchange(frame, len, true);
     WCET_CHECK(iolink_device_get_state(&g_dev.ctx) == IOLINK_DLL_STATE_PREOPERATE,
                "启动探测后未进入 PREOPERATE");

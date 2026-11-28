@@ -71,8 +71,8 @@ IOLINK_ASSUME_NONNULL_BEGIN
  * 对象                       | 所有者          | 生命周期 / 访问规则
  * ---------------------------+-----------------+---------------------------------------------
  * iolink_device_config_t     | application     | 必须比上下文存活更久
- *  .phy (vtable)             | application/PHY | 指针；vtable 在 ctx 生命周期内有效
- *  .phy->self                | PHY driver      | 仅传给 PHY 回调；驱动初始化时写入
+ *  .phy (vtable)             | application/PHY | 指针；vtable 在 ctx 生命周期内有效；
+ *                            |                 | 回调首个参数是 `app->self`
  *  .stack                    | application     | 指针；初始化时读入上下文，须存活更久
  *  .app                      | application     | trait（self + 回调）保持有效；
  *                            |                 | self 传给 time/log/OD/on_* 全部钩子
@@ -128,12 +128,10 @@ typedef uint64_t (*iolink_device_time_us_fn)(iolink_app_t* IOLINK_NULLABLE self)
 typedef struct
 {
     const iolink_phy_api_t* IOLINK_NONNULL
-        phy; /**< 物理层驱动 API（通常取自 `iolink_phy_*_get()`），必须
-   比上下文存活更久：帧处理期间仍读它。`phy->self` 由提供 vtable 的一方写入自己的
-   上下文（内置驱动在 `iolink_phy_*_init()` 里写），
-   应用不覆盖它（覆盖会让驱动把错误指针转回自己的
-   状态）。为 NULL 时初始化返回
-   `IOLINK_DEVICE_INIT_ERR_NULL`。 */
+        phy; /**< 物理层驱动 API，必须比上下文存活更久：帧处理期间仍读它。
+   回调的首个参数是应用实例 `app->self`（设备早期初始化用 `config->app->self`，
+   绑定后从 `shared.c_clock.self_ref` 读同一单元），vtable 本身不携带上下文。
+   为 NULL 时初始化返回 `IOLINK_DEVICE_INIT_ERR_NULL`。 */
     const iolink_stack_config_t* IOLINK_NONNULL stack; /**< 协议栈行为配置；必须比上下文存活更久。为
                                              NULL 时初始化返回 `IOLINK_DEVICE_INIT_ERR_NULL`。 */
     const iolink_device_app_t* IOLINK_NONNULL

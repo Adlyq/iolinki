@@ -91,7 +91,7 @@ int iolink_dll_set_sio_mode(iolink_dll_main_t* ctx)
 {
     if (ctx == NULL) return -1;
     if (ctx->shared.c_phy->set_mode != NULL)
-        ctx->shared.c_phy->set_mode(ctx->shared.c_phy->self, IOLINK_PHY_MODE_SIO);
+        ctx->shared.c_phy->set_mode(dll_app_self(&ctx->shared), IOLINK_PHY_MODE_SIO);
     ctx->phy_mode = IOLINK_PHY_MODE_SIO;
     /* SIO 转换会中止 PHY 中任何进行中的应答；丢弃
      * 匹配的 ISR TX 状态，使陈旧的 active 索引不会泄漏到下一个
@@ -117,7 +117,7 @@ int iolink_dll_set_sdci_mode(iolink_dll_main_t* ctx)
 {
     if (ctx == NULL) return -1;
     if (ctx->shared.c_phy->set_mode != NULL)
-        ctx->shared.c_phy->set_mode(ctx->shared.c_phy->self, IOLINK_PHY_MODE_SDCI);
+        ctx->shared.c_phy->set_mode(dll_app_self(&ctx->shared), IOLINK_PHY_MODE_SDCI);
     ctx->phy_mode = IOLINK_PHY_MODE_SDCI;
     return 0;
 }
