@@ -163,3 +163,35 @@ ctest --test-dir build                  # BYTE 87/87
 - B18：`examples/stm32g0_l6362a_raw/phy_l6362a_raw.c` 的 TX 排空循环无硬迭代上限。
 - SMP：`i_isr_startup_pending` 的置位仍在 commit 临界区之外，理论上会重复交付一次 STARTUP。
 - `dll_pd_out_take` 部分长度消费会推进整代，未拷贝尾部永久丢失该代数据。
+
+## m-mx07ykoq0n iolinki self 统一：单点单元 + 引用，PHY 也用应用实例（P-A）
+tags: iolink, iolinki, self, refactor, phy, design-decision
+updated: 2026-11-28
+
+### 决策（用户已确认）
+
+全局只保留**一个** `iolink_app_t*` 存储单元 = `iolink_device_app_t::self`（应用所有）。
+其余各层保存的是**该单元的地址**（`iolink_app_t* const*`），而不是各自的副本，也不是拷贝值。
+可借鉴 `iolink_events_ctx_t::isr_active`（`const volatile uint8_t*`，指向唯一单元）的既有模式。
+
+### 要收敛的字段
+
+- `iolink_isdu_ctx_t::od` + `::od_self` → 一个 `iolink_od_ctx_t od`（`{app, self*}`）
+- `iolink_ds_ctx_t::od_app` + `::self` + `::flag_self`（第三份副本）→ 一个 `iolink_od_ctx_t od`；`flag_self` 删除
+- `iolink_od_ctx_t::self` → 引用单元
+- `c_clock.self`、`c_log.self`（上一轮勘察漏掉的第四份）→ 同一单元引用
+- **`iolink_phy_api_t::self` 删除**：PHY 回调改为收到应用实例（P-A）
+
+### PHY 采用 P-A 的代价（已接受）
+
+PHY 驱动若要有状态，必须**偏移 0 嵌入**应用对象（`phy.h` 里现在是可选建议，要变强制）；
+`src/phy_tiol112.c`/`src/phy_l6362a.c` 不能再把自己的 ctx 当 self；
+`examples/stm32g0_l6362a_raw` 的模块静态状态需重构；端口契约与 `docs/API_INTEGRATION.md` 的 PHY 段要重写。
+
+### 其他已定的点
+
+- 不考虑向后兼容：直接删旧字段/改签名，不留别名。
+- 不减 RAM（尺寸预期不变：isdu 1616、ds 352、dll 5128、device 5312），因此不为省空间做取舍。
+- 新增 `iolink_device_get_od_ctx()` 按值返回已绑定的一份，消灭"手拼 `iolink_od_ctx_t` 漏 `.self`"（实测 NPE 的根因）。
+- 不加"表有钩子但 self 为 NULL 就 init 失败"的校验：抓到本次事故的是统一载体 + 访问器，不是校验。
+- 落地后用 `tests/test_device.c::test_device_binds_instance_context` 把断言从"同值"升级为"同址"。
