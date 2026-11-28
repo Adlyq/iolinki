@@ -81,9 +81,14 @@ static uint64_t plan_time_us(iolink_app_t* self)
 
 /* 本 harness 是一个长期存在的协议实例：应用实例单元必须在初始化时绑定到
  * 真实的 DLL 容器，而不是留成 NULL。`lat_int_active()` 按契约从这个实例
- * 取回 `b_isr_tx_active`，所以空 ISR 进入时库会用该单元解引用；单元为 NULL
- * 就是一次解引用空指针。`s_dll` 是静态对象、地址恒定，因此这里在静态存储
- * 期一次绑定，运行期不再改写——与"实例单元初始化后冻结"的契约一致。 */
+ * 取回 `b_isr_tx_active`，所以库在空闲 ISR 入口调用它时就会解引用该单元；
+ * 单元为 NULL 在那里就是一次解引用空指针。`s_dll` 是静态对象、地址恒定，
+ * 因此这里在静态存储期一次绑定，运行期不再改写——与"实例单元初始化后冻结"
+ * 的契约一致。
+ *
+ * 注：此前那次 `idle-isr: application instance cell is NULL` 是入口前的前置
+ * 守卫命中，并非"进入 ISR 后检出 NULL"；现在由 `check_idle_isr_entry()`
+ * 断言钩子真的被库调用并收到 `&s_dll`。 */
 static iolink_app_t* s_app_cell = (iolink_app_t*) &s_dll;
 static const iolink_clock_t s_clock = {.time_us = plan_time_us, .self_ref = &s_app_cell};
 
@@ -135,8 +140,16 @@ static void lat_request_service(iolink_app_t* self)
     (void) self;
 }
 
+/* 测试侧观察：`lat_int_active()` 被库调用了几次、每次收到的实例是什么。
+ * 只用于验证库确实进入了 ISR 泵并调用了钩子；不改变钩子行为，也不是生产
+ * 状态。两者由 `check_idle_isr_entry()` 在库调用前后读取。 */
+static unsigned s_int_active_calls;
+static const iolink_app_t* s_int_active_self;
+
 static uint8_t lat_int_active(iolink_app_t* self)
 {
+    s_int_active_calls++;
+    s_int_active_self = self;
     const iolink_dll_ctx_t* ctx = (const iolink_dll_ctx_t*) self;
     return ((s_rx_i < s_rx_n) || (s_chk_pending != 0U) || (ctx->main.shared.b_isr_tx_active != 0U))
                ? 1U
@@ -392,14 +405,15 @@ static void build_scenarios(void)
 /**
  * @brief 经真实库入口覆盖"空闲排空"：RX 无字节、无 CHK、无 TX。
  *
- * 触发条件必须是 RX 队列已排空且没有帧结束标记。此前 harness 的 cell 为
- * NULL，`lat_int_active()` 会把这个 NULL 强转成 DLL 上下文并读字段，一进
- * 空闲 ISR 就解引用空指针。`measure_once()` 每次都预置 CHK，靠 `||` 短路
- * 恰好绕开了这次解引用，因此这条缺陷需要显式用例，而不是放宽场景。
+ * 这段覆盖两件事，且都不靠直接调用钩子：
+ *  - 实例单元必须指向本容器；
+ *  - 库必须真正进入 ISR 泵并调用 `int_active()`，并把实例单元的精确值交给
+ *    它。检查记录库调用前后的 `lat_int_active` 调用次数与收到的 self：增量
+ *    必须 > 0 且 self 恰为 `&s_dll`。只断言"没崩"会放过将来 ISR 提前返回、
+ *    根本不调用钩子的回归。
  *
- * 这里用与 `measure_once()` 相同的 harness_reset() + 空 RX 队列进入真实
- * 入口，并在进入前把实例单元解引用出来验证它指向本容器：单元一旦回到
- * NULL，本用例就会在真实路径上失败，而不是悄悄跳过。
+ * 触发条件是 RX 队列已排空且没有帧结束标记（`measure_once()` 每次预置 CHK，
+ * `||` 会短路掉实例解引用，所以那条路径测不到这里）。
  */
 static int check_idle_isr_entry(void)
 {
@@ -418,8 +432,18 @@ static int check_idle_isr_entry(void)
         (void) fprintf(stderr, "idle-isr: precondition is not idle\n");
         return 1;
     }
-    /* 真实的空闲排空入口：int_active() 会被库调用，self 取自时钟单元。 */
+    /* 真实的空闲排空入口：库必须调用 int_active()，instance 取自时钟单元。 */
+    const unsigned calls_before = s_int_active_calls;
+    s_int_active_self = NULL;
     iolink_dll_process_isr(&s_dll.main.shared);
+    if (s_int_active_calls == calls_before) {
+        (void) fprintf(stderr, "idle-isr: int_active() was not called on idle entry\n");
+        return 1;
+    }
+    if ((const void*) s_int_active_self != (const void*) &s_dll) {
+        (void) fprintf(stderr, "idle-isr: int_active() received an unexpected instance\n");
+        return 1;
+    }
     /* 空闲进入不得产生应答。 */
     if (s_tx_n != 0U) {
         (void) fprintf(stderr, "idle-isr: unexpected tx=%zu on idle entry\n", s_tx_n);
