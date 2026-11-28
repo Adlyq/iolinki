@@ -83,6 +83,7 @@ typedef struct
     uint8_t tx[TX_MAX];
     size_t tx_n;
     uint8_t tx_active;
+    uint8_t busy;
     uint8_t wakeup;
     uint8_t faults;
 
@@ -205,7 +206,7 @@ static uint8_t phy_tx_busy(iolink_app_t* IOLINK_NULLABLE self)
         return 0U;
     }
     app->hits[HOOK_TX_BUSY]++;
-    return 0U;
+    return app->busy;
 }
 #else
 static int phy_tx_octet(iolink_app_t* IOLINK_NULLABLE self, uint8_t data)
@@ -644,6 +645,54 @@ static void test_startup_page_write_reaches_request_service(void** state)
     assert_int_equal(g_bad_self, 0U);
 }
 
+#if IOLINK_PHY_FEATURE_TX_BUSY
+/** FRAME + tx_busy：PD-in 租约捕获→线路忙保持→空闲回收；tx_busy 收到本实例。 */
+static void test_frame_tx_busy_pd_lease_hold_and_reclaim(void** state)
+{
+    (void) state;
+    reset_apps();
+    /* init 前改配置：TYPE_2_2 + PD-in=2，计划表在 init 时编译 */
+    g_apps[0].stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_2;
+    g_apps[0].stack.pd_in_len = 2U;
+    g_apps[0].stack.pd_out_len = 0U;
+    g_apps[0].stack.od_width = 1U;
+    init_both();
+
+    test_dll_set_state(test_dll(&g_apps[0].device), IOLINK_DLL_STATE_OPERATE);
+    test_dll(&g_apps[0].device)->phy_mode = IOLINK_PHY_MODE_SDCI;
+    test_pd_set_valid(test_dll(&g_apps[0].device), true);
+
+    const uint8_t active = test_pd_active(test_dll(&g_apps[0].device));
+    assert_int_equal(test_pd_in_captured(test_dll(&g_apps[0].device)), 0xFFU);
+
+    /* A. 捕获：Type-2 过程读（pd_out=0 → 2 字节）触发 PD_TAIL */
+    uint8_t frame[2];
+    frame[0] = (uint8_t) (IOLINK_MC_CHANNEL_PROCESS | IOLINK_MC_RW_MASK);
+    frame[1] = IOLINK_MSEQ_TYPE_2;
+    frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, 2U));
+    feed(&g_apps[0], frame, sizeof(frame));
+    set_expected(&g_apps[0]);
+    (void) iolink_device_process_isr(&g_apps[0].device);
+    assert_int_equal(test_pd_in_captured(test_dll(&g_apps[0].device)), active);
+
+    /* B. 线路忙：空 rx 进 ISR 只做入口回收，tx_busy()!=0 故保持 */
+    g_apps[0].busy = 1U;
+    set_expected(&g_apps[0]);
+    (void) iolink_device_process_isr(&g_apps[0].device);
+    assert_int_equal(test_pd_in_captured(test_dll(&g_apps[0].device)), active);
+
+    /* C. 线路空闲：下一次 ISR 进入回收 */
+    g_apps[0].busy = 0U;
+    set_expected(&g_apps[0]);
+    (void) iolink_device_process_isr(&g_apps[0].device);
+    assert_int_equal(test_pd_in_captured(test_dll(&g_apps[0].device)), 0xFFU);
+
+    assert_true(hits_of(&g_apps[0], HOOK_TX_BUSY) > 0U);
+    assert_int_equal(hits_of(&g_apps[1], HOOK_TX_BUSY), 0U);
+    assert_int_equal(g_bad_self, 0U);
+}
+#endif /* IOLINK_PHY_FEATURE_TX_BUSY */
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -652,6 +701,9 @@ int main(void)
         cmocka_unit_test(test_isr_path_receives_own_instance),
         cmocka_unit_test(test_fault_poll_receives_own_instance),
         cmocka_unit_test(test_startup_page_write_reaches_request_service),
+#if IOLINK_PHY_FEATURE_TX_BUSY
+        cmocka_unit_test(test_frame_tx_busy_pd_lease_hold_and_reclaim),
+#endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

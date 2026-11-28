@@ -376,6 +376,8 @@ iolink_test(NAME test_pd_variable SOURCES test_pd_variable.c CMOCKA)
 iolink_test(NAME test_baudrate SOURCES test_baudrate.c CMOCKA)
 # PHY 回调收到的应用实例：库边界上的双实例交错（init / 主泵 / 数据 ISR）。
 iolink_test(NAME test_phy_app_self SOURCES test_phy_app_self.c CMOCKA NO_HELPERS)
+# 同一夹具的 FRAME + tx_busy 档位：PD-in 租约捕获/保持/回收与 tx_busy 归属。
+iolink_test(NAME test_phy_app_self_txbusy SOURCES test_phy_app_self.c LIBS iolink_tx_busy_fixture CMOCKA NO_HELPERS)
 iolink_test(NAME test_phy_diagnostics SOURCES test_phy_diagnostics.c CMOCKA)
 iolink_test(NAME test_phy_tiol112 SOURCES test_phy_tiol112.c CMOCKA)
 iolink_test(NAME test_app_pd SOURCES test_app_pd.c CMOCKA)
