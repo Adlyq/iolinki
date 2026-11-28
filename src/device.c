@@ -418,6 +418,11 @@ int iolink_device_get_phy_error(const iolink_device_ctx_t* ctx)
 
 iolink_workspace_t* IOLINK_NULLABLE iolink_device_get_workspace(const iolink_device_ctx_t* ctx)
 {
+    if (ctx->config == NULL) {
+        /* 未初始化或上次初始化失败：没有已绑定的工作区。
+         * 与 get_od_ctx 同源的门控，不暴露上次成功 init 留下的悬空指针。 */
+        return NULL;
+    }
     return ctx->dll.main.shared.b_isdu.workspace;
 }
 
@@ -730,6 +735,11 @@ static void device_run_deferred(iolink_device_ctx_t* ctx)
 
 uint32_t iolink_device_process(iolink_device_ctx_t* ctx)
 {
+    if (ctx->config == NULL) {
+        /* 未初始化或上次初始化失败：不让主泵在失效上下文上继续走设备层
+         * 路径。返回 FOREVER（与 Timer B 未授权一致），不制造"已完成"假象。 */
+        return IOLINK_PUMP_FOREVER;
+    }
     if (!device_service_window_ready(ctx)) {
         /* Timer B 未授权：库不知道端口是否把该节拍接到了任务通知，所以不能给
          * 一个具体时间，也不能报积压（会把邮箱当成活导致自旋）。 */
@@ -794,12 +804,20 @@ iolink_device_pd_result_t iolink_device_pd_input_update(iolink_device_ctx_t* ctx
 
 bool iolink_device_process_isr(iolink_device_ctx_t* ctx)
 {
+    if (ctx->config == NULL) {
+        /* 未初始化的上下文没有可服务的设备：不进入 DLL 层。 */
+        return false;
+    }
     iolink_dll_process_isr(&ctx->dll.main.shared);
     return dll_isr_take_main_work(&ctx->dll.main.shared);
 }
 
 bool iolink_device_process_isr_timeout(iolink_device_ctx_t* ctx)
 {
+    if (ctx->config == NULL) {
+        /* 同上：失效上下文上不制造"有主泵工作"的唤醒提示。 */
+        return false;
+    }
     /* Timer A 是独立中断向量：它置的标志必须在这里取走，不能被下一次数据
      * 中断入口清掉。`iolink_dll_process_isr()` 不会在入口清零工作标志
      * （清零只发生在取走时），因此两条入口互不吞并。 */
@@ -828,12 +846,21 @@ int iolink_device_pd_output_read(const iolink_device_ctx_t* ctx, uint8_t* data, 
 #if IOLINK_FEATURE_EVENTS
 iolink_events_ctx_t* iolink_device_get_events_ctx(iolink_device_ctx_t* ctx)
 {
+    if (ctx->config == NULL) {
+        /* 未初始化：事件引擎内没有已建立的实例单元引用，返回 NULL 而不是
+         * 让调用方拿到上次成功 init 留下的旧视图。 */
+        return NULL;
+    }
     return &ctx->dll.main.shared.b_events;
 }
 #endif
 #if IOLINK_FEATURE_DATA_STORAGE
 iolink_ds_ctx_t* iolink_device_get_ds_ctx(iolink_device_ctx_t* ctx)
 {
+    if (ctx->config == NULL) {
+        /* 同上：不暴露上次成功 init 留下的 DS 镜像与 self_ref。 */
+        return NULL;
+    }
     return &ctx->dll.main.ds;
 }
 #endif

@@ -1182,6 +1182,54 @@ static void test_device_od_width_required(void** state)
     assert_int_equal(iolink_isdu_direct_param_page1_octet(test_dll_isdu(&ctx), 0x03U), 0x0DU);
 }
 
+/* 成功初始化后失败重 init 必须撤销全部设备层入口可访问状态：config 是唯一
+ * 门控来源，不新增字段。这里用一个能通过校验的配置先建立成功状态，再用
+ * config=NULL 触发失败早退，然后逐一断言入口不再暴露旧数据。 */
+static void test_device_failed_reinit_revokes_all_accessors(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    static iolink_workspace_t ws;
+    iolink_stack_config_t stack = {0};
+    iolink_od_ctx_t view;
+
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+    stack.pd_in_len = 2U;
+    stack.pd_out_len = 2U;
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init(&dev, &stack, NULL), IOLINK_DEVICE_INIT_OK);
+    /* 绑定外部工作区，使阳性对照对 workspace 的断言有意义。 */
+    dev.cfg.workspace = &ws;
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_device_init(&dev.ctx, &dev.cfg), IOLINK_DEVICE_INIT_OK);
+
+    /* 阳性对照：成功状态下入口可用。 */
+    assert_ptr_equal(iolink_device_get_workspace(&dev.ctx), &ws);
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), 0);
+
+    /* 失败重 init：负码，且 config 被清空。 */
+    assert_true(iolink_device_init(&dev.ctx, TEST_NULL(const iolink_device_config_t*)) < 0);
+
+    /* 所有受门控的入口都不得再暴露上次成功 init 的数据。 */
+    assert_null(iolink_device_get_workspace(&dev.ctx));
+    (void) memset(&view, 0xA5, sizeof(view));
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), IOLINK_RESULT_INVALID);
+    assert_null(view.app);
+    assert_null(view.self_ref);
+#if IOLINK_FEATURE_EVENTS
+    assert_null(iolink_device_get_events_ctx(&dev.ctx));
+#endif
+#if IOLINK_FEATURE_DATA_STORAGE
+    /* DS getter 返回 NULL 即证明旧 self_ref / 镜像不再可达。 */
+    assert_null(iolink_device_get_ds_ctx(&dev.ctx));
+#endif
+    assert_false(iolink_device_process_isr(&dev.ctx));
+    assert_false(iolink_device_process_isr_timeout(&dev.ctx));
+    assert_int_equal(iolink_device_process(&dev.ctx), IOLINK_PUMP_FOREVER);
+}
+
 static int group_setup(void** state)
 {
     (void) state;
@@ -1233,6 +1281,7 @@ int main(void)
         cmocka_unit_test(test_device_null_instance_cell_is_legal),
         cmocka_unit_test(test_device_two_instances_do_not_cross),
         cmocka_unit_test(test_device_init_public_null_config_revokes_state),
+        cmocka_unit_test(test_device_failed_reinit_revokes_all_accessors),
     };
     return cmocka_run_group_tests(tests, group_setup, group_teardown);
 }

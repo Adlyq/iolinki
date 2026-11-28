@@ -221,7 +221,8 @@ int iolink_device_init(iolink_device_ctx_t* ctx, const iolink_device_config_t* c
  * @brief 返回设备当前绑定的工作区。
  *
  * @param ctx 设备上下文。
- * @return 外部工作区指针；使用内嵌 fallback 存储时返回 NULL。
+ * @return 外部工作区指针；使用内嵌 fallback 存储或未初始化（含上次初始化
+ *         失败）时返回 NULL。
  */
 iolink_workspace_t* IOLINK_NULLABLE iolink_device_get_workspace(const iolink_device_ctx_t* ctx);
 
@@ -244,7 +245,8 @@ int iolink_device_get_phy_error(const iolink_device_ctx_t* ctx);
  * @return 下一次必须调用本函数的相对毫秒数：
  *         - `IOLINK_PUMP_NOW`（0）：仍有可立即推进的工作，应立即再调用一次；
  *         - `IOLINK_PUMP_FOREVER`：没有工作也没有软件截止时间，可阻塞到外部
- *           唤醒（数据中断、PHY 唤醒/故障中断、Timer B 节拍）；
+ *           唤醒（数据中断、PHY 唤醒/故障中断、Timer B 节拍）；上下文未初始化
+ *           （含上次初始化失败）时也返回此值；
  *         - 其它：向上取整的毫秒数，至少为 1。
  *
  * @note 返回值是**上限建议**而不是下限：提前唤醒并再次调用总是安全的，只是
@@ -286,8 +288,9 @@ bool iolink_device_process_isr(iolink_device_ctx_t* ctx);
  * 停在 `IOLINK_PUMP_FOREVER` 上。
  *
  * @param ctx 设备上下文
- * @return 恒为 true —— t_A 到期一定需要主泵消费（`timeout_errors`、COMM_TIMEOUT
- *         诊断与响应定时器状态）。端口无条件唤醒主泵任务即可。
+ * @return 已初始化上下文上恒为 true —— t_A 到期一定需要主泵消费
+ *         （`timeout_errors`、COMM_TIMEOUT 诊断与响应定时器状态）；未初始化
+ *         （含上次初始化失败）时返回 false。
  */
 bool iolink_device_process_isr_timeout(iolink_device_ctx_t* ctx);
 
@@ -349,7 +352,7 @@ int iolink_device_pd_output_read(const iolink_device_ctx_t* ctx, uint8_t* data, 
 /**
  * @brief 获取事件处理上下文。
  * @param ctx 设备上下文。
- * @return 指向设备事件上下文的指针。
+ * @return 指向设备事件上下文的指针；未初始化（含上次初始化失败）时为 NULL。
  */
 iolink_events_ctx_t* iolink_device_get_events_ctx(iolink_device_ctx_t* ctx);
 #endif
@@ -358,7 +361,7 @@ iolink_events_ctx_t* iolink_device_get_events_ctx(iolink_device_ctx_t* ctx);
 /**
  * @brief 获取数据存储上下文。
  * @param ctx 设备上下文。
- * @return 指向设备数据存储上下文的指针。
+ * @return 指向设备数据存储上下文的指针；未初始化（含上次初始化失败）时为 NULL。
  */
 iolink_ds_ctx_t* iolink_device_get_ds_ctx(iolink_device_ctx_t* ctx);
 #endif
