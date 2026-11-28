@@ -145,11 +145,15 @@ static void lat_request_service(iolink_app_t* self)
  * 状态。两者由 `check_idle_isr_entry()` 在库调用前后读取。 */
 static unsigned s_int_active_calls;
 static const iolink_app_t* s_int_active_self;
+/* 只在空闲入口检查期间打开；测量窗口内保持关闭，避免污染时延采样。 */
+static volatile int s_watch_int_active;
 
 static uint8_t lat_int_active(iolink_app_t* self)
 {
-    s_int_active_calls++;
-    s_int_active_self = self;
+    if (s_watch_int_active != 0) {
+        s_int_active_calls++;
+        s_int_active_self = self;
+    }
     const iolink_dll_ctx_t* ctx = (const iolink_dll_ctx_t*) self;
     return ((s_rx_i < s_rx_n) || (s_chk_pending != 0U) || (ctx->main.shared.b_isr_tx_active != 0U))
                ? 1U
@@ -435,7 +439,9 @@ static int check_idle_isr_entry(void)
     /* 真实的空闲排空入口：库必须调用 int_active()，instance 取自时钟单元。 */
     const unsigned calls_before = s_int_active_calls;
     s_int_active_self = NULL;
+    s_watch_int_active = 1;
     iolink_dll_process_isr(&s_dll.main.shared);
+    s_watch_int_active = 0;
     if (s_int_active_calls == calls_before) {
         (void) fprintf(stderr, "idle-isr: int_active() was not called on idle entry\n");
         return 1;
