@@ -659,15 +659,11 @@ static void device_apply_reset_action(iolink_dll_main_t* dll, iolink_deferred_ac
         case IOLINK_DEFERRED_RESET_AND_REQUEST_UPLOAD:
 #if IOLINK_FEATURE_DATA_STORAGE
             iolink_ds_request_upload(&dll->ds);
-#else
-            (void) dll; /* 该动作在裁剪构建里登记阶段就被拒绝，不可达 */
 #endif
             return;
         case IOLINK_DEFERRED_RESET_FULL:
 #if IOLINK_FEATURE_DATA_STORAGE
             iolink_ds_clear_upload(&dll->ds);
-#else
-            (void) dll;
 #endif
             iolink_dll_reset_diagnostics(dll);
             return;
@@ -850,6 +846,10 @@ int iolink_device_request_defaults(iolink_device_ctx_t* ctx, iolink_app_reset_ac
     if (ctx == NULL) {
         return -1;
     }
+    if (ctx->config == NULL) {
+        /* 未初始化的上下文：登记后没有任何东西会执行它，报"已登记"就是撒谎。 */
+        return -1;
+    }
     if ((action != IOLINK_APP_RESET_VALUES) && (action != IOLINK_APP_RESET_AND_REQUEST_UPLOAD) &&
         (action != IOLINK_APP_RESET_FULL)) {
         /* 枚举外的值：显式失败，不回落到某个默认动作（复位是有副作用的操作，
@@ -872,23 +872,26 @@ int iolink_device_request_defaults(iolink_device_ctx_t* ctx, iolink_app_reset_ac
      *
      * 重复请求覆盖前一个动作，并**重新计时**：覆盖意味着新的那次请求有它自己的
      * 应答刚刚（或即将）上线，攒不满自己的窗口就会让主站读到新动作的结果。 */
-    dll->deferred_cycles = 0U;
     /* 公共动作与内部动作一一对应。每个枚举项都显式列出，`default` 只是兜底；
      * 新增动作必须同步改这里和 `device_apply_reset_action()`。 */
+    iolink_deferred_action_t booked = IOLINK_DEFERRED_NONE;
     switch (action) {
         case IOLINK_APP_RESET_VALUES:
-            dll->deferred = IOLINK_DEFERRED_RESET_VALUES;
+            booked = IOLINK_DEFERRED_RESET_VALUES;
             break;
         case IOLINK_APP_RESET_AND_REQUEST_UPLOAD:
-            dll->deferred = IOLINK_DEFERRED_RESET_AND_REQUEST_UPLOAD;
+            booked = IOLINK_DEFERRED_RESET_AND_REQUEST_UPLOAD;
             break;
         case IOLINK_APP_RESET_FULL:
-            dll->deferred = IOLINK_DEFERRED_RESET_FULL;
+            booked = IOLINK_DEFERRED_RESET_FULL;
             break;
         default:
             /* 上面的范围检查已排除；这里保守地不登记。 */
             return -1;
     }
+    /* 动作确定后才写：中途返回不会留下"计数清零但没有动作"的残状态。 */
+    dll->deferred_cycles = 0U;
+    dll->deferred = booked;
     return 0;
 }
 

@@ -15,8 +15,11 @@
 #include <setjmp.h>
 #include <cmocka.h>
 #include <stdint.h>
+#include <string.h>
 
+#include "iolinki/device.h"
 #include "iolinki/isdu.h"
+#include "iolinki/port.h"
 #include "iolinki/protocol.h"
 
 /** @brief V1.1.5 交织格式：CHKPDU 是全部八位组（校验位清零）的 XOR。 */
@@ -133,6 +136,74 @@ static void test_detailed_device_status_unavailable(void** state)
 }
 #endif
 
+#if !IOLINK_FEATURE_DATA_STORAGE
+/* --- 应用侧复位接口在裁剪构建里的显式拒绝 ------------------------------- */
+
+/** @brief 本地临界区实现：单线程用例需要它让初始化探针通过。 */
+iolink_critical_state_t iolink_critical_enter(void)
+{
+    return (iolink_critical_state_t) 0;
+}
+
+void iolink_critical_exit(iolink_critical_state_t state)
+{
+    (void) state;
+}
+
+static uint64_t trimmed_clock_us(iolink_app_t* IOLINK_NULLABLE self)
+{
+    (void) self;
+    return 1000000U;
+}
+
+/** @brief 建一个最小设备：只需要能让 `iolink_device_init()` 通过。 */
+static int trimmed_device_init(iolink_device_ctx_t* dev)
+{
+    static iolink_phy_api_t phy;
+    static iolink_stack_config_t stack;
+    static iolink_device_config_t config;
+    static const iolink_device_app_t app = {.time_us = trimmed_clock_us};
+    static const iolink_device_info_t identity = {
+        .vendor_id = 1U,
+        .device_id = 2U,
+        .min_cycle_time = 10U,
+        .revision_id = IOLINK_REVISION_ID_1_1,
+    };
+
+    (void) memset(&phy, 0, sizeof(phy));
+    (void) memset(&stack, 0, sizeof(stack));
+    (void) memset(&config, 0, sizeof(config));
+
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+
+    config.phy = &phy;
+    config.stack = &stack;
+    config.app = &app;
+    config.device_info = &identity;
+
+    return iolink_device_init(dev, &config);
+}
+
+/**
+ * @brief 没有 Data Storage 引擎时，只有"复位值"能登记。
+ *
+ * 另外两个动作的核心是 `DS_UPLOAD_FLAG`，该构建里它不存在。接口文档与
+ * CHANGELOG 都声称这时**显式失败**而不是静默成功——这条契约只有在裁剪构建里
+ * 才能被执行到，完整套件里它被 `#if` 编译掉了。
+ */
+static void test_request_defaults_rejects_upload_actions(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+
+    assert_int_equal(trimmed_device_init(&dev), 0);
+    assert_int_equal(iolink_device_request_defaults(&dev, IOLINK_APP_RESET_VALUES), 0);
+    assert_int_equal(iolink_device_request_defaults(&dev, IOLINK_APP_RESET_AND_REQUEST_UPLOAD), -1);
+    assert_int_equal(iolink_device_request_defaults(&dev, IOLINK_APP_RESET_FULL), -1);
+}
+#endif
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -140,6 +211,7 @@ int main(void)
 #if !IOLINK_FEATURE_DATA_STORAGE
         cmocka_unit_test(test_data_storage_index_unavailable),
         cmocka_unit_test(test_data_storage_commands_unavailable),
+        cmocka_unit_test(test_request_defaults_rejects_upload_actions),
 #endif
 #if !IOLINK_FEATURE_EVENTS
         cmocka_unit_test(test_detailed_device_status_unavailable),

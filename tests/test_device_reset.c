@@ -223,8 +223,8 @@ static void test_invalid_action_is_rejected(void** state)
     assert_int_equal(g_scalar, 0x5AU);
 }
 
-/** @brief 登记确实写进了调度器/执行点读的那个字段。 */
-static void test_pending_request_keeps_pump_awake(void** state)
+/** @brief 登记确实写进了执行点读的那个字段（本接口**不**唤醒主泵）。 */
+static void test_request_books_into_scheduler_state(void** state)
 {
     (void) state;
     iolink_device_ctx_t dev;
@@ -238,6 +238,100 @@ static void test_pending_request_keeps_pump_awake(void** state)
     assert_true(pump_probe_has_deferred(test_dll(&dev)));
 }
 
+/**
+ * @brief 动作 2 置位 DS_UPLOAD_FLAG：请主站把当前参数集备份起来。
+ *
+ * 这是 §4.7 的头号用例（本地示教后请主站备份）。把
+ * `iolink_ds_request_upload()` 换成 `iolink_ds_clear_upload()` 时，其余用例
+ * 全都仍然通过——所以副作用必须单独断言。
+ */
+static void test_request_upload_action_sets_ds_flag(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    static const iolink_device_app_t app = {.time_us = test_clock_us};
+
+    init_device(&dev, &app);
+    iolink_dll_main_t* dll = test_dll(&dev);
+    iolink_ds_clear_upload(&dll->ds);
+    assert_false(dll->ds.ds_upload_flag);
+
+    assert_int_equal(iolink_device_request_defaults(&dev, IOLINK_APP_RESET_AND_REQUEST_UPLOAD), 0);
+    assert_false(dll->ds.ds_upload_flag); /* 仍然只是登记 */
+
+    for (uint8_t i = 0U; i < (uint8_t) IOLINK_DEFERRED_CYCLES; i++) {
+        test_count_served_cycle(dll);
+    }
+    (void) iolink_device_process(&dev);
+
+    assert_true(dll->ds.ds_upload_flag);
+}
+
+/**
+ * @brief 动作 3 清除 DS_UPLOAD_FLAG 并复位诊断计数。
+ *
+ * 两个副作用分别属于 DS 与诊断，任何一半被删掉其余用例都发现不了。
+ */
+static void test_full_action_clears_ds_flag_and_diagnostics(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    static const iolink_device_app_t app = {.time_us = test_clock_us};
+
+    init_device(&dev, &app);
+    iolink_dll_main_t* dll = test_dll(&dev);
+    iolink_ds_request_upload(&dll->ds);
+    dll->crc_errors = 5U;
+    assert_true(dll->ds.ds_upload_flag);
+    assert_int_equal(dll->crc_errors, 5U);
+
+    assert_int_equal(iolink_device_request_defaults(&dev, IOLINK_APP_RESET_FULL), 0);
+    assert_true(dll->ds.ds_upload_flag); /* 仍然只是登记 */
+
+    for (uint8_t i = 0U; i < (uint8_t) IOLINK_DEFERRED_CYCLES; i++) {
+        test_count_served_cycle(dll);
+    }
+    (void) iolink_device_process(&dev);
+
+    assert_false(dll->ds.ds_upload_flag);
+    assert_int_equal(dll->crc_errors, 0U);
+}
+
+/**
+ * @brief 没有被服务的 MasterCycle 时，动作永远不执行。
+ *
+ * 这是"不唤醒主泵"主动换来的代价，也是最容易被人顺手"修正"掉的一半：
+ * 往 `pump_has_work()` 里加一行、或按主泵调用次数计时，都会让这里变成
+ * "跑几轮就复位"。用例钉住相反的行为。
+ */
+static void test_without_served_cycles_action_never_runs(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    static const iolink_device_app_t app = {.time_us = test_clock_us};
+
+    init_device(&dev, &app);
+    assert_int_equal(iolink_device_request_defaults(&dev, IOLINK_APP_RESET_VALUES), 0);
+
+    /* 反复跑主泵，但不产生任何被服务的 MasterCycle。 */
+    for (uint8_t i = 0U; i < 20U; i++) {
+        (void) iolink_device_process(&dev);
+    }
+
+    assert_int_equal(g_scalar, 0x5AU);
+    assert_int_equal(g_reset_calls, 0U);
+}
+
+/** @brief 未初始化的上下文显式拒绝：登记了也没有东西会执行它。 */
+static void test_uninitialized_ctx_is_rejected(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+
+    (void) memset(&dev, 0, sizeof(dev));
+    assert_int_equal(iolink_device_request_defaults(&dev, IOLINK_APP_RESET_VALUES), -1);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -245,7 +339,11 @@ int main(void)
         cmocka_unit_test(test_request_executes_after_cycles),
         cmocka_unit_test(test_repeat_request_coalesces),
         cmocka_unit_test(test_invalid_action_is_rejected),
-        cmocka_unit_test(test_pending_request_keeps_pump_awake),
+        cmocka_unit_test(test_request_books_into_scheduler_state),
+        cmocka_unit_test(test_request_upload_action_sets_ds_flag),
+        cmocka_unit_test(test_full_action_clears_ds_flag_and_diagnostics),
+        cmocka_unit_test(test_without_served_cycles_action_never_runs),
+        cmocka_unit_test(test_uninitialized_ctx_is_rejected),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

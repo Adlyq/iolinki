@@ -62,7 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Back-to-box uses, because the request may come from `on_change` while an ISDU
   response is still on the wire and rewriting parameters then would let the
   master read a half-old, half-new set. Repeated requests overwrite the pending
-  action. `iolink_app_reset_action_t` selects values-only,
+  action and restart its window -- the replacement has its own response on the
+  wire. `iolink_app_reset_action_t` selects values-only,
   values-plus-upload-request, or values-plus-flag-and-diagnosis; the last two
   need the Data Storage engine and fail with `-1` when it is compiled out.
   Booking does not wake the pump on its own -- the counter only advances on a

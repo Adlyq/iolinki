@@ -404,8 +404,8 @@ uint32_t iolink_device_service_lag(const iolink_device_ctx_t* ctx);
  * （本地按钮长按、上位机工具、`on_change` 里发现参数需要整体回退等），因此
  * 不经过 ISDU。
  *
- * @note 复位**不会立即执行**：它被登记为一个延迟动作，在累计
- *       @ref IOLINK_DEFERRED_CYCLES 个被服务的 MasterCycle 之后才生效。这与
+ * @note 复位**不会立即执行**：它被登记为一个延迟动作，在累计 3 个被服务的
+ *       MasterCycle（内部常量 `IOLINK_DEFERRED_CYCLES`）之后才生效。这与
  *       Back-to-box 的做法一致，也是必需的——请求可能来自 `on_change`，那时
  *       ISDU 应答还在传输途中，立刻改写会让主站读到半旧半新的参数集。
  * @note 推论：**链路没有主站时动作会一直待执行**。设备上电就要回到默认值的
@@ -438,7 +438,9 @@ typedef enum
      * @brief 复位参数值、清除 DS_UPLOAD_FLAG，并复位诊断与错误计数。
      *
      * 语义上贴近 SystemCommand 0x83 的库侧动作，但**不会**停止通信
-     * （0x83 的 Back-to-box 会进入 `COMM_DISABLED`）。
+     * （0x83 的 Back-to-box 会进入 `COMM_DISABLED`），也**不**复位
+     * `DeviceAccessLocks`（Table 101 的 "Access locks = Default" 只属于 0x82/
+     * 0x83）。
      *
      * @note 同上：清除 DS_UPLOAD_FLAG 的部分需要 Data Storage 引擎，因此
      *       `IOLINK_FEATURE_DATA_STORAGE=0` 时登记失败；需要"只复位诊断"的
@@ -451,8 +453,8 @@ typedef enum
  * @brief 由应用主动请求把设备恢复到默认值（延迟执行）。
  *
  * 动作范围由 @p action 决定（见 @c iolink_app_reset_action_t ）。调用只做
- * **登记**：真正的复位在累计 @c IOLINK_DEFERRED_CYCLES 个被服务的
- * MasterCycle 之后由 `iolink_device_process()` 执行，因此可以在
+ * **登记**：真正的复位在累计 3 个被服务的 MasterCycle 之后由
+ * `iolink_device_process()` 执行，因此可以在
  * `on_change`、`on_reset` 等回调里安全调用——那时 ISDU 应答还在传输途中。
  *
  * 执行时动作顺序固定：
@@ -467,17 +469,22 @@ typedef enum
  *
  * 重复请求会覆盖前一个待执行动作（只保留最后一次），并**重新计时**——新的那次
  * 请求有它自己的应答刚刚（或即将）上线，攒不满自己的窗口就会让主站读到新动作的
- * 结果。已经有一个待执行的 Back-to-box 时本请求仍会被登记：Back-to-box 的判定在
+ * 结果。注意：若应用在 `on_change` 里**无条件**重新登记，就会形成每 3 个被服务
+ * 周期复位一次的节拍——那是调用方的意图问题，库不替它去重。
+ *
+ * 已经有一个待执行的 Back-to-box 时本请求仍会被登记：Back-to-box 的判定在
  * 帧消费之前、本动作在主泵末尾，两者不冲突；但 Back-to-box 停信之后本动作不会再
  * 被执行（主泵不再服务周期）。
  *
  * @param ctx    设备上下文
  * @param action 复位动作
- * @return 0 表示已登记；-1 表示参数非法（@p action 越界，或在
+ * @return 0 表示已登记；-1 表示拒绝登记：上下文为 NULL 或尚未初始化
+ *         （没有东西会执行它）、@p action 越界，或在
  *         `IOLINK_FEATURE_DATA_STORAGE=0` 的构建里请求了只能由 DS 引擎完成
- *         的动作）
+ *         的动作
  *
- * @note 登记是纯内存写，不阻塞、不重入，可以在任何主上下文回调里调用。
+ * @note 登记是纯内存写：不做阻塞等待、不引入新的重入窗口，可以在任何主上下文
+ *       回调里调用。
  * @note 本接口**不额外唤醒主泵**：延迟计数的推进点就是"服务了一个 MasterCycle"，
  *       而那一定伴随一次主泵运行（ISR 交接 `i_isr_cycle_served` 或主上下文自己
  *       处理的帧），执行点就在同一次运行的末尾。若在这里报"有活"，没有主站时
@@ -485,7 +492,9 @@ typedef enum
  * @note 执行结果（某个表项复位失败）无处上报：调用方已返回。失败会记录到
  *       日志，并让设备停在"部分复位"状态——需要严格报告失败的场景请改用
  *       主站路径（0x82/0x83）或直接调用 `iolink_ds_factory_reset()`。
- * @note 不写 NVM：落盘仍由各表项的 `on_change` 钩子通知应用完成。
+ * @note 不写参数 NVM：参数落盘仍由各表项的 `on_change` 钩子通知应用完成。
+ *       但 `DS_UPLOAD_FLAG` 变化时会调用 `ds_flag_persist` 钩子（若配置了），
+ *       由应用决定是否把它写进自己的 NVM。
  * @note 不停止通信：需要 0x83 的 Back-to-box 行为时用
  *       `iolink_dll_request_back_to_box()`。
  */
