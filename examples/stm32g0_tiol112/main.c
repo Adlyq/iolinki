@@ -28,27 +28,47 @@ volatile int board_phy_fault;
  * TIOL112 driver operations. The vtable itself carries no context. */
 static board_device_t* board_of(iolink_app_t* IOLINK_NULLABLE self)
 {
-    return (board_device_t*) self;
+    return (self != NULL) ? (board_device_t*) self : NULL;
 }
 
 static int board_phy_init(iolink_app_t* IOLINK_NULLABLE self)
 {
-    return iolink_phy_tiol112_initialize(&board_of(self)->tiol112);
+    /* 需要实例；self == NULL 时显式拒绝，不回退默认板对象。 */
+    board_device_t* board = board_of(self);
+    if (board == NULL) {
+        return -1;
+    }
+    return iolink_phy_tiol112_initialize(&board->tiol112);
 }
 
 static void board_phy_set_mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t mode)
 {
-    iolink_phy_tiol112_set_mode(&board_of(self)->tiol112, mode);
+    /* 需要实例；缺失时显式拒绝，不回退默认板对象。 */
+    board_device_t* board = board_of(self);
+    if (board == NULL) {
+        return;
+    }
+    iolink_phy_tiol112_set_mode(&board->tiol112, mode);
 }
 
 static void board_phy_set_sio_tx(iolink_app_t* IOLINK_NULLABLE self, uint8_t state)
 {
-    iolink_phy_tiol112_set_cq_line(&board_of(self)->tiol112, state);
+    /* 需要实例；缺失时显式拒绝，不回退默认板对象。 */
+    board_device_t* board = board_of(self);
+    if (board == NULL) {
+        return;
+    }
+    iolink_phy_tiol112_set_cq_line(&board->tiol112, state);
 }
 
 static int board_phy_detect_wakeup(iolink_app_t* IOLINK_NULLABLE self)
 {
-    return iolink_phy_tiol112_detect_wakeup(&board_of(self)->tiol112);
+    /* 需要实例；缺失时显式拒绝，不回退默认板对象。 */
+    board_device_t* board = board_of(self);
+    if (board == NULL) {
+        return -1;
+    }
+    return iolink_phy_tiol112_detect_wakeup(&board->tiol112);
 }
 
 static const iolink_phy_api_t g_board_phy = {

@@ -147,22 +147,42 @@ static tiolink_tiol112_app_t* as_app(iolink_app_t* self)
 
 static int adapter_init(iolink_app_t* self)
 {
+    /* 需要实例；self == NULL 时显式拒绝，不回退默认对象。 */
+    if (self == NULL) {
+        return -1;
+    }
     return iolink_phy_tiol112_initialize(&as_app(self)->driver);
 }
 static void adapter_set_mode(iolink_app_t* self, iolink_phy_mode_t mode)
 {
+    /* 需要实例；缺失时显式拒绝。 */
+    if (self == NULL) {
+        return;
+    }
     iolink_phy_tiol112_set_mode(&as_app(self)->driver, mode);
 }
 static void adapter_set_cq(iolink_app_t* self, uint8_t state)
 {
+    /* 需要实例；缺失时显式拒绝。 */
+    if (self == NULL) {
+        return;
+    }
     iolink_phy_tiol112_set_cq_line(&as_app(self)->driver, state);
 }
 static int adapter_wakeup(iolink_app_t* self)
 {
+    /* 需要实例；缺失时显式拒绝。 */
+    if (self == NULL) {
+        return -1;
+    }
     return iolink_phy_tiol112_detect_wakeup(&as_app(self)->driver);
 }
 static uint8_t adapter_faults(iolink_app_t* self)
 {
+    /* 需要实例；缺失时显式拒绝。 */
+    if (self == NULL) {
+        return 0U;
+    }
     return (iolink_phy_tiol112_fault(&as_app(self)->driver) > 0) ? IOLINK_PHY_FAULT_SHORT_CIRCUIT
                                                                  : 0U;
 }
@@ -269,6 +289,23 @@ static void test_two_instances_do_not_cross(void** state)
     assert_int_equal(g_adapter_phy.get_faults(self_b), 0U);
 }
 
+/* 声明的"无实例"值必须被显式拒绝：init 返回负码，且不触碰任何板级状态。 */
+static void test_adapter_rejects_null_self(void** state)
+{
+    (void) state;
+    g_last_app_self = (iolink_app_t*) 0x1; /* 非 NULL 哨兵：被调用即失败 */
+
+    assert_int_not_equal(offsetof(tiolink_tiol112_app_t, driver), 0U);
+    assert_true(g_adapter_phy.init(TEST_NULL(iolink_app_t*)) < 0);
+    assert_ptr_equal(g_last_app_self, (iolink_app_t*) 0x1);
+
+    g_adapter_phy.set_mode(TEST_NULL(iolink_app_t*), IOLINK_PHY_MODE_SIO);
+    g_adapter_phy.set_cq_line(TEST_NULL(iolink_app_t*), 1);
+    assert_int_equal(g_adapter_phy.detect_wakeup(TEST_NULL(iolink_app_t*)), -1);
+    assert_int_equal(g_adapter_phy.get_faults(TEST_NULL(iolink_app_t*)), 0U);
+    assert_ptr_equal(g_last_app_self, (iolink_app_t*) 0x1);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -276,6 +313,7 @@ int main(void)
         cmocka_unit_test(test_driver_rejects_incomplete_port),
         cmocka_unit_test(test_adapter_passes_application_self),
         cmocka_unit_test(test_two_instances_do_not_cross),
+        cmocka_unit_test(test_adapter_rejects_null_self),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

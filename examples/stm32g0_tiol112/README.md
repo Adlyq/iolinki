@@ -122,6 +122,9 @@ its composite `board_device_t` and lets the adapter call
 `_detect_wakeup()` on the driver member, which sits at any offset. Driver
 storage, board state and device configuration must all outlive the device
 context; `reference_device_init()` shows the lifetime and the application layer.
+The adapter needs the application instance: when `self == NULL` (the declared
+"no instance" value), `init()` returns a negative code so initialization fails
+at the boundary; it never falls back to a default board object.
 
 The contract the adapter must satisfy beyond the pin table:
 
