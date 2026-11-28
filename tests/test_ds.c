@@ -1626,6 +1626,17 @@ static void test_ds_unbound_context_rejects_without_side_effects(void** state)
     assert_true(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0) < 0);
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
     assert_true(ds.download_invalid);
+
+    /* 公开 check/process 路径同样不得写元数据或推进状态机。 */
+    ds.master_checksum = 0x12345678U;
+    ds.current_checksum = 0x87654321U;
+    iolink_ds_check(&ds, 0U);
+    assert_int_equal(ds.master_checksum, 0x12345678U);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+
+    ds.state = IOLINK_DS_STATE_DOWNLOAD_REQ;
+    iolink_ds_process(&ds);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOAD_REQ);
 }
 
 int main(void)

@@ -591,7 +591,8 @@ const uint8_t* IOLINK_NULLABLE iolink_ds_get_image(iolink_ds_ctx_t* ctx,
 
 void iolink_ds_check(iolink_ds_ctx_t* ctx, uint32_t master_checksum)
 {
-    if (ctx == NULL) {
+    if (!ds_has_binding(ctx)) {
+        /* 未绑定：不写镜像元数据、不推进状态机；缺失绑定不是"空参数集"。 */
         return;
     }
 
@@ -620,7 +621,8 @@ void iolink_ds_check(iolink_ds_ctx_t* ctx, uint32_t master_checksum)
 
 void iolink_ds_process(iolink_ds_ctx_t* ctx)
 {
-    if (ctx == NULL) {
+    if (!ds_has_binding(ctx)) {
+        /* 未绑定：不得在失活上下文上推进状态或调用应用钩子。 */
         return;
     }
 
@@ -814,7 +816,8 @@ int iolink_ds_handle_ds_command(iolink_ds_ctx_t* ctx, uint8_t command, uint16_t 
 {
     uint8_t param_cmd;
 
-    if (ctx == NULL) {
+    if (!ds_has_binding(ctx)) {
+        /* 必须先于 apply_access_locks：否则未绑定上下文仍能改锁/上传事件状态。 */
         return -1;
     }
 
