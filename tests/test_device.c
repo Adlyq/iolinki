@@ -767,6 +767,37 @@ static void test_device_failed_init_revokes_accessible_state(void** state)
     assert_null(view.self_ref);
 }
 
+static void test_device_phy_failed_reinit_revokes_accessible_state(void** state)
+{
+    (void) state;
+    static iolink_device_app_t app = {.time_us = iolink_test_time_us};
+    iolink_stack_config_t stack = {0};
+    iolink_od_app_t od = {.entries = k_device_od_entries, .count = 1U};
+    iolink_test_device_t dev;
+    iolink_od_ctx_t view;
+    iolink_phy_api_t failing_phy = g_phy_mock;
+
+    app.self = NULL;
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init_with_od(&dev, &stack, &app, &od),
+                     IOLINK_DEVICE_INIT_OK);
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), 0);
+
+    failing_phy.init = failing_phy_init;
+    dev.cfg.phy = &failing_phy;
+    g_phy_init_calls = 0;
+    assert_int_equal(iolink_device_init(&dev.ctx, &dev.cfg), IOLINK_DEVICE_INIT_ERR_PHY);
+    assert_int_equal(g_phy_init_calls, 1);
+
+    (void) memset(&view, 0xA5, sizeof(view));
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), IOLINK_RESULT_INVALID);
+    assert_null(view.app);
+    assert_null(view.self_ref);
+}
+
 /* 合法 *cell == NULL：回调收到 NULL，不是初始化失败。 */
 static void test_device_null_instance_cell_is_legal(void** state)
 {
@@ -1196,6 +1227,7 @@ int main(void)
         cmocka_unit_test(test_device_get_od_ctx_reads_and_writes_through_hooks),
         cmocka_unit_test(test_device_get_od_ctx_rejects_and_clears),
         cmocka_unit_test(test_device_failed_init_revokes_accessible_state),
+        cmocka_unit_test(test_device_phy_failed_reinit_revokes_accessible_state),
         cmocka_unit_test(test_device_null_instance_cell_is_legal),
         cmocka_unit_test(test_device_two_instances_do_not_cross),
         cmocka_unit_test(test_device_init_public_null_config_revokes_state),
