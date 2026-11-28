@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is a one-shot flag and cannot answer that question: it collapses any number
   of ISR-served cycles between two pump runs into one.
 - `include/iolinki/port_freertos.h` is an optional FreeRTOS port header, enabled
-  through the existing `IOLINK_PORT_CONFIG_FILE` seam. It carries no FreeRTOS
+  by `-DIOLINK_PORT_FREERTOS=1` (or explicitly through the existing
+  `IOLINK_PORT_CONFIG_FILE` seam). `port.h` conditionally includes it, so one
+  build-system definition reaches the library's translation units as well;
+  getting that wrong is what made a macro/weak mixture possible. It carries no FreeRTOS
   include of its own (the application includes `FreeRTOS.h` first) and provides
   a token critical section via `portSET_INTERRUPT_MASK_FROM_ISR()` and
   acquire/release publish-word semantics via `__atomic_*` (still load/store

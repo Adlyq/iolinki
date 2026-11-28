@@ -108,7 +108,25 @@ int iolink_platform_critical_sections_ready(void);
  * IOLINK_PORT_CONFIG_FILE 覆盖这些定义）
  * ------------------------------------------------------------------------- */
 
-/** @brief 可选的端口配置头文件，在默认值之前包含。 */
+/**
+ * @brief 可选的端口配置头文件，在默认值之前包含。
+ *
+ * 两个等价的启用方式，选一个即可：
+ *
+ *  - `-DIOLINK_PORT_CONFIG_FILE='"iolinki/port_freertos.h"'`：任意的端口配置头；
+ *  - `-DIOLINK_PORT_FREERTOS=1`：内置的 FreeRTOS 端口头（等价于上面那条）。
+ *
+ * 用 `target_compile_definitions(... PUBLIC ...)` / `CMAKE_C_FLAGS` 这类**传播到
+ * 整个构建**的方式给出，不要写在某个源文件里：宏接管是按翻译单元生效的，只覆盖
+ * 应用而漏掉库的编译单元，会在同一个镜像里得到两套互斥（见
+ * `IOLINK_CRITICAL_ENTER` 的说明）。
+ */
+#if defined(IOLINK_PORT_FREERTOS) && (IOLINK_PORT_FREERTOS != 0)
+#ifndef IOLINK_PORT_CONFIG_FILE
+#define IOLINK_PORT_CONFIG_FILE "iolinki/port_freertos.h"
+#endif
+#endif
+
 #ifdef IOLINK_PORT_CONFIG_FILE
 /* cppcheck 2.7 无法求值宏形式的 include，即使宏未定义也会报错；
    端口定义该宏时，此 include 是合法的。 */

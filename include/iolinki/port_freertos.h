@@ -13,13 +13,15 @@
  * @file port_freertos.h
  * @brief 可选的 FreeRTOS 端口配置（不进入默认构建）。
  *
- * 用法：在构建系统中把它作为端口配置头启用
+ * 用法：在构建系统里给**整个构建**（库 + 应用）定义
  *
  * @code
- * -DIOLINK_PORT_CONFIG_FILE='"iolinki/port_freertos.h"'
+ * -DIOLINK_PORT_FREERTOS=1
  * @endcode
  *
- * 或在自己工程的端口配置头里 `#include "iolinki/port_freertos.h"`。
+ * `port.h` 见到它就会条件包含本文件（等价于显式写
+ * `-DIOLINK_PORT_CONFIG_FILE='"iolinki/port_freertos.h"'`）。也可以把自己工程的
+ * 端口配置头接进来，在它里面 `#include "iolinki/port_freertos.h"`。
  *
  * 本文件**不包含任何 FreeRTOS 头文件**：`FreeRTOS.h` / `task.h` 必须由应用
  * 在它之前包含。这样库仓库本身不引入 FreeRTOS 依赖，而应用仍然得到原生
@@ -97,12 +99,17 @@
  * @brief 声明"本构建用宏接管临界区"。
  *
  * `port.h` 用它决定 `IOLINK_PLATFORM_CRITICAL_READY`，并在某个翻译单元只拿到
- * 这个声明、没拿到宏时直接报错——那意味着 `IOLINK_PORT_CONFIG_FILE` 没有覆盖
- * 到库的编译单元，同一个构建里会混进两套互斥。
+ * 这个声明、没拿到宏时直接报错——那意味着配置头没有覆盖到库的编译单元，
+ * 同一个构建里会混进两套互斥。
  */
 #define IOLINK_PORT_CRITICAL_IS_MACRO 1
 
+/* 由 port.h 经 IOLINK_PORT_CONFIG_FILE / IOLINK_PORT_FREERTOS 展开时，port.h
+ * 正在解析中，不必（也不能）回头 include 它。单独 include 本头文件时补上，
+ * 让 `IOLINK_ATOMIC_UINT_T` 等声明可见。 */
+#ifndef IOLINK_PORT_H
 #include "iolinki/port.h"
+#endif
 
 /* -------------------------------------------------------------------------
  * 发布字：真实的获取/释放语义

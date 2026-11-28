@@ -215,8 +215,10 @@ token 形式本身就让嵌套安全：每个 `enter` 返回自己的快照，�
 > 库的临界区因此完全挡不住数据中断，`dll_state_commit()` 的序号协议与
 > `dll_send()` 的应答发布会在运行期偶发撕裂——这类缺陷极难定位。
 >
-> 所以 `IOLINK_PORT_CONFIG_FILE` 必须通过**构建系统**给出（`target_compile_definitions`
-> / `CMAKE_C_FLAGS`，`PUBLIC` 传播），而不是写在某个应用源文件里。
+> 所以端口开关必须通过**构建系统**给出（`target_compile_definitions` /
+> `CMAKE_C_FLAGS`，`PUBLIC` 传播），而不是写在某个应用源文件里。
+> 用内置开关时，一条 `-DIOLINK_PORT_FREERTOS=1` 就够：`port.h` 自己条件包含
+> `port_freertos.h`，库与应用的翻译单元因此必然拿到同一份实现。
 > `port.h` 会用 `IOLINK_PORT_CRITICAL_IS_MACRO` 做一致性检查：声明了宏接管却
 > 没拿到宏的翻译单元会**编译失败**，而不是静默回落到弱符号。
 > `tools/check_port_critical_seam.sh`（`gates.sh quick` 的一部分）把这条契约钉住。
@@ -246,11 +248,14 @@ void iolink_critical_exit(iolink_critical_state_t state)
 ```
 
 **示例（FreeRTOS）**：直接用 `include/iolinki/port_freertos.h`，不要自己写按上下文
-分流的版本。构建系统里把它作为端口配置头启用：
+分流的版本。构建系统里给整个构建加一个开关即可（`port.h` 会条件包含它）：
 
 ```
--DIOLINK_PORT_CONFIG_FILE='"iolinki/port_freertos.h"'
+-DIOLINK_PORT_FREERTOS=1
 ```
+
+等价写法是 `-DIOLINK_PORT_CONFIG_FILE='"iolinki/port_freertos.h"'`；前者不必在
+每个工具链里转义引号，也避免"应用侧写了、库侧漏了"的混用。
 
 ```c
 /* FreeRTOS.h / task.h 必须先被应用包含；这个头文件自己不包含它们。 */
@@ -330,8 +335,11 @@ handler。绝不能让 Timer A 在 M-sequence 中间抢占数据泵。
   （`host_smp_split`）行运行。`SINGLE` 只作为库行（`target_minimal`）构建，
   那里没有测试二进制。
 - `tests/test_port_freertos.c` 用一份最小 FreeRTOS 桩验证上面那个端口头文件：
-  `IOLINK_PORT_CONFIG_FILE` seam 确实接管、token 的"原样交回"与嵌套，以及发布字
+  内置开关 `IOLINK_PORT_FREERTOS` 确实接管、token 的"原样交回"与嵌套，以及发布字
   宏在 `__atomic_*` 上的读写往返。
+- `tools/check_port_critical_seam.sh` 钉住四条组合：两种启用方式都接管、默认构建
+  回落到弱符号、"声明了宏接管却缺宏"的翻译单元**编译失败**、`SINGLE` 档不引用任何
+  临界区符号。
 - `tools/build_matrix.sh` 构建 `SINGLE` 与 `SMP` 档，并检查 `SINGLE` 的库归档里
   **没有未定义的 `iolink_critical_*` 符号**。
 - `./tools/gates.sh build test` 与 `./tools/gates.sh matrix` 是任何触及这些开关的
@@ -455,9 +463,8 @@ Linux 源；自己提供强符号平台钩子时也排除 `platform.c`，并提�
 #include "FreeRTOS.h"
 #include "task.h"
 #include "iolinki/device.h"
-#include "iolinki/port_freertos.h" /* token 临界区；整个构建还要
-                                      -DIOLINK_PORT_CONFIG_FILE，让库的编译
-                                      单元也走同一实现 */
+/* 整个构建加 -DIOLINK_PORT_FREERTOS=1，由 port.h 条件包含端口头；
+   这里显式 include 只是为了拿到它的宏名，并非必需 */
 
 static iolink_device_ctx_t g_ctx;
 static TaskHandle_t g_pump_task;

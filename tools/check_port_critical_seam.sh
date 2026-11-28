@@ -74,6 +74,14 @@ IOLINK_CRITICAL_ENTER()
 EOF
 expect_contains direct "portSET_INTERRUPT_MASK_FROM_ISR"
 
+# `-DIOLINK_PORT_FREERTOS=1` 是等价的单开关形式：库 TU 不需要知道头文件路径。
+cat > "$TMP/builtin.c" <<'EOF'
+#include "FreeRTOS.h"
+#include "iolinki/port.h"
+IOLINK_CRITICAL_ENTER()
+EOF
+expect_contains builtin "portSET_INTERRUPT_MASK_FROM_ISR" -DIOLINK_PORT_FREERTOS=1
+
 # --- 3. 默认构建：回落到弱符号 ------------------------------------------
 
 cat > "$TMP/weak.c" <<'EOF'
@@ -106,4 +114,4 @@ if nm -u "$TMP/single.o" | grep -q 'iolink_critical_'; then
     fail "single: the SINGLE profile must not reference critical-section symbols"
 fi
 
-echo "port-critical seam: OK (seam macro-takeover, weak fallback, mixed-build rejected, SINGLE symbol-free)"
+echo "port-critical seam: OK (seam + built-in switch takeover, weak fallback, mixed-build rejected, SINGLE symbol-free)"

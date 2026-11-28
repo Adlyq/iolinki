@@ -30,15 +30,15 @@
 
 #include "FreeRTOS.h"
 
-/* 通过真实的 `IOLINK_PORT_CONFIG_FILE` seam 启用端口配置头。这正是应用集成
- * 时的用法：应用先包含 FreeRTOS，再由 `port.h` 在解析默认值之前把
- * `port_freertos.h` 拉进来。
+/* 用内置开关 `IOLINK_PORT_FREERTOS=1` 启用端口头——这是推荐形式：
+ * `port.h` 自己条件包含 `port_freertos.h`，调用方不需要知道头文件路径，也不会
+ * 出现"应用侧定义了、库侧漏了"的混用。
  *
  * 顺序很重要：`iolinki/port.h` 必须先于任何会间接包含它的头（例如
- * `iolinki/device.h`）被引入，否则 `IOLINK_PORT_H` 保护宏已置位，这一行
- * 就变成空操作、"seam 被编译到"的断言也就成了假的。下面的用例断言
+ * `iolinki/device.h`）被引入，否则 `IOLINK_PORT_H` 保护宏已置位，开关就变成
+ * 空操作、"接管被编译到"的断言也就成了假的。下面的用例断言
  * `IOLINK_PLATFORM_CRITICAL_READY == 1`，即端口宏确实接管了。 */
-#define IOLINK_PORT_CONFIG_FILE "iolinki/port_freertos.h"
+#define IOLINK_PORT_FREERTOS 1
 #include "iolinki/port.h"
 
 #include "iolinki/device.h"
@@ -59,14 +59,14 @@ void portCLEAR_INTERRUPT_MASK_FROM_ISR(UBaseType_t state)
     g_mask_value = state;
 }
 
-/* port.h 经 IOLINK_PORT_CONFIG_FILE 已经引入 port_freertos.h，这里再 include
- * 一次是幂等的（保护宏），同时保证"直接 include"这条用法也被编译到。 */
+/* port.h 经内置开关已经引入 port_freertos.h，这里再 include 一次是幂等的
+ * （保护宏），同时保证"直接 include"这条用法也被编译到。 */
 #include "iolinki/port_freertos.h"
 
 /* --- 用例 ---------------------------------------------------------------- */
 
 /**
- * @brief `IOLINK_PORT_CONFIG_FILE` seam 确实生效：端口宏接管了临界区。
+ * @brief 内置的 `IOLINK_PORT_FREERTOS` 开关确实生效：端口宏接管了临界区。
  *
  * 这条断言是"seam 路径被真正编译到"的证据。若 include 顺序退回成"先
  * `device.h` 再 seam"，本用例会失败，而不是像之前那样静默地什么都没测。
