@@ -23,6 +23,13 @@
 #include "iolinki/events.h"
 #include "iolinki/internal/wiring.h"
 
+static uint64_t fault_time_us(iolink_app_t* IOLINK_NULLABLE self);
+
+static iolink_app_t* const s_no_instance_cell = NULL;
+
+static const iolink_clock_t s_diag_clock = {.time_us = fault_time_us,
+                                            .self_ref = &s_no_instance_cell};
+
 static uint8_t mock_faults;
 
 static int mock_init(iolink_app_t* IOLINK_NULLABLE self)
@@ -70,7 +77,8 @@ static void test_no_faults_hook_is_silent(void** state)
     iolink_dll_stats_t stats;
 
     reset_fault_mock();
-    iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_no_faults);
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_no_faults, &s_diag_clock),
+                     IOLINK_DLL_INIT_OK);
     iolink_dll_process(&ctx.main);
 
     iolink_dll_get_stats(&ctx.main, &stats);
@@ -90,7 +98,8 @@ static void test_get_faults_edges_only(void** state)
     reset_fault_mock();
     mock_faults = IOLINK_PHY_FAULT_UNDERVOLTAGE;
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults);
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults, &s_diag_clock),
+                     IOLINK_DLL_INIT_OK);
     iolink_dll_process(&ctx.main);
     iolink_dll_get_stats(&ctx.main, &stats);
     assert_int_equal(stats.voltage_faults, 1);
@@ -128,7 +137,8 @@ static void test_get_faults_overtemp_and_short(void** state)
     reset_fault_mock();
     mock_faults = (uint8_t) (IOLINK_PHY_FAULT_OVERTEMP | IOLINK_PHY_FAULT_SHORT_CIRCUIT);
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults);
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults, &s_diag_clock),
+                     IOLINK_DLL_INIT_OK);
     iolink_dll_process(&ctx.main);
     iolink_dll_get_stats(&ctx.main, &stats);
     assert_int_equal(stats.overtemp_faults, 1);
@@ -202,8 +212,8 @@ static void test_get_faults_clear_emits_disappears(void** state)
     g_fault_ms = 0U;
     mock_faults = IOLINK_PHY_FAULT_OVERTEMP;
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults);
-    test_clock(test_dll_main(&ctx))->time_us = fault_time_us;
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults, &s_diag_clock),
+                     IOLINK_DLL_INIT_OK);
     test_events_ctx(test_dll_main(&ctx))->clock = test_clock_const(test_dll_main_const(&ctx));
     iolink_dll_process(&ctx.main);
 
@@ -235,7 +245,8 @@ static void test_get_faults_overvoltage(void** state)
     reset_fault_mock();
     mock_faults = IOLINK_PHY_FAULT_OVERVOLTAGE;
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults);
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults, &s_diag_clock),
+                     IOLINK_DLL_INIT_OK);
     iolink_dll_process(&ctx.main);
     iolink_dll_get_stats(&ctx.main, &stats);
     assert_int_equal(stats.voltage_faults, 1);
@@ -263,7 +274,8 @@ static void test_get_faults_rearmed_after_reset(void** state)
     reset_fault_mock();
     mock_faults = IOLINK_PHY_FAULT_UNDERVOLTAGE;
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults);
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy_faults, &s_diag_clock),
+                     IOLINK_DLL_INIT_OK);
     iolink_dll_process(&ctx.main);
     iolink_dll_get_stats(&ctx.main, &stats);
     assert_int_equal(stats.voltage_faults, 1);

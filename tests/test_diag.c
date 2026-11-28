@@ -34,7 +34,10 @@ static uint64_t diag_time_us(iolink_app_t* IOLINK_NULLABLE self)
     return (uint64_t) g_ms * 1000U;
 }
 
-static const iolink_clock_t g_diag_clock = {.time_us = diag_time_us};
+static iolink_app_t* const s_diag_no_instance_cell = NULL;
+
+static const iolink_clock_t g_diag_clock = {.time_us = diag_time_us,
+                                            .self_ref = &s_diag_no_instance_cell};
 
 static void diag_events_init(iolink_events_ctx_t* events)
 {
@@ -542,7 +545,8 @@ static void test_dll_service_publishes_isr_pulse(void** state)
 {
     (void) state;
     iolink_dll_ctx_t ctx;
-    iolink_dll_init(&ctx.main, &ctx.isr, &diag_phy_no_faults);
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &diag_phy_no_faults, &g_diag_clock),
+                     IOLINK_DLL_INIT_OK);
 
     /* ISR 观察到的组帧错误只写 one-shot，不触发事件。 */
     iolink_diag_pulse_isr(test_events_ctx(test_dll_main(&ctx)), IOLINK_DIAG_SRC_COMM_FRAMING);

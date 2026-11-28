@@ -28,6 +28,8 @@
 
 static iolink_test_env_t g_test_env;
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 #include "conformance_test.h"
 
 static iolink_device_info_t make_info(void)
@@ -71,7 +73,7 @@ static int teardown(void** state)
 static void expect_read_value(uint16_t index, const uint8_t* expected, size_t expected_len)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_read_request(&ctx, index, 0U), 1);
     iolink_isdu_process(&ctx);
@@ -122,7 +124,7 @@ static void test_device_access_locks_round_trip(void** state)
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0109");
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 默认：所有锁均已释放。 */
@@ -145,7 +147,7 @@ static void test_device_access_locks_round_trip(void** state)
 
     /* 置位每个已实现的锁位（0..3）并校验原始字。 */
     const uint8_t all_locks[] = {0x00U, (uint8_t) IOLINK_ACCESS_LOCKS_IMPLEMENTED};
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, all_locks,
                                              sizeof(all_locks)),
@@ -159,7 +161,7 @@ static void test_device_access_locks_round_trip(void** state)
     /* SDCI_TC_0109 步骤 c/d：写入 0x0000 释放所有锁，且回读
        值保持不变。 */
     const uint8_t zero[] = {0x00U, 0x00U};
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(
         isdu_send_write_request(&ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, zero, sizeof(zero)), 1);
@@ -172,7 +174,7 @@ static void test_device_access_locks_round_trip(void** state)
        返回肯定应答在测试规范中是警告而非
        失败；固定该被接受的值，然后再释放它。 */
     const uint8_t param_ds[] = {0x00U, (uint8_t) (IOLINK_LOCK_PARAM | IOLINK_LOCK_DS)};
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, param_ds,
                                              sizeof(param_ds)),
@@ -184,7 +186,7 @@ static void test_device_access_locks_round_trip(void** state)
     expect_read_value(IOLINK_IDX_DEVICE_ACCESS_LOCKS, param_ds, sizeof(param_ds));
     print_message("[warning] SDCI_TC_0109: positive write with bits 0/1 set\n");
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(
         isdu_send_write_request(&ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, zero, sizeof(zero)), 1);

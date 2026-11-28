@@ -78,6 +78,7 @@ static void mock_request_service(iolink_app_t* IOLINK_NULLABLE self)
 }
 
 static iolink_phy_api_t s_phy;
+static iolink_app_t* const s_dll_no_instance_cell = NULL;
 
 /**
  * @brief 初始化一个真的有 PHY 的 DLL 上下文（不经过 `iolink_device_init`）。
@@ -101,8 +102,8 @@ static void init_ctx(iolink_device_ctx_t* dev)
     s_phy.tx_done = mock_tx_done;
 #endif
 
-    iolink_dll_init(&dll->main, &dll->isr, &s_phy);
-    test_clock(test_dll_main(dll))->time_us = test_time_us;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &s_dll_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&dll->main, &dll->isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     dll->main.phy_mode = IOLINK_PHY_MODE_SDCI;
     test_dll_set_state(test_dll_main(dll), IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(test_dll_main(dll), IOLINK_M_SEQ_TYPE_2_V);

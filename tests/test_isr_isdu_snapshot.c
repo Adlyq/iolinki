@@ -263,8 +263,9 @@ static int test_eager_isdu_snapshot(void)
         .int_active = int_active,
     };
 
-    iolink_dll_init(&dll.main, &dll.isr, &phy);
-    test_clock(test_dll_main(&dll))->time_us = test_time_us;
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &dll_cell};
+    assert_int_equal(iolink_dll_init(&dll.main, &dll.isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(test_dll_main(&dll), IOLINK_M_SEQ_TYPE_2_V);
     test_set_od_width(test_dll_main(&dll), 2U);
@@ -385,8 +386,9 @@ static int test_request_service_staging(void)
         .request_service = request_service,
     };
 
-    iolink_dll_init(&dll.main, &dll.isr, &phy);
-    test_clock(test_dll_main(&dll))->time_us = test_time_us;
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &dll_cell};
+    assert_int_equal(iolink_dll_init(&dll.main, &dll.isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_STARTUP);
     test_set_m_seq_type(test_dll_main(&dll), IOLINK_M_SEQ_TYPE_0);
     test_set_od_width(test_dll_main(&dll), 1U);
@@ -445,8 +447,9 @@ static int test_type0_diagnosis_read_isr(void)
         .request_service = request_service,
     };
 
-    iolink_dll_init(&dll.main, &dll.isr, &phy);
-    test_clock(test_dll_main(&dll))->time_us = test_time_us;
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &dll_cell};
+    assert_int_equal(iolink_dll_init(&dll.main, &dll.isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     test_dll_set_state(test_dll_main(&dll), IOLINK_DLL_STATE_PREOPERATE);
     test_set_m_seq_type(test_dll_main(&dll), IOLINK_M_SEQ_TYPE_0);
     test_set_od_width(test_dll_main(&dll), 1U);

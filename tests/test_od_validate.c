@@ -322,7 +322,8 @@ static void test_reject_has_no_side_effects(void** state)
                                     runtime_validate, runtime_change),
     };
     iolink_od_app_t app = {.entries = entries, .count = 1U};
-    iolink_od_ctx_t ctx = {.app = &app};
+    iolink_app_t* cell = NULL;
+    iolink_od_ctx_t ctx = {.app = &app, .self_ref = &cell};
     const uint8_t rejected_wire[2] = {0x12U, 0x34U};
     const uint8_t accepted_wire[2] = {0x00U, 0x07U};
 

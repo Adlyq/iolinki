@@ -416,12 +416,22 @@ void iolink_dll_flush_state_callbacks(iolink_dll_main_t* ctx)
  * 生命周期与 ISDU 快照
  * ------------------------------------------------------------------------- */
 
-void iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_phy_api_t* phy)
+int iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_phy_api_t* phy,
+                    const iolink_clock_t* clock)
 {
-    if ((phy == NULL) || (isr == NULL) || (!iolink_ctx_zero(ctx, sizeof(iolink_dll_main_t))) ||
-        (!dll_isr_reset(isr))) {
-        return;
+    /* 先校验全部必需输入：任何缺失都在清零、改写状态之前被拒绝。 */
+    if ((ctx == NULL) || (phy == NULL) || (isr == NULL) || (clock == NULL)) {
+        return IOLINK_DLL_INIT_ERR_NULL;
     }
+    if ((clock->time_us == NULL) || (clock->self_ref == NULL)) {
+        return IOLINK_DLL_INIT_ERR_CLOCK;
+    }
+    if ((!iolink_ctx_zero(ctx, sizeof(iolink_dll_main_t))) || (!dll_isr_reset(isr))) {
+        return IOLINK_DLL_INIT_ERR_CONTEXT;
+    }
+    /* 清零后立即安装时钟：此后所有采样都使用这一份绑定，不再有
+     * "清零后仍读到旧/未绑定时钟"的窗口。 */
+    ctx->shared.c_clock = *clock;
     ctx->shared.c_isr = isr;
     dll_set_state(ctx, IOLINK_DLL_STATE_STARTUP);
     ctx->last_notified_state = IOLINK_DLL_STATE_STARTUP;
@@ -461,9 +471,9 @@ void iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink
        使误从数据 ISR 调用的写入口被拒绝，而不是与主泵竞争。 */
     ctx->shared.b_events.isr_active = &ctx->shared.i_in_isr;
 #endif
-    iolink_isdu_init(&ctx->shared.b_isdu);
+    iolink_isdu_init(&ctx->shared.b_isdu, clock->self_ref);
 #if IOLINK_FEATURE_DATA_STORAGE
-    iolink_ds_init(&ctx->ds);
+    iolink_ds_init(&ctx->ds, clock->self_ref);
 #endif
 #if IOLINK_FEATURE_EVENTS
     ctx->shared.b_isdu.event_ctx = &ctx->shared.b_events;
@@ -504,6 +514,7 @@ void iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink
     }
     /* 初始状态（STARTUP）的计划：第一个应答由 ISR 提前给出。 */
     (void) iolink_dll_publish_reply_plans(ctx);
+    return IOLINK_DLL_INIT_OK;
 }
 
 /** @brief 消费 ISR 主站活动标志（仅时间戳，不计周期数）。 */

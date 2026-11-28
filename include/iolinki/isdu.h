@@ -182,7 +182,9 @@ typedef struct
     struct iolink_dll_main* IOLINK_NULLABLE dll_ctx; /**< 统计/页映像用的 DLL 上下文（可为 NULL） */
     iolink_device_info_ctx_t* IOLINK_NULLABLE device_info; /**< 设备标识上下文（可为 NULL） */
     const iolink_od_app_t* IOLINK_NULLABLE od; /**< 应用对象字典（表 + get/set 后端；可为 NULL） */
-    iolink_app_t* IOLINK_NULLABLE od_self;     /**< 传给 OD 钩子/后端的应用上下文（可为 NULL） */
+    iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE
+        od_self_ref; /**< 应用实例单元的引用（OD 钩子/后端）；
+                          NULL = 缺失绑定，目标 NULL = 声明无实例。 */
     uint8_t* IOLINK_NULLABLE
         direct_param_page2; /**< 每设备的 Direct Parameter page 2 存储（16 字节；可为 NULL） */
 
@@ -215,11 +217,19 @@ typedef struct
 } iolink_isdu_ctx_t;
 
 /**
- * @brief 初始化 ISDU 引擎
+ * @brief 初始化 ISDU 引擎，并安装必需的实例单元引用。
  *
- * @param ctx 要初始化的 ISDU 上下文
+ * 清零上下文后**立即**安装 @p od_self_ref，中间不产生可用状态。
+ *
+ * @param ctx        要初始化的 ISDU 上下文
+ * @param od_self_ref 应用实例单元的引用（必须比 ctx 存活更久）。`NULL` 是
+ *                   缺失：初始化被拒绝；`*od_self_ref == NULL` 是声明允许的
+ *                   无实例值。设备层传 `&config->app->self`。
+ * @return 0 成功；`IOLINK_RESULT_INVALID` 表示 @p ctx 或 @p od_self_ref 为 NULL
+ *         （此时上下文保持不变）。
  */
-void iolink_isdu_init(iolink_isdu_ctx_t* ctx);
+int iolink_isdu_init(iolink_isdu_ctx_t* ctx,
+                     iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE od_self_ref);
 
 /**
  * @brief 绑定外部工作区。
@@ -245,17 +255,17 @@ void iolink_isdu_init(iolink_isdu_ctx_t* ctx);
 void iolink_isdu_bind_workspace(iolink_isdu_ctx_t* ctx, iolink_workspace_t* IOLINK_NULLABLE ws);
 
 /**
- * @brief 绑定应用对象字典。
+ * @brief 绑定应用对象字典（表）。
  *
  * 分发顺序固定为：规范索引走标准表，设备专用索引先查应用表、再回落到
  * 标准表内建项。应用表不能遮蔽规范固定索引。
  *
+ * 实例单元不在这里绑定：它由 @ref iolink_isdu_init 安装一次，本函数只换表。
+ *
  * @param ctx  ISDU 上下文
  * @param app  应用表（必须在使用期间保持有效；NULL 解除绑定）
- * @param self 传给 OD 钩子与 HANDLER 后端的应用上下文（可为 NULL）
  */
-void iolink_isdu_bind_od(iolink_isdu_ctx_t* ctx, const iolink_od_app_t* IOLINK_NULLABLE app,
-                         iolink_app_t* IOLINK_NULLABLE self);
+void iolink_isdu_bind_od(iolink_isdu_ctx_t* ctx, const iolink_od_app_t* IOLINK_NULLABLE app);
 
 /**
  * @brief 绑定实例能力位。

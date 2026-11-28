@@ -30,6 +30,7 @@
 #include "test_null.h"
 
 static iolink_test_env_t g_test_env;
+static iolink_app_t* const s_no_instance_cell = NULL;
 
 #include "conformance_test.h"
 
@@ -52,7 +53,7 @@ static void test_isdu_vendor_name_read(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 1. 为索引 0x10（Vendor Name）发送 READ 请求 */
@@ -77,7 +78,7 @@ static void test_isdu_device_status_read(void** state)
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
     iolink_events_init(&events);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
 
@@ -93,7 +94,7 @@ static void test_isdu_device_status_read(void** state)
        诊断注册表固定为 Warning，调用方传入的类型不再影响派生视图）。 */
     iolink_event_trigger(&events, IOLINK_EVENT_COMM_CRC, IOLINK_EVENT_TYPE_ERROR);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DEVICE_STATUS, 0x00), 1);
@@ -117,7 +118,7 @@ static void test_isdu_device_status_without_event_registry(void** state)
 
     /* 独立的 ISDU 引擎（单元测试、单机工具）没有事件主机：这是声明式的
        "未绑定诊断注册表"，不是把缺失的注册表换成别的默认值。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     assert_null(ctx.event_ctx);
     iolink_isdu_bind_workspace(&ctx, &ws);
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DEVICE_STATUS, 0x00), 1);
@@ -129,7 +130,7 @@ static void test_isdu_device_status_without_event_registry(void** state)
        不会静默回落到 DLL 的共享事件表。 */
     iolink_events_init(test_events_ctx(&dll_ctx));
     iolink_event_trigger(test_events_ctx(&dll_ctx), IOLINK_EVENT_COMM_CRC, IOLINK_EVENT_TYPE_ERROR);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     iolink_isdu_bind_workspace(&ctx, &ws);
     ctx.dll_ctx = &dll_ctx;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DEVICE_STATUS, 0x00), 1);
@@ -147,7 +148,7 @@ static void test_isdu_detailed_device_status_read(void** state)
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
     iolink_events_init(&events);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
 
@@ -179,7 +180,7 @@ static void test_isdu_detailed_device_status_cr443_octet_order(void** state)
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
     iolink_events_init(&events);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
 
@@ -215,7 +216,7 @@ static void test_isdu_error_stats_read(void** state)
 
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll_ctx;
 
@@ -241,7 +242,7 @@ static void test_system_cmd_device_reset(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 向索引 0x0002 写入 0x80 */
@@ -265,7 +266,7 @@ static void test_system_cmd_application_reset(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 向索引 0x0002 写入 0x81 */
@@ -293,7 +294,7 @@ static void test_system_cmd_app_reset_raises_ds_upload_req(void** state)
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
     iolink_events_init(&events);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
 
@@ -314,10 +315,10 @@ static void test_system_cmd_factory_restore(void** state)
     iolink_ds_ctx_t ds;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     ctx.ds_ctx = &ds;
 
     /* 先设置一个自定义应用标签 */
@@ -355,8 +356,8 @@ static void test_system_cmd_reserved_ds_commands(void** state)
         iolink_ds_ctx_t ds;
         test_env_init(&g_test_env, NULL);
         test_env_reset_params(&g_test_env);
-        iolink_ds_init(&ds);
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+        assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
 
@@ -381,8 +382,8 @@ static void test_system_cmd_param_break(void** state)
     iolink_ds_ctx_t ds;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_ds_init(&ds);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -410,7 +411,7 @@ static void test_system_cmd_invalid(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 向索引 0x0002 写入无效命令 0xFF */
@@ -434,7 +435,7 @@ static void test_isdu_function_tag_read_write(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 写入 Function Tag */
@@ -451,7 +452,7 @@ static void test_isdu_function_tag_read_write(void** state)
     assert_int_equal(isdu_collect_response(&ctx, resp_buf, sizeof(resp_buf)), 0); /* 无数据 */
 
     /* 回读 Function Tag */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_read_request(&ctx, 0x0019, 0x00), 1);
 
@@ -471,7 +472,7 @@ static void test_isdu_location_tag_read_write(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 写入 Location Tag */
@@ -488,7 +489,7 @@ static void test_isdu_location_tag_read_write(void** state)
     assert_int_equal(isdu_collect_response(&ctx, resp_buf, sizeof(resp_buf)), 0); /* 无数据 */
 
     /* 回读 Location Tag */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_read_request(&ctx, 0x001A, 0x00), 1);
 
@@ -516,7 +517,7 @@ static unsigned pd_descriptor_octets(uint8_t code)
 static uint8_t read_dpp1_octet(iolink_dll_main_t* dll, uint8_t addr)
 {
     iolink_isdu_ctx_t page_ctx;
-    iolink_isdu_init(&page_ctx);
+    assert_int_equal(iolink_isdu_init(&page_ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&page_ctx, &g_test_env);
     page_ctx.dll_ctx = dll;
     assert_int_equal(
@@ -536,7 +537,7 @@ static void test_isdu_pdin_descriptor_read(void** state)
     iolink_dll_main_t dll = {0};
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 连接一个 PD-in 长度为 3 的 DLL 上下文（长度是初始化属性，
@@ -568,7 +569,7 @@ static void test_isdu_pdin_descriptor_read(void** state)
     assert_int_equal(pd_descriptor_octets(dpp1_pdin), sizeof(expected));
 
     /* 测试写保护 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     uint8_t cmd_data[] = {0x05};
     assert_int_equal(
@@ -593,11 +594,11 @@ static void test_isdu_data_storage_image_round_trip(void** state)
     const iolink_caps_t caps_with_legacy = ~(iolink_caps_t) 0U;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     iolink_isdu_bind_caps(&ctx, &caps_with_legacy);
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     ctx.ds_ctx = &ds;
 
     /* 配置一个已知的 ApplicationTag。 */
@@ -631,7 +632,7 @@ static void test_isdu_data_storage_image_round_trip(void** state)
     assert_int_equal(cleared.len, 0);
 
     /* 下载（写 0x0003）：主站恢复已备份的镜像。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     iolink_isdu_bind_caps(&ctx, &caps_with_legacy);
     ctx.ds_ctx = &ds;
@@ -658,10 +659,10 @@ static void test_isdu_data_storage_subindices(void** state)
     iolink_ds_ctx_t ds;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     ctx.ds_ctx = &ds;
 
     assert_true(iolink_ds_build_image(&ds) >= 0);
@@ -674,7 +675,7 @@ static void test_isdu_data_storage_subindices(void** state)
     assert_true(r[0] <= 5U);
 
     /* sub 00：拼接记录，长度 12 + 3n（n = 3）。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DATA_STORAGE, 0x00), 1);
@@ -700,7 +701,7 @@ static void test_isdu_data_storage_subindices(void** state)
     assert_int_equal(r[0], 0x00U);
 
     /* sub 03 Data_Storage_Size：4 八位组大端 == 镜像长度。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DATA_STORAGE, 0x03), 1);
@@ -711,7 +712,7 @@ static void test_isdu_data_storage_subindices(void** state)
                      (uint32_t) ds.image_len);
 
     /* sub 04 Parameter_Checksum：4 八位组大端 == current_checksum。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DATA_STORAGE, 0x04), 1);
@@ -722,7 +723,7 @@ static void test_isdu_data_storage_subindices(void** state)
                      ds.current_checksum);
 
     /* sub 05 Index_List：3 个条目（0x0018/0x0019/0x001A，sub 0）+ 0x0000 标记。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DATA_STORAGE, 0x05), 1);
@@ -737,7 +738,7 @@ static void test_isdu_data_storage_subindices(void** state)
         if (sub == 1U) {
             continue;
         }
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         uint8_t w[2] = {0x00U, 0x00U};
@@ -760,9 +761,9 @@ static void test_isdu_ds_command_sequence(void** state)
     iolink_ds_ctx_t ds;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
     ctx.ds_ctx = &ds;
 
     uint8_t r[4];
@@ -779,7 +780,7 @@ static void test_isdu_ds_command_sequence(void** state)
 
     /* DS_UploadEnd (0x02) -> idle 并清除上传标志。 */
     ds.state = IOLINK_DS_STATE_UPLOADING;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     cmd[0] = 0x02U;
@@ -791,7 +792,7 @@ static void test_isdu_ds_command_sequence(void** state)
 
     /* DS 锁生效时的 DS_DownloadStart (0x03) -> 访问被拒绝 (0x8023)。 */
     iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env), IOLINK_LOCK_DS);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     cmd[0] = 0x03U;
@@ -804,7 +805,7 @@ static void test_isdu_ds_command_sequence(void** state)
     /* DS_Break (0x05) 将下载复位为 idle。 */
     iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env), 0U);
     ds.state = IOLINK_DS_STATE_DOWNLOADING;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     cmd[0] = 0x05U;
@@ -823,7 +824,7 @@ static void test_isdu_direct_parameters_page1(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 整页 Direct Parameter 第 1 页（16 字节）。 */
@@ -842,7 +843,7 @@ static void test_isdu_direct_parameters_page1(void** state)
     assert_int_equal(page[0x0B], (uint8_t) (info->device_id & 0xFFU));
 
     /* 通过子索引进行单八位组读取（地址 0x04 -> 子索引 5）。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_1, 0x05), 1);
     iolink_isdu_process(&ctx);
@@ -851,7 +852,7 @@ static void test_isdu_direct_parameters_page1(void** state)
     assert_int_equal(b[0], 0x11);
 
     /* 第 1 页为只读。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     uint8_t w = 0x55;
     assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_1, 0x01, &w, 1), 1);
@@ -870,7 +871,7 @@ static void test_isdu_direct_parameters_page2(void** state)
     static uint8_t page2[16];
     test_env_init(&g_test_env, NULL);
     (void) memset(page2, 0, sizeof(page2));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.direct_param_page2 = page2;
 
@@ -883,7 +884,7 @@ static void test_isdu_direct_parameters_page2(void** state)
                      1);
     iolink_isdu_process(&ctx);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.direct_param_page2 = page2;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_2, 0x00), 1);
@@ -893,7 +894,7 @@ static void test_isdu_direct_parameters_page2(void** state)
     assert_memory_equal(rb, img, 16);
 
     /* 在子索引 3 处进行单八位组写，然后回读。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.direct_param_page2 = page2;
     uint8_t one = 0x5A;
@@ -901,7 +902,7 @@ static void test_isdu_direct_parameters_page2(void** state)
                      1);
     iolink_isdu_process(&ctx);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.direct_param_page2 = page2;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_2, 0x03), 1);
@@ -917,7 +918,7 @@ static void test_isdu_page2_unbound(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_null(ctx.direct_param_page2);
 
@@ -929,7 +930,7 @@ static void test_isdu_page2_unbound(void** state)
     assert_int_equal(out[1], IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 
     const uint8_t byte = 0x5AU;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_2, 0x03, &byte, 1),
                      1);
@@ -945,7 +946,7 @@ static void test_isdu_reserved_indices_negative(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 0x001C..0x001F 未使用（C5）；读操作得到否定应答。 */
@@ -972,7 +973,7 @@ static void test_isdu_unbound_identity_scope(void** state)
     (void) memset(&dll_ctx, 0, sizeof(dll_ctx));
 
     /* 0x0010 Vendor Name：无身份 -> 否定应答 0x80 + IDX_NOT_AVAIL。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     ctx.dll_ctx = &dll_ctx;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_VENDOR_NAME, 0x00), 1);
     iolink_isdu_process(&ctx);
@@ -982,35 +983,35 @@ static void test_isdu_unbound_identity_scope(void** state)
     assert_int_equal(byte, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 
     /* 0x0020 ErrorCount：不依赖身份，返回 2 字节。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     ctx.dll_ctx = &dll_ctx;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_ERROR_COUNT, 0x00), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, buf, sizeof(buf)), 2);
 
     /* 0x0024 DeviceStatus：不依赖身份，返回 1 字节。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     ctx.dll_ctx = &dll_ctx;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DEVICE_STATUS, 0x00), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, buf, sizeof(buf)), 1);
 
     /* 0x0028 ProcessDataInput：不依赖身份；零长度 PD 返回空应答而不是错误。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     ctx.dll_ctx = &dll_ctx;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_PROCESS_DATA_INPUT, 0x00), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, buf, sizeof(buf)), 0);
 
     /* 0x0029 ProcessDataOutput：同样不依赖身份。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     ctx.dll_ctx = &dll_ctx;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_PROCESS_DATA_OUTPUT, 0x00), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, buf, sizeof(buf)), 0);
 
     /* 0x0018 ApplicationTag：应用表未绑定 -> 否定应答，而不是静默丢弃。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     ctx.dll_ctx = &dll_ctx;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_APPLICATION_TAG, 0x00), 1);
     iolink_isdu_process(&ctx);
@@ -1026,7 +1027,7 @@ static void test_isdu_system_command_read_only_write(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* SystemCommand (0x0002) 为只写（Table B.8）：读请求会以
@@ -1041,7 +1042,7 @@ static void test_isdu_system_command_read_only_write(void** state)
     assert_int_equal(byte, IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
 
     /* 对 0x0002 的写仍会执行该命令。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     uint8_t cmd_data[] = {IOLINK_CMD_DEVICE_RESET};
     assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0x00, cmd_data, 1),
@@ -1060,7 +1061,7 @@ static uint8_t page1_octet3(uint8_t m_seq_type, uint8_t pd_in, uint8_t pd_out)
     test_set_m_seq_type(&dll, m_seq_type);
     test_set_pd_in_len(&dll, pd_in);
     test_set_pd_out_len(&dll, pd_out);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
     return iolink_isdu_direct_param_page1_octet(&ctx, 0x03U);
@@ -1100,7 +1101,7 @@ static void test_isdu_dp_page1_image_octets(void** state)
     test_set_pd_in_len(&dll, 2U);
     test_set_pd_out_len(&dll, 1U);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
 
@@ -1149,7 +1150,7 @@ static void test_isdu_dp_page1_read_range(void** state)
     test_env_reset_params(&g_test_env);
     test_set_pd_in_len(&dll, 2U);
     test_set_pd_out_len(&dll, 1U);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
 
@@ -1201,7 +1202,7 @@ static void test_isdu_dp_page1_refresh_tracks_inputs(void** state)
     (void) memset(&dll, 0, sizeof(dll));
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
 
@@ -1241,7 +1242,7 @@ static void test_isdu_dp_page1_invalidate(void** state)
     (void) memset(&dll, 0, sizeof(dll));
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
 
@@ -1281,7 +1282,7 @@ static void test_isdu_dp_page1_seqlock_tearing(void** state)
     test_set_master_cycle_time(&dll, 0x5AU);
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
 
@@ -1320,7 +1321,7 @@ static void test_isdu_dp_page1_isr_read_only(void** state)
     (void) memset(&dll, 0, sizeof(dll));
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
 
@@ -1351,7 +1352,7 @@ static void test_isdu_snapshot_response(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     uint8_t out[8] = {0xAAU};
@@ -1392,7 +1393,7 @@ static void test_isdu_is_idle(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     assert_true(iolink_isdu_is_idle(&ctx));
@@ -1419,7 +1420,7 @@ static void test_isdu_subindexed_objects(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     uint8_t r[8];
@@ -1432,7 +1433,7 @@ static void test_isdu_subindexed_objects(void** state)
     assert_int_equal(r[1], IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
 
     /* SDCI_TC_0058：VendorName (0x10) 没有子索引 2。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_VENDOR_NAME, 2U), 1);
     iolink_isdu_process(&ctx);
@@ -1442,7 +1443,7 @@ static void test_isdu_subindexed_objects(void** state)
 
     /* 未配置配置文件时 0x000D 不可用（IDX_NOTAVAIL）；
        子索引边界仅在存在 ProfileCharacteristic 时才有意义。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_PROFILE_CHARACTERISTIC, 2U), 1);
     iolink_isdu_process(&ctx);
@@ -1451,7 +1452,7 @@ static void test_isdu_subindexed_objects(void** state)
     assert_int_equal(r[1], IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 
     /* 单元素对象拒绝任何不为 0 的子索引。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_VENDOR_NAME, 1U), 1);
     iolink_isdu_process(&ctx);
@@ -1467,7 +1468,7 @@ static void test_isdu_dpp1_system_command(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     iolink_isdu_execute_system_command(&ctx, IOLINK_CMD_APPLICATION_RESET);
@@ -1482,7 +1483,7 @@ static void test_isdu_dpp1_system_command_discards_stale_response(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 先读 VendorName：应答已暂存，尚未送出。 */
@@ -1510,7 +1511,7 @@ static int read_events_index(iolink_events_ctx_t* events, uint16_t index, uint8_
                              size_t out_size)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = events;
     assert_int_equal(isdu_send_read_request(&ctx, index, 0U), 1);
@@ -1558,7 +1559,7 @@ static void test_isdu_dds_empty_and_max_records(void** state)
 
     /* 最后一条记录之后的下一项为 SUBINDEX_NOT_AVAIL。 */
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS,
@@ -1581,7 +1582,8 @@ static void test_isdu_dds_keeps_cleared_event_until_disappear(void** state)
 
     iolink_events_ctx_t events;
     iolink_events_init(&events);
-    const iolink_clock_t dds_clock = {.time_us = dds_event_time_us};
+    const iolink_clock_t dds_clock = {.time_us = dds_event_time_us,
+                                      .self_ref = &s_no_instance_cell};
     events.clock = &dds_clock;
     g_dds_event_ms = 0U;
 
@@ -1659,7 +1661,7 @@ static void test_isdu_read_8bit_reserved_index(void** state)
     iolink_isdu_ctx_t ctx;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     assert_int_equal(isdu_send_read_request(&ctx, 0x00FFU, 0U), 1);
@@ -1685,7 +1687,7 @@ static void test_isdu_dds_subindices(void** state)
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
     iolink_events_init(&events);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
 
@@ -1700,7 +1702,7 @@ static void test_isdu_dds_subindices(void** state)
     assert_int_equal(isdu_collect_response(&ctx, r, sizeof(r)), 6);
 
     /* sub 1：第一个条目（3 个八位组）。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 1U), 1);
@@ -1708,7 +1710,7 @@ static void test_isdu_dds_subindices(void** state)
     assert_int_equal(isdu_collect_response(&ctx, r, sizeof(r)), 3);
 
     /* sub 3：超出范围 -> SUBINDEX_NOT_AVAIL。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.event_ctx = &events;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 3U), 1);

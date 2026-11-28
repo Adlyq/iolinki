@@ -79,6 +79,10 @@ static uint64_t plan_time_us(iolink_app_t* self)
     return s_now_us;
 }
 
+/* 本 harness 没有应用实例：显式长期 NULL cell，声明"无实例"语义。 */
+static iolink_app_t* IOLINK_NULLABLE s_app_cell = NULL;
+static const iolink_clock_t s_clock = {.time_us = plan_time_us, .self_ref = &s_app_cell};
+
 static int lat_rx_octet(iolink_app_t* self, uint8_t* data, uint8_t* status)
 {
     (void) self;
@@ -191,9 +195,11 @@ static void harness_bind_identity(void)
 static void init_preop(void)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
+    if (iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &s_clock) != IOLINK_DLL_INIT_OK) {
+        (void) fprintf(stderr, "[latency] iolink_dll_init() failed\n");
+        exit(EXIT_FAILURE);
+    }
     harness_bind_identity();
-    s_dll.main.shared.c_clock.time_us = plan_time_us;
     s_dll.main.shared.b_state = IOLINK_DLL_STATE_PREOPERATE;
     s_dll.main.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_0;
     s_dll.main.shared.c_od_width = 1U;
@@ -212,9 +218,11 @@ static void init_preop(void)
 static void init_op_t1_od32(void)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
+    if (iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &s_clock) != IOLINK_DLL_INIT_OK) {
+        (void) fprintf(stderr, "[latency] iolink_dll_init() failed\n");
+        exit(EXIT_FAILURE);
+    }
     harness_bind_identity();
-    s_dll.main.shared.c_clock.time_us = plan_time_us;
     s_dll.main.shared.b_state = IOLINK_DLL_STATE_OPERATE;
     s_dll.main.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_1_V;
     s_dll.main.shared.c_od_width = 32U;
@@ -228,9 +236,11 @@ static void init_op_t1_od32(void)
 static void init_op_t2_pd32(void)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
+    if (iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &s_clock) != IOLINK_DLL_INIT_OK) {
+        (void) fprintf(stderr, "[latency] iolink_dll_init() failed\n");
+        exit(EXIT_FAILURE);
+    }
     harness_bind_identity();
-    s_dll.main.shared.c_clock.time_us = plan_time_us;
     s_dll.main.shared.b_state = IOLINK_DLL_STATE_OPERATE;
     s_dll.main.shared.c_m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
     s_dll.main.shared.c_od_width = 1U;

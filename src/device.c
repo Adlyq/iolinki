@@ -267,12 +267,16 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
 {
     int err;
 
-    if ((ctx == NULL) || (config == NULL)) {
+    if (ctx == NULL) {
         return IOLINK_DEVICE_INIT_ERR_NULL;
     }
     /* 早退路径（钩子缺失、工作区缺失、trait 缺失）同样返回其它码：
      * 先清掉上一次尝试留下的驱动码，getter 的 0 才明确表示"PHY init 没失败"。 */
     ctx->phy_error = 0;
+    ctx->config = NULL;
+    if (config == NULL) {
+        return IOLINK_DEVICE_INIT_ERR_NULL;
+    }
     if (config->app == NULL) {
         return IOLINK_DEVICE_INIT_ERR_APP;
     }
@@ -287,33 +291,42 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
     if (err != IOLINK_DEVICE_INIT_OK) {
         iolink_log_sink_t sink;
         const iolink_device_app_t* app = config->app;
-        iolink_log_sink_init(&sink, app->log_write, app->self, config->log_level);
+        iolink_log_sink_init(&sink, app->log_write, &app->self, config->log_level);
         IOLINK_LOG_ERROR(&sink, "device init rejected: err=%d", err);
         return err;
     }
 
     (void) memset(ctx, 0, sizeof(*ctx));
-    ctx->config = config;
 
     if (config->phy->init != NULL) {
         err = config->phy->init(config->phy->self);
         if (err != 0) {
             iolink_log_sink_t sink;
             /* sink 尚未绑定到各子系统（PHY init 在绑定之前运行）。 */
-            iolink_log_sink_init(&sink, config->app->log_write, config->app->self,
-                                 config->log_level);
+            (void) iolink_log_sink_init(&sink, config->app->log_write, &config->app->self,
+                                        config->log_level);
             IOLINK_LOG_ERROR(&sink, "phy init failed: err=%d", err);
             /* 驱动错误码属于另一个域：对外统一为 PHY 失败，原始值留在
              * 上下文里（默认日志是静默的，不能只靠日志）。 */
             ctx->phy_error = err;
+            ctx->config = NULL;
             return IOLINK_DEVICE_INIT_ERR_PHY;
         }
     }
 
     if (iolink_device_info_ctx_init(&ctx->device_info, config->device_info) != 0) {
+        ctx->config = NULL;
         return IOLINK_DEVICE_INIT_ERR_DEVICE_INFO; /* 校验阶段已拦截，兜底不回落默认值 */
     }
-    iolink_dll_init(&ctx->dll.main, &ctx->dll.isr, config->phy);
+
+    const iolink_clock_t clock = {.time_us = config->app->time_us, .self_ref = &config->app->self};
+    err = iolink_dll_init(&ctx->dll.main, &ctx->dll.isr, config->phy, &clock);
+    if (err != IOLINK_DLL_INIT_OK) {
+        ctx->config = NULL;
+        return (err == IOLINK_DLL_INIT_ERR_NULL) ? IOLINK_DEVICE_INIT_ERR_NULL
+                                                 : IOLINK_DEVICE_INIT_ERR_PHY;
+    }
+    ctx->config = config;
     /* 实例能力在绑定 PHY 之后、任何 ISR 可能运行之前解析一次。 */
     ctx->dll.main.shared.c_caps =
         iolink_caps_resolve(config->phy, config->stack, config->app, NULL);
@@ -321,11 +334,7 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
     iolink_isdu_bind_workspace(&ctx->dll.main.shared.b_isdu, workspace);
     /* ISDU 与事件引擎按实例能力位选运行时路径。 */
     iolink_isdu_bind_caps(&ctx->dll.main.shared.b_isdu, &ctx->dll.main.shared.c_caps);
-    /* 在推导任何截止时间之前绑定应用时钟。设备层
-     * 要求该时钟（NULL 已在上文被拒绝）。事件引擎共享
-     * 同一时钟，使事件时序与 DLL 一致。 */
-    ctx->dll.main.shared.c_clock.time_us = config->app->time_us;
-    ctx->dll.main.shared.c_clock.self = config->app->self;
+    /* 时钟已由 iolink_dll_init() 一次性安装到共享区；事件引擎共享同一份绑定。 */
 #if IOLINK_FEATURE_EVENTS
     ctx->dll.main.shared.b_events.clock = &ctx->dll.main.shared.c_clock;
     /* A.6.4 的两个窗口是运行时能力：栈配置非 0 时覆盖构建默认值。 */
@@ -337,17 +346,16 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
     ctx->dll.main.shared.b_isdu.direct_param_page2 = ctx->direct_param_page2;
     ctx->dll.main.shared.b_isdu.device_info = &ctx->device_info;
     ctx->dll.main.shared.b_isdu.od = config->od;
-    ctx->dll.main.shared.b_isdu.od_self = config->app->self;
+    ctx->dll.main.shared.b_isdu.od_self_ref = &config->app->self;
     ctx->dll.main.state_cb = device_state_cb;
     ctx->dll.main.state_cb_user = ctx;
 #if IOLINK_FEATURE_DATA_STORAGE
-    iolink_ds_init(&ctx->dll.main.ds);
-    iolink_ds_set_flag_persist(&ctx->dll.main.ds, config->ds_flag_persist, config->app->self);
+    iolink_ds_set_flag_persist(&ctx->dll.main.ds, config->ds_flag_persist);
     iolink_ds_bind_workspace(&ctx->dll.main.ds, workspace);
     ctx->dll.main.shared.b_isdu.ds_ctx = &ctx->dll.main.ds;
     /* DS 参数访问统一走 OD 表：标准标签经参数上下文，应用参数经表项
        后端。DS 成员由表项 storage 位掩码决定（标准表 + config->od）。 */
-    iolink_ds_bind_sources(&ctx->dll.main.ds, config->od, config->app->self);
+    iolink_ds_bind_sources(&ctx->dll.main.ds, config->od);
     /* 按当前参数集刷新 Size/Checksum，使 0x0003 在首次上传前有效。 */
     iolink_ds_refresh(&ctx->dll.main.ds);
     /* 开机锁来自设备身份（索引 0x000C 的交付值）。DS 引擎不自行读取
@@ -396,10 +404,9 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
 
 int iolink_device_init(iolink_device_ctx_t* ctx, const iolink_device_config_t* config)
 {
-    if (config == NULL) {
-        return IOLINK_DEVICE_INIT_ERR_NULL;
-    }
-    return device_init_with_workspace(ctx, config, config->workspace);
+    /* config 缺失也要走到内部撤销：直接 return 会留下上一次成功 init 的
+     * 可访问状态。workspace 只有 config 非 NULL 时才存在。 */
+    return device_init_with_workspace(ctx, config, (config != NULL) ? config->workspace : NULL);
 }
 
 int iolink_device_get_phy_error(const iolink_device_ctx_t* ctx)
@@ -422,10 +429,15 @@ void iolink_device_set_log(iolink_device_ctx_t* ctx, iolink_log_write_fn IOLINK_
         return;
     }
 #endif
-    iolink_app_t* IOLINK_NULLABLE self = (ctx->config != NULL) ? ctx->config->app->self : NULL;
+    if (ctx->config == NULL) {
+        /* 未初始化的上下文没有可绑定的实例单元：不写任何字段，也不
+         * 假装绑定成功（调用方随后读到的仍是零初始化汇点，即静默）。 */
+        return;
+    }
 
-    /* 一个 sink 服务全部模块：它们只保存指针，这里统一指向它。 */
-    iolink_log_sink_init(&ctx->dll.main.shared.c_log, write, self, level);
+    /* 一个 sink 服务全部模块：它们只保存指针，这里统一指向它。实例单元
+     * 引用指向设备唯一本体单元，因此日志回调与 OD/DS 看到同一个值。 */
+    (void) iolink_log_sink_init(&ctx->dll.main.shared.c_log, write, &ctx->config->app->self, level);
     ctx->dll.main.shared.b_isdu.log = &ctx->dll.main.shared.c_log;
 #if IOLINK_FEATURE_DATA_STORAGE
     ctx->dll.main.ds.log = &ctx->dll.main.shared.c_log;
@@ -823,6 +835,26 @@ iolink_ds_ctx_t* iolink_device_get_ds_ctx(iolink_device_ctx_t* ctx)
     return &ctx->dll.main.ds;
 }
 #endif
+
+int iolink_device_get_od_ctx(const iolink_device_ctx_t* ctx, iolink_od_ctx_t* out)
+{
+    if ((ctx == NULL) || (out == NULL)) {
+        return IOLINK_RESULT_INVALID;
+    }
+    /* 失败时不留半绑定视图：先清空，再只在成功路径填写。 */
+    (void) memset(out, 0, sizeof(*out));
+    if (ctx->config == NULL) {
+        /* 未初始化，或上次初始化（含重新初始化）失败：没有可访问的应用表
+         * 与实例单元，不能把旧 `ctx->config` 或半初始化配置当成有效设备。 */
+        return IOLINK_RESULT_INVALID;
+    }
+    if (ctx->config->od == NULL) {
+        return IOLINK_RESULT_NOT_HANDLED;
+    }
+    out->app = ctx->config->od;
+    out->self_ref = &ctx->config->app->self;
+    return 0;
+}
 
 iolink_caps_t iolink_device_capabilities(const iolink_device_ctx_t* ctx)
 {

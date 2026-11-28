@@ -528,9 +528,12 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
     if ((entry != NULL) && (subindex > entry->max_subindex)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
-    if ((ctx == NULL) || (entry == NULL) || (out == NULL)) {
+    /* 必需绑定缺失在触碰任何应用变量/钩子之前显式失败。目标为 NULL 是
+     * 声明允许的无实例值，不是缺失。 */
+    if ((ctx == NULL) || (ctx->self_ref == NULL) || (entry == NULL) || (out == NULL)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
+    iolink_app_t* IOLINK_NULLABLE self = *ctx->self_ref;
 
     iolink_result_t result;
     if (entry->handler == (uint8_t) IOLINK_OD_HANDLER_NONE) {
@@ -539,7 +542,7 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
         }
         else if ((entry->backend == (uint8_t) IOLINK_OD_BACKEND_HANDLER) && (ctx->app != NULL) &&
                  (entry->u.handler.read != NULL)) {
-            result = entry->u.handler.read(ctx->self, entry, out, cap);
+            result = entry->u.handler.read(self, entry, out, cap);
         }
         else {
             return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
@@ -565,17 +568,17 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
     return result;
 }
 
-iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
                                       uint8_t subindex, const uint8_t* data, size_t len)
 {
-    if ((ctx == NULL) || (entry == NULL)) {
+    if ((ctx == NULL) || (ctx->self_ref == NULL) || (entry == NULL)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
     if (subindex > entry->max_subindex) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
 
-    iolink_app_t* IOLINK_NULLABLE self = ctx->self;
+    iolink_app_t* IOLINK_NULLABLE self = *ctx->self_ref;
     iolink_result_t result = iolink_od_check_value(entry, self, data, len);
 
     if (!iolink_result_succeeded(result)) {
@@ -599,7 +602,7 @@ iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entr
             (entry->u.handler.write == NULL)) {
             return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
         }
-        result = entry->u.handler.write(ctx->self, entry, subindex, data, len);
+        result = entry->u.handler.write(self, entry, subindex, data, len);
     }
     else {
         /* 内建处理器（SystemCommand/DataStorage/事件/诊断）由 ISDU 层执行。 */
@@ -614,10 +617,10 @@ iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entr
     return iolink_result_ok(0U);
 }
 
-iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+iolink_result_t iolink_od_restore_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
                                         uint8_t subindex, const uint8_t* data, size_t len)
 {
-    if ((ctx == NULL) || (entry == NULL)) {
+    if ((ctx == NULL) || (ctx->self_ref == NULL) || (entry == NULL)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
     if (subindex > entry->max_subindex) {
@@ -631,7 +634,7 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
     }
     if ((entry->backend == (uint8_t) IOLINK_OD_BACKEND_HANDLER) && (ctx->app != NULL) &&
         (entry->u.handler.write != NULL)) {
-        return entry->u.handler.write(ctx->self, entry, subindex, data, len);
+        return entry->u.handler.write(*ctx->self_ref, entry, subindex, data, len);
     }
     return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
 }
@@ -653,10 +656,12 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
 static iolink_result_t od_reset_entry_to_default(const iolink_od_ctx_t* ctx,
                                                  const iolink_od_entry_t* entry)
 {
+    iolink_app_t* IOLINK_NULLABLE self = *ctx->self_ref;
+
     if (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
         /* 空串：长度置 0，缓冲区内容保持原样（OD 的约定是"长度即有效字节数"，
          * 不给调用方一个必须清零的缓冲区）。 */
-        return od_storage_write(entry, ctx->self, NULL, 0U);
+        return od_storage_write(entry, self, NULL, 0U);
     }
 
     uint8_t wire[4] = {0U};
@@ -665,7 +670,7 @@ static iolink_result_t od_reset_entry_to_default(const iolink_od_ctx_t* ctx,
     if (!iolink_result_succeeded(encoded)) {
         return encoded;
     }
-    return od_storage_write(entry, ctx->self, wire, encoded.len);
+    return od_storage_write(entry, self, wire, encoded.len);
 }
 
 iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
@@ -679,7 +684,7 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
 
-    const iolink_od_ctx_t ctx = {.app = app, .self = self};
+    const iolink_od_ctx_t ctx = {.app = app, .self_ref = &self};
     iolink_result_t first_error = iolink_result_ok(0U);
 
     /* 库能复位的是 STORAGE 后端且**不属于 DS 集合**的表项——也就是

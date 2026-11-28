@@ -262,12 +262,12 @@ static void bind_test_identity(iolink_dll_main_t* main)
     test_isdu_ctx(main)->device_info = &s_identity_ctx;
 }
 
-static void init_state(iolink_dll_state_t state)
+static void init_state(iolink_dll_state_t state, iolink_app_t* const * cell)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
+    const iolink_clock_t clock = {.time_us = sm_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&s_dll.main);
-    test_clock(test_dll_main(&s_dll))->time_us = sm_time_us;
     test_set_m_seq_type(test_dll_main(&s_dll), IOLINK_M_SEQ_TYPE_1_2);
     test_set_od_width(test_dll_main(&s_dll), 1U);
     test_set_pd_in_len(test_dll_main(&s_dll), 0U);
@@ -306,7 +306,8 @@ static int test_phase_property(void)
 
         /* Type-0 页读：启动相位应答；ESTAB/OPERATE 在非兼容配置下是复位
          * 请求（不应答、回 STARTUP）；FALLBACK/COMM_DISABLED 无服务。 */
-        init_state(state);
+        iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+        init_state(state, &dll_cell);
         make_frame((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK), IOLINK_MSEQ_TYPE_0,
                    frame, 2U);
         feed(frame, 2U);
@@ -331,7 +332,8 @@ static int test_phase_property(void)
         }
 
         /* Type-0 过程通道读：只在启动相位（以及 Type-0 配置）合法。 */
-        init_state(state);
+        dll_cell = (iolink_app_t*) &s_dll;
+        init_state(state, &dll_cell);
         make_frame((uint8_t) (IOLINK_MC_CHANNEL_PROCESS | IOLINK_MC_RW_MASK), IOLINK_MSEQ_TYPE_0,
                    frame, 2U);
         feed(frame, 2U);
@@ -346,7 +348,8 @@ static int test_phase_property(void)
         }
 
         /* 配置类型（TYPE_1）的过程通道读：只有 ESTAB/OPERATE 合法。 */
-        init_state(state);
+        dll_cell = (iolink_app_t*) &s_dll;
+        init_state(state, &dll_cell);
         make_frame((uint8_t) (IOLINK_MC_CHANNEL_PROCESS | IOLINK_MC_RW_MASK), IOLINK_MSEQ_TYPE_1,
                    frame, 2U);
         feed(frame, 2U);
@@ -364,7 +367,8 @@ static int test_phase_property(void)
         }
 
         /* 非配置类型（TYPE_2）在任何相位都不得产生字节。 */
-        init_state(state);
+        dll_cell = (iolink_app_t*) &s_dll;
+        init_state(state, &dll_cell);
         make_frame((uint8_t) (IOLINK_MC_CHANNEL_PROCESS | IOLINK_MC_RW_MASK), IOLINK_MSEQ_TYPE_2,
                    frame, 2U);
         feed(frame, 2U);
@@ -383,7 +387,8 @@ static int test_phase_property(void)
  * 重发布；ESTAB_COM 的首帧应答后仍交主泵完成迁移。 */
 static int test_plan_state_stamp(void)
 {
-    init_state(IOLINK_DLL_STATE_PREOPERATE);
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_state(IOLINK_DLL_STATE_PREOPERATE, &dll_cell);
 
     /* PREOPERATE 切片非空，且切片内的计划都标记为该状态。 */
     const uint8_t off =

@@ -189,8 +189,9 @@ static int run_all(void)
         .request_service = request_service,
     };
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &phy);
-    test_clock(test_dll_main(&ctx))->time_us = test_time_us;
+    iolink_app_t* ctx_cell = (iolink_app_t*) &ctx;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &ctx_cell};
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     test_dll_set_state(test_dll_main(&ctx), IOLINK_DLL_STATE_ESTAB_COM);
     ctx.main.phy_mode = IOLINK_PHY_MODE_SDCI;
     ctx.main.enforce_timing = false;

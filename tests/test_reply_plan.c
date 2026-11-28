@@ -324,12 +324,12 @@ static void bind_test_identity(iolink_dll_main_t* main)
 }
 
 /** @brief OPERATE / TYPE_2_V：PD-in 1、PD-out 0、OD 1。 */
-static void init_operate(void)
+static void init_operate(iolink_app_t* const * cell)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
+    const iolink_clock_t clock = {.time_us = plan_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&s_dll.main);
-    test_clock(s_main())->time_us = plan_time_us;
     test_dll_set_state(s_main(), IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(s_main(), IOLINK_M_SEQ_TYPE_2_V);
     test_set_od_width(s_main(), 1U);
@@ -344,13 +344,13 @@ static void init_operate(void)
 }
 
 /** @brief PREOPERATE / TYPE_0：无 PD、OD 1。 */
-static void init_preoperate(void)
+static void init_preoperate(iolink_app_t* const * cell)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
+    const iolink_clock_t clock = {.time_us = plan_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&s_dll.main);
 
-    test_clock(s_main())->time_us = plan_time_us;
     test_dll_set_state(s_main(), IOLINK_DLL_STATE_PREOPERATE);
     test_set_m_seq_type(s_main(), IOLINK_M_SEQ_TYPE_0);
     test_set_od_width(s_main(), 1U);
@@ -364,12 +364,13 @@ static void init_preoperate(void)
 }
 
 /** @brief PREOPERATE / TYPE_0，但 PHY 只有接收能力。 */
-static void init_preoperate_rx_only(void)
+static void init_preoperate_rx_only(iolink_app_t* const * cell)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy_rx_only);
+    const iolink_clock_t clock = {.time_us = plan_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy_rx_only, &clock),
+                     IOLINK_DLL_INIT_OK);
     bind_test_identity(&s_dll.main);
-    test_clock(s_main())->time_us = plan_time_us;
     test_dll_set_state(s_main(), IOLINK_DLL_STATE_PREOPERATE);
     test_set_m_seq_type(s_main(), IOLINK_M_SEQ_TYPE_0);
     test_set_od_width(s_main(), 1U);
@@ -396,7 +397,8 @@ static void feed_process_read(void)
  * 依赖主泵派发，本夹具的 ISR 计划会先接管这条帧，故只钉正向路径。 */
 static int test_operate_page_read_uses_identity(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     /* 主泵先跑一轮：DPP1 映像只由主泵构建，ISR 只读。 */
     iolink_dll_process(&s_dll.main);
     drain_tx();
@@ -420,7 +422,8 @@ static int test_operate_page_read_uses_identity(void)
 /* 命中计划：ISR 直接应答，帧仍带 eager=1 发布给主泵。 */
 static int test_plan_hit_executes_reply(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     feed_process_read();
     test_isr_pump(s_main());
     drain_tx();
@@ -446,7 +449,8 @@ static int test_plan_hit_executes_reply(void)
  * 主泵不再接手合法帧，因此后续处理不会补发应答。 */
 static int test_valid_miss_is_dropped(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     /* 撤回全部计划：每个状态切片长度清零（计划表本身仍在）。 */
     for (uint8_t i = 0U; i < (uint8_t) IOLINK_PLAN_SLOT_COUNT; i++) {
         test_set_reply_plan_cnt(s_main(), i, 0U);
@@ -477,7 +481,7 @@ static int test_valid_miss_is_dropped(void)
 
     /* 另一种确实无计划的形态：FALLBACK 状态不发布任何计划切片
      * （T_FBD 由主泵计时），合法 Type-0 帧只能按未命中丢弃。 */
-    init_preoperate();
+    init_preoperate(&dll_cell);
     test_dll_set_state(s_main(), IOLINK_DLL_STATE_FALLBACK);
     uint8_t write[2];
     make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_PAGE | 0x01U), IOLINK_MSEQ_TYPE_0,
@@ -503,7 +507,8 @@ static int test_valid_miss_is_dropped(void)
  * 诊断写走同一机制。 */
 static int test_type0_page_write_is_answered(void)
 {
-    init_preoperate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_preoperate(&dll_cell);
 
     /* 与现场一致：MC=0x21（页写地址 1），CKT=0x00（Type-0，CKS=0），OD=0x4F。 */
     const uint8_t wr[3] = {0x21U, 0x00U, 0x4FU};
@@ -578,7 +583,8 @@ static int test_type0_page_write_is_answered(void)
  * 主上下文的下一次发布只影响之后的那一代。 */
 static int test_pd_publish_is_single_word(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
 
     /* 第一代：active 0、有效。 */
     tx_reset();
@@ -606,7 +612,8 @@ static int test_pd_publish_is_single_word(void)
  * 发布即恢复应用值（Type-0 下这两条命令由数据 ISR 应用）。 */
 static int test_pd_valid_command_is_generation_scoped(void)
 {
-    init_preoperate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_preoperate(&dll_cell);
 
     /* 0x99 DeviceOperate：仅 CKS 应答，PD 无效位置位。 */
     uint8_t cmd[3];
@@ -666,8 +673,9 @@ static int test_pd_valid_command_is_generation_scoped(void)
 static int test_page_read_without_identity_is_dropped(void)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
-    test_clock(s_main())->time_us = plan_time_us;
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    const iolink_clock_t clock = {.time_us = plan_time_us, .self_ref = &dll_cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     test_set_m_seq_type(s_main(), IOLINK_M_SEQ_TYPE_0);
     test_set_od_width(s_main(), 1U);
     test_set_pd_in_len(s_main(), 0U);
@@ -703,7 +711,8 @@ static int test_page_read_without_identity_is_dropped(void)
  * 且请求保持完整。 */
 static int test_isdu_write_retry_storm_is_deduped(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     /* 写索引 0x10（只读）0 字节：I-Service 0x14 / index / len / CHKPDU。 */
     static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
 
@@ -765,7 +774,8 @@ static int test_isdu_write_retry_storm_is_deduped(void)
 /* 上一条请求已收齐但主泵尚未接管时又收到 START：前一条被覆盖并计数。 */
 static int test_new_start_overwrites_undrained_request(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
 
     for (uint8_t i = 0U; i < 4U; i++) {
@@ -837,7 +847,8 @@ static int test_new_start_overwrites_undrained_request(void)
  * 不计计划未命中，也不产生应答。 */
 static int test_invalid_frame_is_published(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
 
     feed_process_read();
     s_rx_q[1] ^= 0x01U; /* 破坏 CKT 中的 A.1.6 校验和 */
@@ -862,7 +873,8 @@ static int test_invalid_frame_is_published(void)
  * 且不计入 isr_plan_misses。 */
 static int test_plan_hit_without_tx_is_deferred(void)
 {
-    init_preoperate_rx_only();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_preoperate_rx_only(&dll_cell);
     uint8_t frame[2];
     make_frame((uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_PAGE | 0x01U), IOLINK_MSEQ_TYPE_0,
                frame, sizeof(frame));
@@ -887,7 +899,8 @@ static int test_plan_hit_without_tx_is_deferred(void)
 /* t_PD 保护窗口内丢弃的邮箱帧必须计数（此前完全静默）。 */
 static int test_t_pd_discards_are_counted(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     for (uint8_t i = 0U; i < (uint8_t) IOLINK_PLAN_SLOT_COUNT; i++) {
         test_set_reply_plan_cnt(s_main(), i, 0U);
     }
@@ -921,7 +934,8 @@ static int test_t_pd_discards_are_counted(void)
 /* 计划表未完整发布时数据 ISR 完全不参与：不应答、不计数、不投邮箱。 */
 static int test_unpublished_plans_block_the_isr(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     test_set_reply_plans_ready(s_main(), 0U);
 
     feed_process_read();
@@ -961,7 +975,8 @@ static void make_isdu_write_segment(uint8_t* frame, uint8_t flowctrl, uint8_t oc
  * 主泵在应用（或中止）并发布新视图之后才把 isdu_write_gen_applied 追平。 */
 static int test_isdu_write_invalidates_read_view(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     /* 已完成的应答（4 字节）作为当前读视图。 */
     test_isdu_ctx(s_main())->state = ISDU_STATE_RESPONSE_READY;
     test_isdu_ctx(s_main())->resp_buf[0] = 0xD4U;
@@ -1136,9 +1151,10 @@ static int test_isdu_write_invalidates_read_view(void)
 static int test_startup_probe_plan(void)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    const iolink_clock_t clock = {.time_us = plan_time_us, .self_ref = &dll_cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&s_dll.main);
-    test_clock(s_main())->time_us = plan_time_us;
     test_set_m_seq_type(s_main(), IOLINK_M_SEQ_TYPE_2_V);
     test_set_od_width(s_main(), 2U);
     test_set_pd_in_len(s_main(), 1U);
@@ -1174,7 +1190,8 @@ static int test_startup_probe_plan(void)
  * shared.i_isr_isdu_read_reset；主泵消费后清 0 并复位读传输层。 */
 static int test_type0_idle_read_resets_transport(void)
 {
-    init_preoperate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_preoperate(&dll_cell);
 
     /* 先发布一个 4 字节应答，使"无服务"与旧应答可区分。 */
     test_isdu_ctx(s_main())->state = ISDU_STATE_RESPONSE_READY;
@@ -1264,7 +1281,8 @@ static int test_type0_idle_read_resets_transport(void)
  */
 static int test_read_reset_keeps_write_entry(void)
 {
-    init_preoperate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_preoperate(&dll_cell);
 
     /* 1. Type-0 ISDU 读 ABORT：ISR 回 [0x00][CKS] 并置读传输层复位请求。 */
     uint8_t abort_rd[2];
@@ -1376,7 +1394,8 @@ static void feed_type0_page_read(void)
  * 真正的证明是第二步——同一张表按新能力位重建后行为随之改变。 */
 static int test_publish_reflects_capability_bits(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     /* 非兼容模式：OPERATE 中的 Type-0 页读是复位请求（不应答）。 */
     test_set_caps(s_main(), test_caps(s_main_const()) & (iolink_caps_t) ~IOLINK_CAP_COMPAT_T0_READ);
     iolink_dll_publish_reply_plans(&s_dll.main);
@@ -1419,7 +1438,8 @@ static int test_publish_rejects_wrong_context(void)
     }
 
     /* 在数据 ISR 内：拒绝重建，已发布的表逐字节不变。 */
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     test_set_caps(s_main(), test_caps(s_main_const()) | IOLINK_CAP_COMPAT_T0_READ);
     test_set_isr_in_isr(s_main(), 1U);
     const int rc = iolink_dll_publish_reply_plans(&s_dll.main);
@@ -1449,8 +1469,9 @@ static int test_publish_rejects_wrong_context(void)
 static int test_init_publishes_default_plan(void)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
-    test_clock(s_main())->time_us = plan_time_us;
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    const iolink_clock_t clock = {.time_us = plan_time_us, .self_ref = &dll_cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     test_pd_set_valid(&s_dll.main, true);
     s_now_us = 1000000U;
     tx_reset();
@@ -1477,7 +1498,8 @@ static int test_init_publishes_default_plan(void)
 /* iolink_dll_process() 不再重发布：运行期改能力位不会悄悄换掉 ISR 的表。 */
 static int test_process_does_not_republish(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     test_set_caps(s_main(), test_caps(s_main_const()) & (iolink_caps_t) ~IOLINK_CAP_COMPAT_T0_READ);
     iolink_dll_publish_reply_plans(&s_dll.main);
     if (type0_page_read_action() != IOLINK_REPLY_ACT_RESET_STARTUP) {
@@ -1500,9 +1522,10 @@ static int test_tx_without_done_hook(void)
     phy.tx_done = NULL; /* 变体：去掉可选完成回调 */
 
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &phy);
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    const iolink_clock_t clock = {.time_us = plan_time_us, .self_ref = &dll_cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&s_dll.main);
-    test_clock(s_main())->time_us = plan_time_us;
     test_dll_set_state(s_main(), IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(s_main(), IOLINK_M_SEQ_TYPE_2_V);
     test_set_od_width(s_main(), 1U);
@@ -1570,7 +1593,8 @@ IOLINK_TEST_RC(test_plan_hit_without_tx_is_deferred)
  * 服务被中止；该 M-sequence 本身仍要确认，计数在公共统计里可查。 */
 static int test_isdu_flowctrl_gap_aborts_and_counts(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
     uint8_t wr[3];
 
@@ -1655,7 +1679,8 @@ IOLINK_TEST_RC(test_isdu_flowctrl_gap_aborts_and_counts)
  * 读方向 ABORT，它必须一并丢弃半截写请求。 */
 static int test_read_abort_clears_write_entry(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
     uint8_t wr[3];
 
@@ -1715,7 +1740,8 @@ IOLINK_TEST_RC(test_read_abort_clears_write_entry)
  * 交付帧；BYTE 传输下由 `chk` 结束这个不完整的 M-sequence。 */
 static int test_len_gate_reports_dropped_frame(void)
 {
-    init_operate(); /* pd_out 0、od 1 ⇒ 写帧期望 3 */
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell); /* pd_out 0、od 1 ⇒ 写帧期望 3 */
     const uint8_t wr[2] = {(uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_START), 0x10U};
 
     tx_reset();
@@ -1749,7 +1775,8 @@ IOLINK_TEST_RC(test_len_gate_reports_dropped_frame)
  * `last_flowctrl` 比较、全部被判乱序。 */
 static int test_restart_clears_half_written_request(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
     uint8_t wr[3];
 
@@ -1792,7 +1819,8 @@ IOLINK_TEST_RC(test_restart_clears_half_written_request)
  * 否则主站逐段 ACK 过的请求会被静默吃掉（Table 54 下它是已确认的请求）。 */
 static int test_restart_keeps_completed_request(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
     uint8_t wr[3];
 
@@ -1842,7 +1870,8 @@ IOLINK_TEST_RC(test_restart_keeps_completed_request)
  * 已收齐的请求仍要执行）。 */
 static int test_read_abort_discards_completed_request(void)
 {
-    init_operate();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate(&dll_cell);
     static const uint8_t octets[4] = {0x14U, 0x10U, 0x00U, 0x04U};
     uint8_t wr[3];
 

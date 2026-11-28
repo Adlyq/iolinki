@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "iolinki/result.h"
 #include "iolinki/types.h"
 
 IOLINK_ASSUME_NONNULL_BEGIN
@@ -75,12 +76,17 @@ typedef void (*iolink_log_write_fn)(iolink_app_t* IOLINK_NULLABLE self, iolink_l
  * 全零表示静默。`level` 是运行时阈值：只转发级别数值不大于它的
  * 日志。结构体按值嵌入 DLL/ISDU/DS/事件上下文，由设备层在初始化
  * 时一次性写入（数据 ISR 静止期），此后只读。
+ *
+ * 两级缺失语义：`write == NULL` 是**声明允许的静默汇点**；而 `write != NULL`
+ * 时 `self_ref` 必须存在——活动绑定的实例单元缺失是配置错误，
+ * `iolink_log_sink_init()` 会显式拒绝，不会静默当成静默汇点。
  */
 typedef struct
 {
     iolink_log_write_fn IOLINK_NULLABLE write; /**< 输出回调；NULL 表示静默 */
-    iolink_app_t* IOLINK_NULLABLE self;        /**< 传给 @ref write 的应用上下文（可为 NULL） */
-    iolink_log_level_t level;                  /**< 运行时阈值（0 = 静默） */
+    iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE
+        self_ref;             /**< 传给 @ref write 的实例单元引用；NULL = 缺失绑定 */
+    iolink_log_level_t level; /**< 运行时阈值（0 = 静默） */
 } iolink_log_sink_t;
 
 /**
@@ -88,32 +94,44 @@ typedef struct
  *
  * 供直接使用 DLL/ISDU 等子上下文（不经由 iolink_device_init()）的
  * 集成代码使用；设备层会自动完成同样的绑定。
+ *
+ * `write == NULL` 是合法的静默汇点（`self_ref` 可以是 NULL）。`write != NULL`
+ * 却缺少 `self_ref` 是活动绑定缺失，属于配置错误，本函数不写任何字段并返回
+ * 负值，而不是静默降级为静默汇点。
+ *
+ * @param sink     要初始化的汇点
+ * @param write    输出回调；NULL 表示静默
+ * @param self_ref 实例单元引用；回调为 NULL 时可为 NULL
+ * @param level    运行时阈值
+ * @return 0 成功；`IOLINK_RESULT_INVALID` 表示 @p sink 为 NULL，或
+ *         @p write 非 NULL 而 @p self_ref 为 NULL。
  */
-static inline void iolink_log_sink_init(iolink_log_sink_t* sink,
-                                        iolink_log_write_fn IOLINK_NULLABLE write,
-                                        iolink_app_t* IOLINK_NULLABLE self,
-                                        iolink_log_level_t level)
+static inline int iolink_log_sink_init(
+    iolink_log_sink_t* sink, iolink_log_write_fn IOLINK_NULLABLE write,
+    iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE self_ref, iolink_log_level_t level)
 {
-    if (sink == NULL) {
-        return;
+    if ((sink == NULL) || ((write != NULL) && (self_ref == NULL))) {
+        return IOLINK_RESULT_INVALID;
     }
     sink->write = write;
-    sink->self = self;
+    sink->self_ref = self_ref;
     sink->level = level;
+    return 0;
 }
 
 /**
  * @brief 低级转发宏：运行时检查 sink 与阈值后调用回调。
  *
- * 传参表达式只会在实际输出时求值；`sink` 可以为 NULL。
+ * 传参表达式只会在实际输出时求值；`sink` 可以为 NULL。实例单元缺失
+ * （`self_ref == NULL`）时不调用回调，避免把缺失当成无实例静默转发。
  */
-#define IOLINK_LOG_WRITE(sink, lvl, ...)                                         \
-    do {                                                                         \
-        const iolink_log_sink_t* iolink_log_sink_ = (sink);                      \
-        if ((iolink_log_sink_ != NULL) && (iolink_log_sink_->write != NULL) &&   \
-            ((lvl) <= iolink_log_sink_->level)) {                                \
-            iolink_log_sink_->write(iolink_log_sink_->self, (lvl), __VA_ARGS__); \
-        }                                                                        \
+#define IOLINK_LOG_WRITE(sink, lvl, ...)                                                  \
+    do {                                                                                  \
+        const iolink_log_sink_t* iolink_log_sink_ = (sink);                               \
+        if ((iolink_log_sink_ != NULL) && (iolink_log_sink_->write != NULL) &&            \
+            (iolink_log_sink_->self_ref != NULL) && ((lvl) <= iolink_log_sink_->level)) { \
+            iolink_log_sink_->write(*iolink_log_sink_->self_ref, (lvl), __VA_ARGS__);     \
+        }                                                                                 \
     } while (0)
 
 /**

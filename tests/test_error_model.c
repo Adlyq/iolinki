@@ -32,8 +32,11 @@
 #include "iolinki/protocol.h"
 #include "iolinki/result.h"
 #include "test_helpers.h"
+#include "test_null.h"
 
 static iolink_test_env_t g_env;
+
+static iolink_app_t* IOLINK_NULLABLE g_null_cell = NULL;
 
 static int test_setup(void** state)
 {
@@ -153,8 +156,8 @@ static void test_round_trip_reports_length(void** state)
 /** @brief 初始化一个处于下载状态的 DS 上下文（参数来源为 OD 表）。 */
 static void ds_download_begin(iolink_ds_ctx_t* ds, const iolink_od_app_t* app)
 {
-    iolink_ds_init(ds);
-    iolink_ds_bind_sources(ds, app, NULL);
+    assert_int_equal(iolink_ds_init(ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(ds, app);
     /* 0x03 同时是 ParamDownloadStart ISDU 命令与 DS_DownloadStart 命令。 */
     assert_int_equal(iolink_ds_handle_ds_command(ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0U), 0);
 }
@@ -200,6 +203,30 @@ static void test_ds_stage_rejects_when_image_is_full(void** state)
     assert_int_equal(result.len, 0U);
 }
 
+/* 必需输入缺失：`self_ref` 为 NULL 时初始化被拒绝，且不产生可观察副作用。 */
+static void test_missing_cell_is_rejected_without_side_effects(void** state)
+{
+    (void) state;
+    iolink_isdu_ctx_t isdu;
+    iolink_ds_ctx_t ds;
+    iolink_od_app_t app = {.entries = k_ds_param_entry,
+                           .count = sizeof(k_ds_param_entry) / sizeof(k_ds_param_entry[0])};
+
+    /* 先用有效 cell 初始化，再尝试用缺失 cell 重初始化：必须拒绝并保持原绑定。 */
+    assert_int_equal(iolink_isdu_init(&isdu, &g_null_cell), 0);
+    isdu.od = &app;
+    assert_int_equal(iolink_isdu_init(&isdu, TEST_NULL(iolink_app_t* const *)),
+                     IOLINK_RESULT_INVALID);
+    assert_ptr_equal(isdu.od_self_ref, &g_null_cell);
+    assert_ptr_equal(isdu.od, &app);
+
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(&ds, &app);
+    assert_int_equal(iolink_ds_init(&ds, TEST_NULL(iolink_app_t* const *)), IOLINK_RESULT_INVALID);
+    assert_ptr_equal(ds.self_ref, &g_null_cell);
+    assert_ptr_equal(ds.od_app, &app);
+}
+
 /* 端到端：正码穿过 ISDU 应答边界，线上应答为 0x80 0x33。 */
 static void test_isdu_reports_positive_error_code(void** state)
 {
@@ -210,11 +237,11 @@ static void test_isdu_reports_positive_error_code(void** state)
     uint8_t response[4];
 
     ds_download_begin(&ds, &k_ds_app);
-    iolink_isdu_init(&isdu);
+    assert_int_equal(iolink_isdu_init(&isdu, &g_null_cell), 0);
     isdu.ds_ctx = &ds;
     iolink_od_app_t app = {.entries = k_ds_param_entry,
                            .count = sizeof(k_ds_param_entry) / sizeof(k_ds_param_entry[0])};
-    iolink_isdu_bind_od(&isdu, &app, NULL);
+    iolink_isdu_bind_od(&isdu, &app);
 
     assert_int_equal(isdu_send_write_request(&isdu, 0x0100U, 0U, data, sizeof(data)), 1);
     iolink_isdu_process(&isdu);
@@ -240,6 +267,8 @@ int main(void)
                                         test_teardown),
         cmocka_unit_test_setup_teardown(test_isdu_reports_positive_error_code, test_setup,
                                         test_teardown),
+        cmocka_unit_test_setup_teardown(test_missing_cell_is_rejected_without_side_effects,
+                                        test_setup, test_teardown),
     };
     return cmocka_run_group_tests(tests, NULL, test_tx_all_asserted);
 }

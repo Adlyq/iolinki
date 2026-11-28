@@ -29,6 +29,8 @@
 
 static iolink_test_env_t g_test_env;
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 #include "conformance_test.h"
 
 /** @brief 测试侧独立 Fletcher-32（Table B.10 的 Parameter_Checksum 口径）。 */
@@ -70,8 +72,8 @@ static void test_ds_state_transitions(void** state)
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0077");
     (void) state;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
 
     /* 1. 触发 Download（主站数据更新） */
     iolink_ds_check(&ds, 0xABCD);
@@ -256,8 +258,8 @@ static void test_ds_commands_locked(void** state)
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0156");
     (void) state;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
 
     /* 1. 在锁定状态下尝试 Download Start（写） */
     int ret = iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_START, IOLINK_LOCK_DS);
@@ -291,8 +293,8 @@ static void test_ds_commands_unlocked(void** state)
 {
     (void) state;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
 
     /* 1. Download Start（写）未锁定 */
     int ret = iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0);
@@ -310,8 +312,8 @@ static void test_ds_download_end_clears_flag_during_upload(void** state)
     (void) state;
     iolink_ds_ctx_t ds;
 
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
 
     /* DS_UPLOAD_FLAG 置位后进入活动上传。 */
     iolink_ds_request_upload(&ds);
@@ -337,8 +339,8 @@ static void test_ds_param_round_trip(void** state)
     iolink_ds_ctx_t ds;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
 
     /* 配置已知的参数值。 */
     const char* app = "APP-TAG-1";
@@ -421,10 +423,10 @@ static void test_ds_bound_params_restore_device_context_only(void** state)
     assert_int_equal(iolink_device_info_ctx_init(&info_b, iolink_test_identity()), 0);
     test_params_init(&params_a, &info_a);
     test_params_init(&params_b, &info_b);
-    iolink_ds_init(&ds_a);
-    iolink_ds_init(&ds_b);
-    iolink_ds_bind_sources(&ds_a, test_params_od(&params_a), NULL);
-    iolink_ds_bind_sources(&ds_b, test_params_od(&params_b), NULL);
+    assert_int_equal(iolink_ds_init(&ds_a, &s_no_instance_cell), 0);
+    assert_int_equal(iolink_ds_init(&ds_b, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds_a, test_params_od(&params_a));
+    iolink_ds_bind_sources(&ds_b, test_params_od(&params_b));
 
     assert_int_equal(
         test_params_write(&params_a, IOLINK_IDX_APPLICATION_TAG, 0U, tag_a, sizeof(tag_a) - 1U)
@@ -460,8 +462,8 @@ static void test_ds_apply_rejects_truncated(void** state)
 {
     (void) state;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     /* 头部声称有 5 字节值，但后面只有 2 个数据字节 -> 被拒绝。 */
     uint8_t bad[] = {0x00, 0x18, 0x00, 0x05, 0xAA, 0xBB};
     assert_int_equal(iolink_ds_apply_image(&ds, bad, sizeof(bad)), -1);
@@ -573,8 +575,8 @@ static void test_ds_factory_reset_skips_handler_entries(void** state)
     iolink_ds_ctx_t ds;
     static const uint8_t value[] = {0x11U, 0x22U, 0x33U};
 
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, &k_vendor_app, NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, &k_vendor_app);
     g_vendor_param_len = sizeof(value);
     (void) memcpy(g_vendor_param, value, sizeof(value));
 
@@ -589,8 +591,8 @@ static void test_ds_factory_reset_continues_after_failure(void** state)
     (void) state;
     iolink_ds_ctx_t ds;
 
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, &k_factory_continue_app, NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, &k_factory_continue_app);
     g_factory_fail_value = 3U;
     g_factory_ok_value = 42U;
 
@@ -613,8 +615,8 @@ static void test_ds_factory_reset_discards_active_upload(void** state)
 
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
 
     /* 只摆状态：`ds_upload_flag` 归调用方按命令语义处理，复位本身不动它。 */
     ds.state = IOLINK_DS_STATE_UPLOADING;
@@ -645,10 +647,10 @@ static void test_ds_factory_reset_rebuilds_size_and_checksum(void** state)
      * 固定为 NULL，而复位正是按它写回默认值。 */
     g_factory_plain_entries[1].block_default = k_factory_long_default;
 
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
     merged = test_od_with_tags(&k_factory_plain_app, test_params_od(test_env_params(&g_test_env)),
                                merged_storage, 64U);
-    iolink_ds_bind_sources(&ds, &merged, NULL);
+    iolink_ds_bind_sources(&ds, &merged);
 
     /* 复位前持有非默认值，并记下"复位前"的校验和。 */
     g_factory_plain_value = 42U;
@@ -697,10 +699,10 @@ static void test_ds_vendor_param_set_round_trip(void** state)
 
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
     merged = test_od_with_tags(&k_vendor_app, test_params_od(test_env_params(&g_test_env)),
                                merged_storage, 64U);
-    iolink_ds_bind_sources(&ds, &merged, NULL);
+    iolink_ds_bind_sources(&ds, &merged);
 
     assert_int_equal(test_params_write(test_env_params(&g_test_env), IOLINK_IDX_APPLICATION_TAG, 0U,
                                        (const uint8_t*) "TAG", 3U)
@@ -740,8 +742,8 @@ static void test_ds_download_recovery(void** state)
     iolink_ds_ctx_t ds;
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
 
     /* 构造一个镜像，包含已知参数（ApplicationTag 0x18 = "X"）以及
        设备无法存储的未知索引（0x9999）。 */
@@ -810,8 +812,8 @@ static void test_ds_download_end_error_classification(void** state)
     iolink_od_app_t merged;
 
     /* 格式错误的暂存镜像 -> -1 -> PAR_SETINVALID。 */
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     ds.state = IOLINK_DS_STATE_DOWNLOADING;
     uint8_t bad[] = {0x00U, 0x18U, 0x00U, 0x05U, 0xAAU}; /* 声称 5 字节，实际为 1 */
     (void) memcpy(ds.image, bad, sizeof(bad));
@@ -819,10 +821,10 @@ static void test_ds_download_end_error_classification(void** state)
     assert_int_equal(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_END, 0U), -5);
 
     /* 已知参数被拒绝 -> -2 -> PAR_SETINCONSIST。 */
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
     merged = test_od_with_tags(&k_reject_app, test_params_od(test_env_params(&g_test_env)),
                                merged_storage, 64U);
-    iolink_ds_bind_sources(&ds, &merged, NULL);
+    iolink_ds_bind_sources(&ds, &merged);
     ds.state = IOLINK_DS_STATE_DOWNLOADING;
     uint8_t img[] = {0x00U, 0x50U, 0x00U, 0x03U, 'A', 'B', 'C'};
     (void) memcpy(ds.image, img, sizeof(img));
@@ -840,8 +842,8 @@ static void test_ds_download_end_without_staging_buffer(void** state)
     (void) state;
     iolink_ds_ctx_t ds;
 
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     ds.state = IOLINK_DS_STATE_DOWNLOADING;
     ds.image = NULL;
     ds.image_len = 7U; /* 只有测量长度，没有缓冲 */
@@ -860,8 +862,8 @@ static void test_ds_download_end_invalid_without_staging_buffer(void** state)
     (void) state;
     iolink_ds_ctx_t ds;
 
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     ds.state = IOLINK_DS_STATE_DOWNLOADING;
     ds.image = NULL;
     ds.image_len = 7U;
@@ -880,8 +882,8 @@ static void test_ds_discard_keeps_reported_size_without_buffer(void** state)
     (void) state;
     iolink_ds_ctx_t ds;
 
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
 
     /* 中止活动操作（ParamBreak、Store-in-upload、出厂复位都走这里）。 */
     ds.image = NULL;
@@ -933,8 +935,8 @@ static void test_ds_factory_reset_fails_when_image_overflows(void** state)
             IOLINK_OD_STORAGE_DS, 0U, 200U, 7U, "TooMany", &g_too_many_values[i]);
     }
 
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, &app, NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, &app);
     ds.current_checksum = 0x12345678U;
 
     assert_int_equal(iolink_ds_factory_reset(&ds), -1);
@@ -958,10 +960,10 @@ static void test_ds_entry_block_len_bounds_value(void** state)
         .count = sizeof(bounded_entries) / sizeof(bounded_entries[0]),
     };
 
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
     merged = test_od_with_tags(&bounded_app, test_params_od(test_env_params(&g_test_env)),
                                merged_storage, 64U);
-    iolink_ds_bind_sources(&ds, &merged, NULL);
+    iolink_ds_bind_sources(&ds, &merged);
     g_vendor_param_len = 8U;
     (void) memcpy(g_vendor_param, "ABCDEFGH", 8U);
 
@@ -1003,8 +1005,8 @@ static void ds_fixture_init(ds_fixture_t* f)
 {
     assert_int_equal(iolink_device_info_ctx_init(&f->info, iolink_test_identity()), 0);
     test_params_init(&f->params, &f->info);
-    iolink_ds_init(&f->ds);
-    iolink_ds_bind_sources(&f->ds, test_params_od(&f->params), NULL);
+    assert_int_equal(iolink_ds_init(&f->ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&f->ds, test_params_od(&f->params));
     iolink_events_init(&f->events);
 }
 
@@ -1028,7 +1030,7 @@ static int ds_fixture_isdu_read(ds_fixture_t* f, uint16_t index, uint8_t sub, ui
                                 size_t cap)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &f->ds;
     ctx.od = test_params_od(&f->params);
@@ -1043,7 +1045,7 @@ static int ds_fixture_isdu_write(ds_fixture_t* f, uint16_t index, uint8_t sub, c
                                  uint8_t len, uint8_t* buf, size_t cap)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &f->ds;
     ctx.od = test_params_od(&f->params);
@@ -1124,8 +1126,8 @@ static void test_upload_start_restart_refreshes_current_set(void** state)
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
     params = test_env_params(&g_test_env);
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(params), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(params));
 
     assert_int_equal(
         test_params_write(params, IOLINK_IDX_LOCATION_TAG, 0U, (const uint8_t*) "AAAA", 4U).code,
@@ -1154,7 +1156,7 @@ static int ds_fixture_read_sub0_with_caps(ds_fixture_t* f, const iolink_caps_t* 
                                           size_t cap)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &f->ds;
     ctx.od = test_params_od(&f->params);
@@ -1171,7 +1173,7 @@ static int ds_fixture_write_sub0_with_caps(ds_fixture_t* f, const iolink_caps_t*
                                            size_t cap)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &f->ds;
     ctx.od = test_params_od(&f->params);
@@ -1492,10 +1494,11 @@ static void test_ds_apply_precheck_rejects_before_write(void** state)
 
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    iolink_ds_init(&ds);
+    iolink_app_t* marker_cell = (iolink_app_t*) &marker;
+    assert_int_equal(iolink_ds_init(&ds, &marker_cell), 0);
     merged =
         test_od_with_tags(&app, test_params_od(test_env_params(&g_test_env)), merged_storage, 64U);
-    iolink_ds_bind_sources(&ds, &merged, (iolink_app_t * IOLINK_NULLABLE) & marker);
+    iolink_ds_bind_sources(&ds, &merged);
 
     g_validate_user = NULL;
     assert_int_equal(iolink_ds_apply_image(&ds, image, sizeof(image)), -2);
@@ -1523,8 +1526,8 @@ static void test_ds_flag_persist_callback(void** state)
 {
     (void) state;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_set_flag_persist(&ds, flag_persist_cb, NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_set_flag_persist(&ds, flag_persist_cb);
     g_flag_persist_calls = 0;
     g_flag_persist_last = false;
 
@@ -1547,8 +1550,8 @@ static void test_ds_0374_upload_flag_non_volatile(void** state)
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0374");
     (void) state;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_set_flag_persist(&ds, flag_persist_cb, NULL);
+    assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
+    iolink_ds_set_flag_persist(&ds, flag_persist_cb);
     g_flag_persist_calls = 0;
     g_flag_persist_last = false;
 
@@ -1560,8 +1563,8 @@ static void test_ds_0374_upload_flag_non_volatile(void** state)
 
     /* 掉电：库不拥有 NVM，应用把保存的值写回新上下文。 */
     iolink_ds_ctx_t restored;
-    iolink_ds_init(&restored);
-    iolink_ds_set_flag_persist(&restored, flag_persist_cb, NULL);
+    assert_int_equal(iolink_ds_init(&restored, &s_no_instance_cell), 0);
+    iolink_ds_set_flag_persist(&restored, flag_persist_cb);
     assert_int_equal(iolink_ds_state_property(&restored) & 0x80U, 0U);
     restored.ds_upload_flag = g_flag_persist_last;
     assert_int_equal(iolink_ds_state_property(&restored) & 0x80U, 0x80U);

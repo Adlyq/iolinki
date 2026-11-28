@@ -38,6 +38,8 @@ static const uint8_t k_page1_write[6] = {0x36U, 0x00U, 0x00U, 0x00U, 0x42U, 0x74
 /* 只用于把 `i_in_isr` 置位的伪 DLL 上下文：没有初始化，不驱动 DLL 逻辑。 */
 static iolink_dll_ctx_t s_dll;
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 static void feed_isdu_write(iolink_isdu_ctx_t* ctx, const uint8_t* req, size_t len)
 {
     uint8_t fc = IOLINK_FLOWCTRL_START;
@@ -63,7 +65,7 @@ static void test_read_reset_keeps_write_phase(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
 
     iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, &k_page1_write[0], 1U);
     assert_int_equal(ctx.req_idx, 1U);
@@ -90,7 +92,7 @@ static void test_abandoned_write_generation_is_retired(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
 
     iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, &k_page1_write[0], 1U);
     assert_true(isdu_write_in_progress(&ctx));
@@ -107,7 +109,7 @@ static void test_read_idle_keeps_pending_write(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
 
     iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, &k_page1_write[0], 1U);
 
@@ -132,7 +134,7 @@ static void test_read_idle_keeps_complete_request(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
 
     feed_isdu_write(&ctx, k_page1_write, sizeof(k_page1_write));
     assert_int_equal(ctx.stage_state, IOLINK_ISDU_STAGE_COMPLETE);
@@ -164,7 +166,7 @@ static void test_dpp1_stable_image_reads(void** state)
     iolink_isdu_ctx_t ctx;
 
     assert_int_equal(iolink_device_info_ctx_init(&info, &identity), 0);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     ctx.device_info = &info;
 
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x04U), IOLINK_REVISION_ID_1_1);
@@ -192,7 +194,7 @@ static void test_dpp1_odd_sequence_reads_zero(void** state)
     iolink_isdu_ctx_t ctx;
 
     assert_int_equal(iolink_device_info_ctx_init(&info, &identity), 0);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     ctx.device_info = &info;
     (void) iolink_isdu_direct_param_page1_octet(&ctx, 0x04U); /* 建立稳定映像 */
 
@@ -220,7 +222,7 @@ static void test_bind_workspace_rejected_in_isr(void** state)
     (void) state;
     iolink_workspace_t ws;
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
 
     uint8_t* const builtin_buffer = ctx.buffer;
     uint8_t* const builtin_req = ctx.req_buf;

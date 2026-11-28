@@ -268,11 +268,14 @@ class IoddCLI(unittest.TestCase):
 
 static switching_sensor_t g_sensor;
 static iolink_od_app_t g_app;
+/* 长期存活的唯一 self 单元；OD 上下文只保存对它的引用。 */
+static iolink_app_t* g_self_cell;
 
 void shim_init(void)
 {
     switching_sensor_init(&g_sensor);
     switching_sensor_od_init(&g_app);
+    g_self_cell = (iolink_app_t*) &g_sensor;
 }
 
 const unsigned char* shim_pd(void) { return g_sensor.pd; }
@@ -288,7 +291,7 @@ int shim_read(unsigned index, unsigned sub, unsigned char* out, size_t cap, size
     const iolink_od_entry_t* entry = iolink_od_find(&g_app, (unsigned short) index,
                                                     (unsigned char) sub);
     ctx.app = &g_app;
-    ctx.self = (iolink_app_t*) &g_sensor;
+    ctx.self_ref = &g_self_cell;
     if (entry == 0) {
         return -1;
     }
@@ -303,7 +306,7 @@ int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t l
     const iolink_od_entry_t* entry = iolink_od_find(&g_app, (unsigned short) index,
                                                     (unsigned char) sub);
     ctx.app = &g_app;
-    ctx.self = (iolink_app_t*) &g_sensor;
+    ctx.self_ref = &g_self_cell;
     if (entry == 0) {
         return -1;
     }

@@ -133,7 +133,7 @@ static void bind_identity(iolink_dll_main_t* main)
  * PD 取 0 让请求长度可预测（MC + CKT + OD），用例只需要关心"这一帧有没有
  * 产生主上下文工作"。
  */
-static void init_ctx(iolink_dll_ctx_t* dll)
+static void init_ctx(iolink_dll_ctx_t* dll, iolink_app_t* const * cell)
 {
     iolink_dll_main_t* const main = test_dll_main(dll);
     (void) memset(&s_phy, 0, sizeof(s_phy));
@@ -153,9 +153,9 @@ static void init_ctx(iolink_dll_ctx_t* dll)
     s_phy.tx_done = mock_tx_done;
 #endif
 
-    iolink_dll_init(&dll->main, &dll->isr, &s_phy);
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&dll->main, &dll->isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_identity(&dll->main);
-    test_clock(main)->time_us = test_time_us;
     dll->main.phy_mode = IOLINK_PHY_MODE_SDCI;
     test_dll_set_state(main, IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(main, IOLINK_M_SEQ_TYPE_2_V);
@@ -202,7 +202,8 @@ static void test_empty_pump_reports_no_work(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
     s_int_active = 0U;
 
     test_isr_pump(&dll.main);
@@ -225,7 +226,8 @@ static void test_valid_frame_reports_work(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
     s_int_active = 1U;
     feed_process_read(1U);
 
@@ -238,7 +240,8 @@ static void test_corrupt_frame_reports_work(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     uint8_t frame[3] = {0U, 0U, 0U};
     frame[0] = (uint8_t) (IOLINK_MC_CHANNEL_PROCESS | IOLINK_MC_RW_MASK);
@@ -262,7 +265,8 @@ static void test_len_reject_reports_work(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     /* 写方向（RW 位为 0）的过程通道：期望 3 字节（含 1 字节 OD）。 */
     uint8_t frame[2] = {IOLINK_MC_CHANNEL_PROCESS, IOLINK_MSEQ_TYPE_2};
@@ -291,7 +295,8 @@ static void test_plan_miss_reports_work(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     /* 清空当前状态切片：合法帧将无处可匹配。 */
     const uint8_t slot = (uint8_t) IOLINK_PLAN_SLOT_OPERATE;
@@ -321,7 +326,8 @@ static void test_rx_timeout_reports_work(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     iolink_dll_on_rx_timeout(test_dll_main_shared(&dll.main));
     assert_true(test_isr_take_main_work(&dll.main));
@@ -338,7 +344,8 @@ static void test_rx_timeout_survives_next_data_isr(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     /* Timer A 置位，随后一次空的数据 ISR 进入。 */
     iolink_dll_on_rx_timeout(test_dll_main_shared(&dll.main));
@@ -396,7 +403,8 @@ static void test_flag_is_cleared_per_entry(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     s_int_active = 1U;
     feed_process_read(1U);
@@ -421,7 +429,8 @@ static void test_tx_octet_step_reports_no_work(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     /* 先让 ISR 进入"正在流式发送一个应答"的状态。 */
     test_set_isr_tx_active(&dll.main, 1U);
@@ -445,7 +454,8 @@ static void test_staged_reply_reports_no_work(void** state)
 {
     (void) state;
     iolink_dll_ctx_t dll;
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     /* 伪造一份主泵暂存的应答（3 字节，无 CKS 追加）。 */
     uint8_t* slot = test_tx_payload(&dll.main, IOLINK_TX_ISR_SLOT);

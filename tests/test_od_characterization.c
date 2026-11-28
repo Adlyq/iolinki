@@ -34,6 +34,8 @@
 
 static iolink_test_env_t g_char_env;
 
+static iolink_app_t* const s_char_no_instance_cell = NULL;
+
 static int char_setup(void** state)
 {
     (void) state;
@@ -86,11 +88,12 @@ static void char_expect_read_error(iolink_isdu_ctx_t* ctx, uint16_t index, uint8
     assert_int_equal(buf[1], code);
 }
 
-static void char_prepare(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info)
+static void char_prepare(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info,
+                         iolink_app_t* const * self_ref)
 {
     test_env_init(&g_char_env, info);
     test_env_reset_params(&g_char_env);
-    iolink_isdu_init(ctx);
+    assert_int_equal(iolink_isdu_init(ctx, self_ref), 0);
     test_isdu_bind_params(ctx, &g_char_env);
 }
 
@@ -122,7 +125,7 @@ static void test_char_system_command(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
 
     char_expect_read_error(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
 
@@ -132,19 +135,19 @@ static void test_char_system_command(void** state)
                      0);
     assert_true(ctx.reset_pending);
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     cmd = IOLINK_CMD_APPLICATION_RESET;
     assert_int_equal(char_write(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U, buf, sizeof(buf)),
                      0);
     assert_true(ctx.app_reset_pending);
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     cmd = 0x84U; /* Table B.9 保留值 */
     char_expect_write_error(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U,
                             IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL);
 
     /* SystemCommand 是单八位组对象：零长度属于长度不足（VAL_LEN_UNDRUN）。 */
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     char_expect_write_error(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, NULL, 0U,
                             IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
 }
@@ -156,7 +159,7 @@ static void test_char_profile_characteristic(void** state)
     iolink_isdu_ctx_t ctx;
     uint8_t buf[8] = {0U};
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     assert_int_equal(char_read(&ctx, IOLINK_IDX_PROFILE_CHARACTERISTIC, 0U, buf, sizeof(buf)), 2);
     assert_int_equal(buf[0], 0x12U);
     assert_int_equal(buf[1], 0x34U);
@@ -172,7 +175,7 @@ static void test_char_profile_characteristic(void** state)
 
     iolink_device_info_t no_profile = k_char_info;
     no_profile.profile_characteristic = 0U;
-    char_prepare(&ctx, &no_profile);
+    char_prepare(&ctx, &no_profile, &s_char_no_instance_cell);
     char_expect_read_error(&ctx, IOLINK_IDX_PROFILE_CHARACTERISTIC, 0U,
                            IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 }
@@ -185,7 +188,7 @@ static void test_char_device_status(void** state)
     iolink_events_ctx_t events;
     uint8_t buf[8] = {0U};
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     assert_int_equal(char_read(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, buf, sizeof(buf)), 1);
     assert_int_equal(buf[0], 0x00U);
 
@@ -208,7 +211,7 @@ static void test_char_direct_param_page1(void** state)
     iolink_isdu_ctx_t ctx;
     uint8_t buf[32] = {0U};
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     assert_int_equal(char_read(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_1, 0U, buf, sizeof(buf)), 16);
     assert_int_equal(buf[0x00], 0x00U); /* MasterCommand（未绑定主站命令） */
     assert_int_equal(buf[0x01], 0x00U); /* MasterCycleTime（未绑定 DLL） */
@@ -240,7 +243,7 @@ static void test_char_direct_param_page1_image(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x00U), 0x00U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x01U), 0x00U);
     assert_int_equal(iolink_isdu_direct_param_page1_octet(&ctx, 0x02U), 0x00U);
@@ -263,7 +266,7 @@ static void test_char_direct_param_page2(void** state)
     uint8_t page2[16] = {0U};
     uint8_t buf[32] = {0U};
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     ctx.direct_param_page2 = page2;
 
     assert_int_equal(char_read(&ctx, IOLINK_IDX_DIRECT_PARAMETERS_2, 0U, buf, sizeof(buf)), 16);
@@ -304,7 +307,7 @@ static void test_char_identification_objects(void** state)
     };
     uint8_t buf[32] = {0U};
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     for (size_t i = 0U; i < (sizeof(ro) / sizeof(ro[0])); i++) {
         char_expect_write_error(&ctx, ro[i], 0U, buf, 1U, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
         char_expect_read_error(&ctx, ro[i], 1U, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
@@ -318,7 +321,7 @@ static void test_char_identification_objects(void** state)
 
     iolink_device_info_t with_uri = k_char_info;
     with_uri.product_uri = "https://example.invalid/uri";
-    char_prepare(&ctx, &with_uri);
+    char_prepare(&ctx, &with_uri, &s_char_no_instance_cell);
     assert_int_equal(char_read(&ctx, IOLINK_IDX_PRODUCT_URI, 0U, buf, sizeof(buf)), 27);
 }
 
@@ -331,7 +334,7 @@ static void test_char_tag_objects(void** state)
     uint8_t buf[48] = {0U};
 
     (void) memset(long_tag, 'A', sizeof(long_tag));
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
 
     char_expect_write_error(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, long_tag, 40U,
                             IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
@@ -356,7 +359,7 @@ static void test_char_tag_objects(void** state)
     char_expect_read_error(&ctx, IOLINK_IDX_APPLICATION_TAG, 1U,
                            IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     iolink_device_info_ctx_set_access_locks(&g_char_env.info, IOLINK_LOCK_PARAM);
     char_expect_write_error(&ctx, IOLINK_IDX_FUNCTION_TAG, 0U, long_tag, 4U,
                             IOLINK_ISDU_ERROR_WRITE_PROTECTED);
@@ -373,7 +376,7 @@ static void test_char_access_locks(void** state)
     iolink_isdu_ctx_t ctx;
     uint8_t buf[8] = {0U};
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     assert_int_equal(char_read(&ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, buf, sizeof(buf)), 2);
     assert_int_equal(buf[0], 0x00U);
     assert_int_equal(buf[1], 0x00U);
@@ -401,7 +404,7 @@ static void test_char_status_and_process_data(void** state)
     uint8_t buf[32] = {0U};
 
     (void) memset(&dll_ctx, 0, sizeof(dll_ctx));
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
 
     assert_int_equal(char_read(&ctx, IOLINK_IDX_PROCESS_DATA_INPUT, 0U, buf, sizeof(buf)), 0);
     assert_int_equal(char_read(&ctx, IOLINK_IDX_PROCESS_DATA_OUTPUT, 0U, buf, sizeof(buf)), 0);
@@ -424,7 +427,7 @@ static void test_char_status_and_process_data(void** state)
                            IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
 
     /* 绑定 DLL 后 PD 输入为当前长度的快照。 */
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     ctx.dll_ctx = &dll_ctx.main;
     test_set_od_width(test_dll_main(&dll_ctx), 2U);
     test_set_pd_in_len(test_dll_main(&dll_ctx), 2U);
@@ -529,10 +532,10 @@ static void test_char_standard_index_wins_over_app(void** state)
     iolink_od_app_t app = {0};
     uint8_t buf[8] = {0U};
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     app.entries = k_char_shadow_entries;
     app.count = sizeof(k_char_shadow_entries) / sizeof(k_char_shadow_entries[0]);
-    iolink_isdu_bind_od(&ctx, &app, NULL);
+    iolink_isdu_bind_od(&ctx, &app);
 
     g_char_app_reads = 0;
     g_char_app_writes = 0;
@@ -551,11 +554,12 @@ static void test_char_subindex_reaches_app_write(void** state)
     iolink_od_app_t app = {0};
     char_multi_cell_t cell = {0U, 0U};
     uint8_t buf[8] = {0U};
+    iolink_app_t* app_cell = (iolink_app_t*) &cell;
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &app_cell);
     app.entries = k_char_multi_entries;
     app.count = sizeof(k_char_multi_entries) / sizeof(k_char_multi_entries[0]);
-    iolink_isdu_bind_od(&ctx, &app, (iolink_app_t * IOLINK_NULLABLE) & cell);
+    iolink_isdu_bind_od(&ctx, &app);
 
     const uint8_t at_sub1[2] = {0x12U, 0x34U};
     assert_int_equal(char_write(&ctx, 0x0304U, 1U, at_sub1, 2U, buf, sizeof(buf)), 0);
@@ -581,7 +585,7 @@ static void test_char_reserved_and_unknown_indices(void** state)
     iolink_isdu_ctx_t ctx;
     uint8_t buf[8] = {0U};
 
-    char_prepare(&ctx, &k_char_info);
+    char_prepare(&ctx, &k_char_info, &s_char_no_instance_cell);
     for (uint16_t index = 0x0004U; index <= 0x000BU; index++) {
         char_expect_read_error(&ctx, index, 0U, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
     }

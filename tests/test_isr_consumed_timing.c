@@ -306,12 +306,12 @@ static void bind_test_identity(iolink_dll_main_t* main)
     test_isdu_ctx(main)->device_info = &s_identity_ctx;
 }
 
-static void init_operate_type0(void)
+static void init_operate_type0(iolink_app_t* const * cell)
 {
     (void) memset(&s_dll, 0, sizeof(s_dll));
-    iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy);
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&s_dll.main, &s_dll.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&s_dll.main);
-    test_clock(test_dll_main(&s_dll))->time_us = test_time_us;
     test_dll_set_state(test_dll_main(&s_dll), IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(test_dll_main(&s_dll), IOLINK_M_SEQ_TYPE_0);
     test_set_od_width(test_dll_main(&s_dll), 1U);
@@ -337,7 +337,8 @@ static void run_main_pass(void)
 
 static int run_all(void)
 {
-    init_operate_type0();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate_type0(&dll_cell);
     const uint64_t t0 = s_now_us;
 
     /* 第一帧：没有 T_CYCLE 参考点，只装载，不计违规。 */
@@ -448,7 +449,8 @@ static size_t clock_obs_find(uint32_t value)
  */
 static int run_handoff_order(void)
 {
-    init_operate_type0();
+    iolink_app_t* dll_cell = (iolink_app_t*) &s_dll;
+    init_operate_type0(&dll_cell);
     s_dll.main.enforce_timing = false;
 
     /* 1. 发布顺序：时间戳先于序号自增。 */

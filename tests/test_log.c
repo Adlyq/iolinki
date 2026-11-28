@@ -141,7 +141,7 @@ static void test_device_init_binds_config_sink(void** state)
     assert_non_null(strstr(g_last_msg, "device init"));
 
     assert_true(test_log_cfg_const(test_dll_const(&ctx))->write == log_capture);
-    assert_ptr_equal(test_log_cfg_const(test_dll_const(&ctx))->self, &token);
+    assert_ptr_equal(*test_log_cfg_const(test_dll_const(&ctx))->self_ref, &token);
     assert_int_equal(test_log_cfg_const(test_dll_const(&ctx))->level, IOLINK_LOG_LEVEL_INFO);
     assert_true(test_dll_isdu(&ctx)->log->write == log_capture);
 #if IOLINK_FEATURE_DATA_STORAGE
@@ -207,7 +207,8 @@ static void test_level_filter(void** state)
 {
     (void) state;
     iolink_log_sink_t sink;
-    iolink_log_sink_init(&sink, log_capture, NULL, IOLINK_LOG_LEVEL_WARN);
+    iolink_app_t* cell = NULL;
+    assert_int_equal(iolink_log_sink_init(&sink, log_capture, &cell, IOLINK_LOG_LEVEL_WARN), 0);
 
     reset_capture();
     IOLINK_LOG_ERROR(&sink, "error");
@@ -232,14 +233,36 @@ static void test_level_filter(void** state)
     assert_int_equal(g_calls, 0);
 }
 
+static void test_active_sink_requires_self_ref(void** state)
+{
+    (void) state;
+    iolink_log_sink_t sink;
+    iolink_app_t* original_cell = NULL;
+    iolink_app_t* const * original_ref = &original_cell;
+    iolink_log_write_fn original_write;
+    iolink_log_level_t original_level = IOLINK_LOG_LEVEL_INFO;
+
+    assert_int_equal(iolink_log_sink_init(&sink, log_capture, original_ref, original_level), 0);
+    original_write = sink.write;
+    original_ref = sink.self_ref;
+    original_level = sink.level;
+
+    assert_int_equal(iolink_log_sink_init(&sink, log_capture, NULL, IOLINK_LOG_LEVEL_DEBUG),
+                     IOLINK_RESULT_INVALID);
+    assert_true(sink.write == original_write);
+    assert_ptr_equal(sink.self_ref, original_ref);
+    assert_int_equal(sink.level, original_level);
+}
+
 static void test_forwarding_and_user(void** state)
 {
     (void) state;
     iolink_log_sink_t sink;
     int token;
+    iolink_app_t* token_cell = (iolink_app_t*) &token;
 
-    iolink_log_sink_init(&sink, log_capture, (iolink_app_t * IOLINK_NULLABLE) & token,
-                         IOLINK_LOG_LEVEL_DEBUG);
+    assert_int_equal(iolink_log_sink_init(&sink, log_capture, &token_cell, IOLINK_LOG_LEVEL_DEBUG),
+                     0);
     reset_capture();
     IOLINK_LOG_INFO(&sink, "idx=0x%04X sub=%u", 0x0042U, 3U);
     assert_int_equal(g_calls, 1);
@@ -252,7 +275,8 @@ static void test_arguments_not_evaluated_when_filtered(void** state)
 {
     (void) state;
     iolink_log_sink_t sink;
-    iolink_log_sink_init(&sink, log_capture, NULL, IOLINK_LOG_LEVEL_ERROR);
+    iolink_app_t* cell = NULL;
+    assert_int_equal(iolink_log_sink_init(&sink, log_capture, &cell, IOLINK_LOG_LEVEL_ERROR), 0);
 
     g_side_effects = 0;
     reset_capture();
@@ -271,7 +295,8 @@ static void test_isr_family_is_off_by_default(void** state)
 {
     (void) state;
     iolink_log_sink_t sink;
-    iolink_log_sink_init(&sink, log_capture, NULL, IOLINK_LOG_LEVEL_DEBUG);
+    iolink_app_t* cell = NULL;
+    assert_int_equal(iolink_log_sink_init(&sink, log_capture, &cell, IOLINK_LOG_LEVEL_DEBUG), 0);
 
     reset_capture();
     IOLINK_LOG_ISR_ERROR(&sink, "isr %d", 1);
@@ -310,19 +335,19 @@ static void test_device_setter_propagates(void** state)
     iolink_device_set_log(&ctx, log_capture, IOLINK_LOG_LEVEL_INFO);
 
     assert_true(test_log_cfg_const(test_dll_const(&ctx))->write == log_capture);
-    assert_ptr_equal(test_log_cfg_const(test_dll_const(&ctx))->self, &token);
+    assert_ptr_equal(*test_log_cfg_const(test_dll_const(&ctx))->self_ref, &token);
     assert_int_equal(test_log_cfg_const(test_dll_const(&ctx))->level, IOLINK_LOG_LEVEL_INFO);
     assert_true(test_dll_isdu(&ctx)->log->write == log_capture);
-    assert_ptr_equal(test_dll_isdu(&ctx)->log->self, &token);
+    assert_ptr_equal(*test_dll_isdu(&ctx)->log->self_ref, &token);
 #if IOLINK_FEATURE_DATA_STORAGE
     iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&ctx);
     assert_true(ds->log->write == log_capture);
-    assert_ptr_equal(ds->log->self, &token);
+    assert_ptr_equal(*ds->log->self_ref, &token);
 #endif
 #if IOLINK_FEATURE_EVENTS
     iolink_events_ctx_t* events = iolink_device_get_events_ctx(&ctx);
     assert_true(events->log->write == log_capture);
-    assert_ptr_equal(events->log->self, &token);
+    assert_ptr_equal(*events->log->self_ref, &token);
 #endif
 
     /* Logging through a propagated subsystem sink works. */
@@ -340,6 +365,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_zero_sink_is_silent),
         cmocka_unit_test(test_level_filter),
+        cmocka_unit_test(test_active_sink_requires_self_ref),
         cmocka_unit_test(test_forwarding_and_user),
         cmocka_unit_test(test_arguments_not_evaluated_when_filtered),
 #if !IOLINK_LOG_ENABLE_ISR

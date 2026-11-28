@@ -28,6 +28,8 @@
 
 static iolink_test_env_t g_env;
 
+static iolink_app_t* IOLINK_NULLABLE g_null_cell = NULL;
+
 static void fill_env(void)
 {
     test_env_init(&g_env, NULL);
@@ -108,8 +110,8 @@ static void test_ds_serialize_matches_stored_image(void** state)
     fill_env();
 
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_env)));
 
     uint8_t serialized[IOLINK_DS_IMAGE_MAX];
     const int n = iolink_ds_serialize(&ds, serialized, sizeof(serialized));
@@ -142,8 +144,8 @@ static void test_ds_refresh_without_image_buffer(void** state)
     fill_env();
 
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_env)));
 
     uint8_t serialized[IOLINK_DS_IMAGE_MAX];
     const int expected = iolink_ds_serialize(&ds, serialized, sizeof(serialized));
@@ -181,7 +183,7 @@ static void test_ds_null_api_contracts(void** state)
     iolink_ds_refresh(TEST_NULL(iolink_ds_ctx_t*));
     assert_null(iolink_ds_get_image(TEST_NULL(iolink_ds_ctx_t*), TEST_NULL(size_t*)));
     assert_int_equal(iolink_ds_param_count(TEST_NULL(const iolink_ds_ctx_t*)), 0U);
-    iolink_ds_bind_sources(TEST_NULL(iolink_ds_ctx_t*), NULL, NULL);
+    iolink_ds_bind_sources(TEST_NULL(iolink_ds_ctx_t*), NULL);
 }
 
 int main(void)

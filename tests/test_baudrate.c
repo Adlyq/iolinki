@@ -21,13 +21,23 @@ static void mock_set_mode(iolink_app_t* IOLINK_NULLABLE self, iolink_phy_mode_t 
 }
 static const iolink_phy_api_t mock_phy = {.init = mock_init, .set_mode = mock_set_mode};
 
+static iolink_app_t* const s_baudrate_no_instance_cell = NULL;
+
+static uint64_t baudrate_time_us(iolink_app_t* IOLINK_NULLABLE self)
+{
+    (void) self;
+    return 0U;
+}
+
 /* COM 是编译期常量：init 后 getter 返回 IOLINK_COM，位时间/字节超时折叠。 */
 static void test_baudrate_is_compiled_in(void** state)
 {
     (void) state;
     iolink_dll_ctx_t ctx;
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy);
+    const iolink_clock_t clock = {.time_us = baudrate_time_us,
+                                  .self_ref = &s_baudrate_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy, &clock), IOLINK_DLL_INIT_OK);
 
 #if IOLINK_COM == 1
     assert_int_equal(iolink_dll_get_baudrate(), IOLINK_BAUDRATE_COM1);
@@ -51,7 +61,9 @@ static void test_baudrate_min_cycle_time(void** state)
     (void) state;
     iolink_dll_ctx_t ctx;
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy);
+    const iolink_clock_t clock = {.time_us = baudrate_time_us,
+                                  .self_ref = &s_baudrate_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &mock_phy, &clock), IOLINK_DLL_INIT_OK);
     test_set_pd_in_len(test_dll_main(&ctx), 28U);
     test_set_pd_out_len(test_dll_main(&ctx), 28U);
     test_set_od_width(test_dll_main(&ctx), 1U);

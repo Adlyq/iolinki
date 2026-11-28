@@ -34,6 +34,14 @@ bool dll_apply_master_command_main(iolink_dll_main_t* ctx, uint8_t cmd);
 
 static iolink_dll_ctx_t s_ctx;
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
+static uint64_t atomicity_time_us(iolink_app_t* IOLINK_NULLABLE self)
+{
+    (void) self;
+    return 0U;
+}
+
 /** @brief @ref s_ctx 的主上下文视图（共享区访问器与 ISR 入口的句柄）。 */
 static iolink_dll_main_t* s_dll_main(void)
 {
@@ -299,7 +307,8 @@ static void reset_ctx(void)
     s_in_critical = false;
     s_crit_enter_hook = NULL;
 
-    iolink_dll_init(&s_ctx.main, &s_ctx.isr, &s_phy);
+    const iolink_clock_t clock = {.time_us = atomicity_time_us, .self_ref = &s_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&s_ctx.main, &s_ctx.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&s_ctx.main);
     /* 直接驱动共享的帧处理器：OPERATE、SDCI、不强制时序。 */
     test_dll_set_state(s_dll_main(), IOLINK_DLL_STATE_OPERATE);
@@ -1172,7 +1181,8 @@ static void test_init_publishes_invalid_pd(void** state)
     iolink_dll_ctx_t ctx;
 
     (void) memset(&ctx, 0, sizeof(ctx));
-    iolink_dll_init(&ctx.main, &ctx.isr, &s_phy);
+    const iolink_clock_t clock = {.time_us = atomicity_time_us, .self_ref = &s_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
 
     assert_false(test_pd_valid(&ctx.main));
 }

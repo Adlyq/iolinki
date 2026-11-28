@@ -26,7 +26,10 @@
 #include "conformance_test.h"
 #include "test_helpers.h"
 
-static const iolink_clock_t g_test_clock = {.time_us = iolink_test_time_us};
+static iolink_app_t* const s_events_no_instance_cell = NULL;
+
+static const iolink_clock_t g_test_clock = {.time_us = iolink_test_time_us,
+                                            .self_ref = &s_events_no_instance_cell};
 
 static void events_init(iolink_events_ctx_t* ctx)
 {
@@ -42,7 +45,8 @@ static uint64_t fake_time_us(iolink_app_t* IOLINK_NULLABLE self)
     return (uint64_t) g_fake_ms * 1000U;
 }
 
-static const iolink_clock_t g_fake_clock = {.time_us = fake_time_us};
+static const iolink_clock_t g_fake_clock = {.time_us = fake_time_us,
+                                            .self_ref = &s_events_no_instance_cell};
 
 static void test_event_queue_flow(void** state)
 {

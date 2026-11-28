@@ -29,6 +29,8 @@
 
 static iolink_test_env_t g_test_env;
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 #define TEST_NVM_SLOTS 8U
 static char g_test_nvm[TEST_NVM_SLOTS][64];
 static size_t g_test_nvm_count;
@@ -89,15 +91,15 @@ static const iolink_phy_api_t k_noop_phy = {
     .set_mode = noop_set_mode,
 };
 
-static void make_isdu_ctx(conformance_device_t* app, iolink_isdu_ctx_t* ctx)
+static void make_isdu_ctx(conformance_device_t* app, iolink_isdu_ctx_t* ctx,
+                          iolink_app_t* const * self_ref)
 {
-    iolink_isdu_init(ctx);
+    assert_int_equal(iolink_isdu_init(ctx, self_ref), 0);
     test_isdu_bind_params(ctx, &g_test_env);
     ctx->event_ctx = iolink_device_get_events_ctx(&app->device);
     ctx->ds_ctx = iolink_device_get_ds_ctx(&app->device);
     ctx->dll_ctx = test_dll(&app->device);
     ctx->od = app->config.od;
-    ctx->od_self = app->config.app->self;
     ctx->direct_param_page2 = app->device.direct_param_page2;
 }
 
@@ -125,7 +127,7 @@ static uint16_t device_error_count(iolink_device_ctx_t* device)
     /* ErrorCount 由已绑定的 DLL 计数器推导，因此在新建上下文上
        绑定它们（iolink_isdu_init() 会清除指针字段）。 */
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = test_dll(device);
     uint8_t data[2] = {0U};
@@ -213,13 +215,13 @@ static void test_0123_application_tag_overlong_preserves_value(void** state)
 
     const uint8_t tag[] = "KEEP-ME";
     iolink_isdu_ctx_t ctx;
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t response[4] = {0U};
     assert_int_equal(isdu_write(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, tag,
                                 (uint8_t) (sizeof(tag) - 1U), response, sizeof(response)),
                      0);
 
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t before[33] = {0U};
     const int before_len = isdu_read(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, before, sizeof(before));
     assert_int_equal(before_len, (int) (sizeof(tag) - 1U));
@@ -227,14 +229,14 @@ static void test_0123_application_tag_overlong_preserves_value(void** state)
 
     uint8_t too_long[33];
     (void) memset(too_long, 'B', sizeof(too_long));
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(isdu_write(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, too_long,
                                 (uint8_t) sizeof(too_long), response, sizeof(response)),
                      2);
     assert_int_equal(response[0], 0x80U);
     assert_int_equal(response[1], IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
 
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t after[33] = {0U};
     const int after_len = isdu_read(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, after, sizeof(after));
     assert_int_equal(after_len, before_len);
@@ -316,13 +318,13 @@ static void test_0131_detailed_device_status_active_after_restart(void** state)
 
     iolink_isdu_ctx_t ctx;
     uint8_t before[64] = {0U};
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(isdu_read(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, before, sizeof(before)),
                      0);
 
     /* 真实实例上刺激一次事件，再从 DetailedDeviceStatus 读回。 */
     assert_int_equal(conformance_device_inject_event(&app, 0x8C10U, IOLINK_EVENT_TYPE_WARNING), 0);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     const int before_len =
         isdu_read(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, before, sizeof(before));
     assert_int_equal(before_len, 3);
@@ -333,7 +335,7 @@ static void test_0131_detailed_device_status_active_after_restart(void** state)
     /* 真实断电/上电：易失的事件存储器被重新初始化，DDS 变空。 */
     assert_int_equal(conformance_device_power_cycle(&app, &k_noop_phy, nvm), 0);
     uint8_t after_restart[64] = {0U};
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(isdu_read(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, after_restart,
                                sizeof(after_restart)),
                      0);
@@ -341,7 +343,7 @@ static void test_0131_detailed_device_status_active_after_restart(void** state)
     /* 应用重新宣告仍处于活动状态的事件：重启后的记录与重启前一致。 */
     assert_int_equal(conformance_device_inject_event(&app, 0x8C10U, IOLINK_EVENT_TYPE_WARNING), 0);
     uint8_t after[64] = {0U};
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     const int after_len =
         isdu_read(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, after, sizeof(after));
     assert_int_equal(after_len, before_len);
@@ -366,21 +368,21 @@ static void reset_fixture_init(reset_fixture_t* f)
 {
     assert_int_equal(iolink_device_info_ctx_init(&f->info, iolink_test_identity()), 0);
     test_params_init(&f->params, &f->info);
-    iolink_ds_init(&f->ds);
-    iolink_ds_bind_sources(&f->ds, test_params_od(&f->params), NULL);
+    assert_int_equal(iolink_ds_init(&f->ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&f->ds, test_params_od(&f->params));
 }
 
 static void reset_fixture_power_cycle(reset_fixture_t* f)
 {
-    iolink_ds_init(&f->ds);
-    iolink_ds_bind_sources(&f->ds, test_params_od(&f->params), NULL);
+    assert_int_equal(iolink_ds_init(&f->ds, &s_no_instance_cell), 0);
+    iolink_ds_bind_sources(&f->ds, test_params_od(&f->params));
 }
 
 static int reset_fixture_isdu(reset_fixture_t* f, bool write, uint16_t index, uint8_t sub,
                               const uint8_t* data, uint8_t len, uint8_t* out, size_t cap)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &f->ds;
     ctx.od = test_params_od(&f->params);
@@ -515,7 +517,7 @@ static void conformance_send_system_command(conformance_device_t* app, uint8_t c
 static uint8_t conformance_ds_flag(conformance_device_t* app)
 {
     iolink_isdu_ctx_t ctx;
-    make_isdu_ctx(app, &ctx);
+    make_isdu_ctx(app, &ctx, &app->config.app->self);
     /* 子索引 2 为 State_Property（DS_UPLOAD_FLAG 是位 7）。 */
     uint8_t state = 0xFFU;
     assert_int_equal(isdu_read(&ctx, IOLINK_IDX_DATA_STORAGE, 2U, &state, 1U), 1);
@@ -598,14 +600,14 @@ static void test_0316_device_reset_sequence(void** state)
 
     move_to_operate_ctx(&app.device);
     assert_int_equal(iolink_device_get_state(&app.device), IOLINK_DLL_STATE_OPERATE);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t isdu_config1[CONFORMANCE_CONFIG1_MAX] = {0U};
     assert_int_equal(
         isdu_read(&ctx, CONFORMANCE_CONFIG1_INDEX, 0U, isdu_config1, sizeof(isdu_config1)),
         (int) sizeof(isdu_config1));
     assert_memory_equal(isdu_config1, custom, sizeof(custom));
 
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t status = 0xFFU;
     assert_int_equal(isdu_read(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, &status, 1U), 1);
     assert_int_equal(status, 0U);
@@ -634,15 +636,15 @@ static void test_0317_application_reset_sequence(void** state)
     const uint8_t app_tag[] = "APP";
     const uint8_t fun_tag[] = "FUN";
     const uint8_t loc_tag[] = "LOC";
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(isdu_write(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, app_tag,
                                 (uint8_t) (sizeof(app_tag) - 1U), response, sizeof(response)),
                      0);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(isdu_write(&ctx, IOLINK_IDX_FUNCTION_TAG, 0U, fun_tag,
                                 (uint8_t) (sizeof(fun_tag) - 1U), response, sizeof(response)),
                      0);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(isdu_write(&ctx, IOLINK_IDX_LOCATION_TAG, 0U, loc_tag,
                                 (uint8_t) (sizeof(loc_tag) - 1U), response, sizeof(response)),
                      0);
@@ -669,7 +671,7 @@ static void test_0317_application_reset_sequence(void** state)
     assert_int_equal(app.profile->identity->device_id, device_id);
     assert_int_equal(app.profile->identity->revision_id, revision_id);
 
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t tag_read[33] = {0U};
     assert_int_equal(isdu_read(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, tag_read, sizeof(tag_read)),
                      (int) (sizeof(app_tag) - 1U));
@@ -702,7 +704,7 @@ static void test_0155_factory_settings_sequence(void** state)
                      0);
     const uint8_t tag[] = "TAG-VALUE";
     iolink_isdu_ctx_t ctx;
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t response[4] = {0U};
     assert_int_equal(isdu_write(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, tag,
                                 (uint8_t) (sizeof(tag) - 1U), response, sizeof(response)),
@@ -721,12 +723,12 @@ static void test_0155_factory_settings_sequence(void** state)
     assert_int_equal(app.profile->identity->vendor_id, 1234U);
     assert_int_equal(app.profile->identity->device_id, 5680U);
 
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t tag_read[33] = {0U};
     assert_int_equal(isdu_read(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U, tag_read, sizeof(tag_read)),
                      0);
 
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t status = 0xFFU;
     assert_int_equal(isdu_read(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, &status, 1U), 1);
     assert_int_equal(status, 0U);

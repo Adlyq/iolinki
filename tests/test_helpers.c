@@ -576,7 +576,8 @@ iolink_result_t test_params_read(const iolink_test_params_t* params, uint16_t in
     if (params == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    const iolink_od_ctx_t ctx = {.app = &params->od};
+    static iolink_app_t* IOLINK_NULLABLE params_cell = NULL;
+    const iolink_od_ctx_t ctx = {.app = &params->od, .self_ref = &params_cell};
     const iolink_od_entry_t* entry = iolink_od_find(&params->od, index, subindex);
     if (entry == NULL) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
@@ -590,7 +591,8 @@ iolink_result_t test_params_write(iolink_test_params_t* params, uint16_t index, 
     if (params == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    iolink_od_ctx_t ctx = {.app = &params->od};
+    static iolink_app_t* IOLINK_NULLABLE params_cell = NULL;
+    const iolink_od_ctx_t ctx = {.app = &params->od, .self_ref = &params_cell};
     const iolink_od_entry_t* entry = iolink_od_find(&params->od, index, subindex);
     if (entry == NULL) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);

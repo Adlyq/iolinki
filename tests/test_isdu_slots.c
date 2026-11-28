@@ -152,6 +152,8 @@ static const iolink_od_entry_t k_entries[3] = {
 
 static const iolink_od_app_t k_app = {.entries = k_entries, .count = 3U};
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 static void engine_init(void)
 {
     s_value_a = 0U;
@@ -160,8 +162,8 @@ static void engine_init(void)
     s_inject = NULL;
     s_inject_len = 0U;
     s_cut_hook = NULL;
-    iolink_isdu_init(&s_ctx);
-    iolink_isdu_bind_od(&s_ctx, &k_app, NULL);
+    assert_int_equal(iolink_isdu_init(&s_ctx, &s_no_instance_cell), 0);
+    iolink_isdu_bind_od(&s_ctx, &k_app);
     iolink_isdu_bind_caps(&s_ctx, NULL);
 }
 

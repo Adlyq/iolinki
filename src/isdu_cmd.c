@@ -290,7 +290,9 @@ static int isdu_ds_factory_reset(iolink_isdu_ctx_t* ctx)
     }
 #endif
     if (first_error == 0) {
-        const iolink_result_t applied = iolink_od_reset_app(ctx->od, ctx->od_self);
+        iolink_app_t* IOLINK_NULLABLE reset_self =
+            (ctx->od_self_ref != NULL) ? *ctx->od_self_ref : NULL;
+        const iolink_result_t applied = iolink_od_reset_app(ctx->od, reset_self);
         if (!iolink_result_succeeded(applied)) {
             first_error = (applied.code > 0) ? (int) applied.code : -1;
         }

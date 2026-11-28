@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include "iolinki/phy.h"
 #include "iolinki/config.h"
+#include "iolinki/events.h"
 #include "iolinki/port.h"
 #include "iolinki/internal/ring.h"
 #include "iolinki/types.h"
@@ -373,35 +374,52 @@ const iolink_timer_contract_t* iolink_dll_timer_contract(uint8_t* IOLINK_NULLABL
 /** @} */
 
 /**
- * @brief 初始化 DLL 上下文
+ * @brief iolink_dll_init() 的结果码。
+ */
+typedef enum
+{
+    IOLINK_DLL_INIT_OK = 0,          /**< 初始化完成，时钟与 PHY 已绑定 */
+    IOLINK_DLL_INIT_ERR_NULL = -1,   /**< ctx、isr、phy 或 clock 为 NULL */
+    IOLINK_DLL_INIT_ERR_CLOCK = -2,  /**< clock->time_us 或 clock->self_ref 为 NULL */
+    IOLINK_DLL_INIT_ERR_CONTEXT = -3 /**< 上下文清零/ISR 复位失败 */
+} iolink_dll_init_result_t;
+
+/**
+ * @brief 初始化 DLL 上下文，并安装必需的时钟绑定
  *
- * 清零主上下文与 ISR 状态、设置状态/重试默认值并复位计数器，
- * 同时把 @p isr 绑定到主上下文的共享区（@c ctx->shared.c_isr）。
+ * 校验顺序固定为：**先**校验全部必需输入，**再**清零主上下文与 ISR 状态，
+ * 清零后**立即**绑定 @p clock，然后才用该时钟采样日期/装载计时器与初始化
+ * ISDU、事件与 DS 子上下文。因此不存在"清零后仍用旧/未绑定时钟采样"的窗口。
  *
- * @param ctx 主上下文（通常为 @c iolink_dll_ctx_t::main）
- * @param isr ISR 独占状态（通常为 @c iolink_dll_ctx_t::isr）
- * @param phy 要绑定的 PHY 实现
+ * @param ctx    主上下文（通常为 @c iolink_dll_ctx_t::main）
+ * @param isr    ISR 独占状态（通常为 @c iolink_dll_ctx_t::isr）
+ * @param phy    要绑定的 PHY 实现
+ * @param clock  必需的时钟描述符：`time_us` 与 `self_ref` 都必须非 NULL。
+ *               `self_ref` 指向应用唯一本体单元，DLL 与事件引擎共用同一个。
+ * @return ::IOLINK_DLL_INIT_OK（0）；`IOLINK_DLL_INIT_ERR_NULL` 表示参数为
+ *         NULL；`IOLINK_DLL_INIT_ERR_CLOCK` 表示时钟描述符不完整；
+ *         `IOLINK_DLL_INIT_ERR_CONTEXT` 表示上下文无法清零/ISR 复位失败。
+ *         失败时不留下部分初始化状态（参数错误在清零前就被拒绝，
+ *         上下文清零失败则原有内容不变）。
  * @note 本函数与 `iolink_dll_publish_reply_plans()` / `iolink_isdu_bind_workspace()`
  *       有同一前置条件：主上下文调用，数据泵静止。三者都不会自行串行化，
  *       区别只在能否在运行期识别误调：另外两个入口在 `shared.i_in_isr != 0`
  *       时显式失败，而本函数要清零的正是 `shared.i_in_isr` 所在的对象，无法在
  *       清零之前判定调用上下文——误从数据 ISR 调用会直接破坏正在运行的泵。
- *       任一参数为 NULL 时本函数直接返回、不修改任何对象；
- *       `iolink_dll_publish_reply_plans()` 因此用 `shared.c_isr` 报告未初始化。
- * @note 两个对象都会被清零，包括时钟。直接使用 DLL 的用户必须在此调用之后
- *       设置 @c ctx->shared.c_clock；此外还必须在数据 ISR 静止时设置
- *       `shared.c_m_seq_type` / `shared.c_od_width` / `shared.c_pd_in_len` /
- *       `shared.c_pd_out_len_current` / 能力位，并调用一次
- *       `iolink_dll_publish_reply_plans()`：应答计划和 PD 长度都只在初始化时
- *       定义，本函数发布的是默认 `{Type-0, od=0, PD=0}` 表，之后
- *       `iolink_dll_process()` 不会再重发布。直接使用 DLL 时还应设置
+ * @note 两个对象都会被清零（含时钟），随后时钟由 @p clock 立即安装。直接使用
+ *       DLL 的用户仍必须在数据 ISR 静止时设置 `shared.c_m_seq_type` /
+ *       `shared.c_od_width` / `shared.c_pd_in_len` / `shared.c_pd_out_len_current` /
+ *       能力位，并调用一次 `iolink_dll_publish_reply_plans()`：应答计划和 PD
+ *       长度都只在初始化时定义，本函数发布的是默认 `{Type-0, od=0, PD=0}` 表，
+ *       之后 `iolink_dll_process()` 不会再重发布。直接使用 DLL 时还应设置
  *       `ctx->min_cycle_time_us`（`iolink_dll_compute_min_cycle_time(ctx) * 100`），
  *       否则 T_CYCLE 强制检查与 T_FBD 会退化。iolink_device_init() 会从
  *       `stack.min_cycle_time` 完成这一步。ISR/SMP 档还要求具备 TX 能力的
  *       PHY 提供 `request_service()`：暂存应答只能由数据 ISR 发送，本函数
  *       不校验能力位，`iolink_device_init()` 会拒绝缺少该钩子的配置。
  */
-void iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_phy_api_t* phy);
+int iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_phy_api_t* phy,
+                    const iolink_clock_t* clock);
 
 /**
  * @brief 处理 DLL 逻辑

@@ -32,6 +32,8 @@ static const iolink_phy_api_t k_noop_phy = {
     .set_mode = noop_phy_set_mode,
 };
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 static int test_setup(void** state)
 {
     (void) state;
@@ -44,9 +46,10 @@ static int test_teardown(void** state)
     return 0;
 }
 
-static void make_isdu_ctx(conformance_device_t* app, iolink_isdu_ctx_t* ctx)
+static void make_isdu_ctx(conformance_device_t* app, iolink_isdu_ctx_t* ctx,
+                          iolink_app_t* const * self_ref)
 {
-    iolink_isdu_init(ctx);
+    assert_int_equal(iolink_isdu_init(ctx, self_ref), 0);
     ctx->event_ctx = iolink_device_get_events_ctx(&app->device);
     ctx->ds_ctx = iolink_device_get_ds_ctx(&app->device);
     ctx->dll_ctx = test_dll(&app->device);
@@ -175,27 +178,28 @@ static void test_conformance_event_device_status(void** state)
         0);
 
     /* 事件窗口由假时钟推进；设备其余时间戳仍用应用时钟。 */
-    static const iolink_clock_t test_clock = {.time_us = iolink_test_time_us};
+    static const iolink_clock_t test_clock = {.time_us = iolink_test_time_us,
+                                              .self_ref = &s_no_instance_cell};
     iolink_events_ctx_t* events = iolink_device_get_events_ctx(&app.device);
     events->clock = &test_clock;
 
     iolink_isdu_ctx_t ctx;
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     uint8_t response[64];
 
     assert_int_equal(read_object(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, response, sizeof(response)),
                      1);
     assert_int_equal(response[0], IOLINK_DEVICE_STATUS_OK);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     int len = read_object(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, response, sizeof(response));
     assert_int_equal(len, 0);
 
     assert_int_equal(conformance_device_inject_event(&app, 0x8C10U, IOLINK_EVENT_TYPE_WARNING), 0);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(read_object(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, response, sizeof(response)),
                      1);
     assert_int_equal(response[0], IOLINK_DEVICE_STATUS_OUT_OF_SPEC);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     len = read_object(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, response, sizeof(response));
     assert_int_equal(len, 3);
     assert_int_equal(response[1], 0x8CU);
@@ -205,11 +209,11 @@ static void test_conformance_event_device_status(void** state)
     assert_int_equal(conformance_device_clear_event(&app, 0x8C10U), 0);
     test_clock_advance_ms(120U);
     iolink_events_process(events);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     len = read_object(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, response, sizeof(response));
     assert_int_equal(len, 0);
     iolink_events_memory_write(events, 0U, 0U);
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(read_object(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, response, sizeof(response)),
                      1);
     assert_int_equal(response[0], IOLINK_DEVICE_STATUS_OK);
@@ -337,7 +341,7 @@ static void test_conformance_0146_illegal_download(void** state)
     /* 全流程走线上 ISDU：DownloadStart -> 合法参数（暂存）-> 非法结构
        （0x8033，毒化传输）-> DownloadEnd。结束命令的错误必须在线路上
        表现为 0x8041，而不只是内部返回值 -4。 */
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     const uint8_t start = IOLINK_CMD_PARAM_DOWNLOAD_START;
     assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &start, 1U), 1);
     iolink_isdu_process(&ctx);
@@ -346,7 +350,7 @@ static void test_conformance_0146_illegal_download(void** state)
 
     uint8_t valid[CONFORMANCE_CONFIG1_MAX];
     (void) memset(valid, 0x5A, sizeof(valid));
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(isdu_send_write_request(&ctx, CONFORMANCE_CONFIG1_INDEX, 0U, valid,
                                              (uint8_t) sizeof(valid)),
                      1);
@@ -355,7 +359,7 @@ static void test_conformance_0146_illegal_download(void** state)
 
     uint8_t illegal[CONFORMANCE_CONFIG1_MAX + 1U];
     (void) memset(illegal, 0x6B, sizeof(illegal));
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     assert_int_equal(isdu_send_write_request(&ctx, CONFORMANCE_CONFIG1_INDEX, 0U, illegal,
                                              (uint8_t) sizeof(illegal)),
                      1);
@@ -364,7 +368,7 @@ static void test_conformance_0146_illegal_download(void** state)
     assert_int_equal(response[0], 0x80U);
     assert_int_equal(response[1], IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
 
-    make_isdu_ctx(&app, &ctx);
+    make_isdu_ctx(&app, &ctx, &app.config.app->self);
     const uint8_t end = IOLINK_CMD_PARAM_DOWNLOAD_END;
     assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &end, 1U), 1);
     iolink_isdu_process(&ctx);

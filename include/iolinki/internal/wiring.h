@@ -96,9 +96,12 @@ void iolink_dll_reset_diagnostics(iolink_dll_main_t* ctx);
 void iolink_events_set_window(iolink_events_ctx_t* ctx, uint16_t min_appear_ms,
                               uint16_t min_repeat_ms);
 
-/** @brief 绑定 DS_UPLOAD_FLAG 持久化钩子（初始化期）。 */
-void iolink_ds_set_flag_persist(iolink_ds_ctx_t* ctx, iolink_ds_flag_persist_fn IOLINK_NULLABLE fn,
-                                iolink_app_t* IOLINK_NULLABLE self);
+/** @brief 绑定 DS_UPLOAD_FLAG 持久化钩子（初始化期）。
+ *
+ * 实例单元复用 `iolink_ds_ctx_t::self_ref`（由 `iolink_ds_init()` 安装），
+ * 因此本函数只设置回调，不保存第二份应用指针。
+ */
+void iolink_ds_set_flag_persist(iolink_ds_ctx_t* ctx, iolink_ds_flag_persist_fn IOLINK_NULLABLE fn);
 
 /** @brief 使 DPP1 映像失效，下一次读取时重建（主上下文）。
  *  @note 取值为纯函数，缓存由本函数失效；主上下文重建整页，ISR 只读。

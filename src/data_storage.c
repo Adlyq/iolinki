@@ -31,6 +31,15 @@
  * 的持久化加载；设备构建总会绑定 workspace，因此不会限制实际参数长度。 */
 #define IOLINK_DS_STREAM_CHUNK 32U
 
+/** @brief 必需实例单元绑定是否已安装。
+ *
+ * `self_ref == NULL` 表示未初始化或绑定缺失（不是"无实例"），所有带副作用
+ * 的入口都必须在改动状态、调用应用钩子之前用它显式短路。 */
+static bool ds_has_binding(const iolink_ds_ctx_t* ctx)
+{
+    return (ctx != NULL) && (ctx->self_ref != NULL);
+}
+
 /** @brief 清除挂起的上传请求；标志变化时通知应用落盘。
  *
  * 上传请求的清理只有这一条路径：DS_UPLOAD_FLAG 与尚未发布的
@@ -39,7 +48,10 @@
  */
 static void ds_clear_upload_flag(iolink_ds_ctx_t* ctx)
 {
-    if (ctx == NULL) {
+    if (!ds_has_binding(ctx)) {
+        /* 未初始化：标志本身为零，没有可清除的状态，也没有可通知的实例。
+         * 这不是"缺失输入的回退"——真正的缺失由 iolink_ds_init() 在
+         * 清零之前就拒绝，这里只是不在未初始化上下文上制造副作用。 */
         return;
     }
     const bool changed = ctx->ds_upload_flag;
@@ -47,7 +59,7 @@ static void ds_clear_upload_flag(iolink_ds_ctx_t* ctx)
     ctx->upload_event_pending = false;
     ctx->upload_held = false;
     if (changed && (ctx->flag_persist != NULL)) {
-        ctx->flag_persist(ctx->flag_self, false);
+        ctx->flag_persist(*ctx->self_ref, false);
     }
 }
 
@@ -146,35 +158,41 @@ void iolink_ds_bind_workspace(iolink_ds_ctx_t* ctx, iolink_workspace_t* IOLINK_N
     /* 暂存缓冲只服务序列化/下载；持久化镜像在 bind_sources 之后加载。 */
 }
 
-void iolink_ds_init(iolink_ds_ctx_t* ctx)
+int iolink_ds_init(iolink_ds_ctx_t* ctx,
+                   iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE self_ref)
 {
+    /* 缺失的必需绑定在任何副作用（含清零）之前被拒绝。 */
+    if ((ctx == NULL) || (self_ref == NULL)) {
+        return IOLINK_RESULT_INVALID;
+    }
     if (!iolink_ctx_zero(ctx, sizeof(iolink_ds_ctx_t))) {
-        return;
+        return IOLINK_RESULT_INVALID;
     }
     ctx->state = IOLINK_DS_STATE_IDLE;
+    /* 清零后立即安装实例单元，之后不存在"已初始化但未绑定"的窗口。 */
+    ctx->self_ref = self_ref;
 #if IOLINK_WORKSPACE_EMBEDDED
     ds_attach_image(ctx, ctx->scratch, sizeof(ctx->scratch));
 #endif
+    return 0;
 }
 
-void iolink_ds_set_flag_persist(iolink_ds_ctx_t* ctx, iolink_ds_flag_persist_fn IOLINK_NULLABLE fn,
-                                iolink_app_t* IOLINK_NULLABLE self)
+void iolink_ds_set_flag_persist(iolink_ds_ctx_t* ctx, iolink_ds_flag_persist_fn IOLINK_NULLABLE fn)
 {
     if (ctx == NULL) {
         return;
     }
+    /* 实例单元复用 @ref iolink_ds_ctx_t::self_ref：标志通知与 OD 钩子看到
+     * 同一个权威值，不保留第二份可漂移的副本。 */
     ctx->flag_persist = fn;
-    ctx->flag_self = self;
 }
 
-void iolink_ds_bind_sources(iolink_ds_ctx_t* ctx, const iolink_od_app_t* IOLINK_NULLABLE app,
-                            iolink_app_t* IOLINK_NULLABLE self)
+void iolink_ds_bind_sources(iolink_ds_ctx_t* ctx, const iolink_od_app_t* IOLINK_NULLABLE app)
 {
     if (ctx == NULL) {
         return;
     }
     ctx->od_app = app;
-    ctx->self = self;
 }
 
 /** @brief 组合表项的值访问上下文。 */
@@ -182,7 +200,7 @@ static iolink_od_ctx_t ds_od_ctx(iolink_ds_ctx_t* ctx)
 {
     iolink_od_ctx_t od;
     od.app = ctx->od_app;
-    od.self = ctx->self;
+    od.self_ref = ctx->self_ref;
     return od;
 }
 
@@ -381,7 +399,7 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
 
     iolink_od_ctx_t od;
     od.app = ctx->od_app;
-    od.self = ctx->self;
+    od.self_ref = ctx->self_ref;
 
     /* 复位 DS 集合：它是主站可备份/恢复的参数集，也是库当前唯一持有的
        集合标记。纯应用持久化参数由应用自行复位。 */
@@ -480,7 +498,12 @@ int iolink_ds_apply_image(iolink_ds_ctx_t* ctx, const uint8_t* data, size_t len)
     /* 第一阶段：已知参数的无副作用预校验。必须在写入任何参数之前完成，
        这样一条非法记录不会留下"前面已生效、后面失败"的半恢复状态。 */
     {
-        iolink_app_t* IOLINK_NULLABLE hook_self = ctx->self;
+        if (!ds_has_binding(ctx)) {
+            /* 没有实例单元就无法把 validate 钩子交给应用：显式失败，
+             * 而不是用一个 NULL 目标把缺失折叠成"无实例"后继续写入。 */
+            return -1;
+        }
+        iolink_app_t* IOLINK_NULLABLE hook_self = *ctx->self_ref;
         pos = 0U;
         while (pos < len) {
             uint16_t index = (uint16_t) (((uint16_t) data[pos] << 8) | (uint16_t) data[pos + 1U]);
@@ -925,24 +948,27 @@ const iolink_od_entry_t* IOLINK_NULLABLE iolink_ds_param_entry(const iolink_ds_c
 
 void iolink_ds_request_upload(iolink_ds_ctx_t* ctx)
 {
-    if (ctx != NULL) {
-        ctx->ds_upload_flag = true;
-        if (ctx->flag_persist != NULL) {
-            ctx->flag_persist(ctx->flag_self, true);
-        }
-        /* 尺寸/校验和按当前参数集重建；没有独立的 DS 镜像需要落盘。 */
-        iolink_ds_refresh(ctx);
-        /* 该通知由设备泵在 ISDU 传输空闲后发布（10.4.2），
-           而不是在命令响应内部发布。Table 100：DS 锁生效时不发布
-           DS_UPLOAD_REQ，解锁后由 iolink_ds_apply_access_locks() 补发。 */
-        if ((ctx->access_locks & IOLINK_LOCK_DS) != 0U) {
-            ctx->upload_held = true;
-            ctx->upload_event_pending = false;
-        }
-        else {
-            ctx->upload_held = false;
-            ctx->upload_event_pending = true;
-        }
+    if (!ds_has_binding(ctx)) {
+        /* 未初始化：没有可标记的参数集，也没有可通知的实例。真正的缺失
+         * 由 iolink_ds_init() 在清零之前拒绝，因此这里不制造副作用。 */
+        return;
+    }
+    ctx->ds_upload_flag = true;
+    if (ctx->flag_persist != NULL) {
+        ctx->flag_persist(*ctx->self_ref, true);
+    }
+    /* 尺寸/校验和按当前参数集重建；没有独立的 DS 镜像需要落盘。 */
+    iolink_ds_refresh(ctx);
+    /* 该通知由设备泵在 ISDU 传输空闲后发布（10.4.2），
+       而不是在命令响应内部发布。Table 100：DS 锁生效时不发布
+       DS_UPLOAD_REQ，解锁后由 iolink_ds_apply_access_locks() 补发。 */
+    if ((ctx->access_locks & IOLINK_LOCK_DS) != 0U) {
+        ctx->upload_held = true;
+        ctx->upload_event_pending = false;
+    }
+    else {
+        ctx->upload_held = false;
+        ctx->upload_event_pending = true;
     }
 }
 

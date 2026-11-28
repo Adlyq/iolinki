@@ -35,6 +35,7 @@
 #include "iolinki/iolink.h"
 
 static uint64_t now_us;
+static iolink_app_t* const s_no_instance_cell = NULL;
 
 static uint64_t test_time_us(iolink_app_t* IOLINK_NULLABLE self)
 {
@@ -176,8 +177,8 @@ static void test_main_pass_cutpoint(void** state)
         .get_faults = poll_faults_publish,
     };
 
-    iolink_dll_init(&ctx.main, &ctx.isr, &phy);
-    test_clock(test_dll_main(&ctx))->time_us = test_time_us;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &s_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     test_dll_set_state(test_dll_main(&ctx), IOLINK_DLL_STATE_PREOPERATE);
     ctx.main.phy_mode = IOLINK_PHY_MODE_SDCI;
     ctx.main.enforce_timing = false;

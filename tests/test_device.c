@@ -268,17 +268,23 @@ static void test_device_binds_instance_context(void** state)
     will_return(mock_phy_init, 0);
     assert_int_equal(iolink_test_device_init(&dev, &stack, &app), IOLINK_DEVICE_INIT_OK);
 
-    /* 设备层必须把同一个实例指针交给时钟、ISDU 与 DS 的 OD 钩子；
-       否则 OD HANDLER 会收到 NULL 并回 0x11。 */
-    assert_ptr_equal(test_clock_const(test_dll_const(&dev.ctx))->self,
+    /* 设备层必须把同一个实例单元引用交给时钟、ISDU 与 DS 的 OD 钩子；
+       否则 OD HANDLER 会收到 NULL 并回 0x11。断言引用本身与其解引用值。 */
+    assert_ptr_equal(test_clock_const(test_dll_const(&dev.ctx))->self_ref, &app.self);
+    assert_ptr_equal(*test_clock_const(test_dll_const(&dev.ctx))->self_ref,
                      (iolink_app_t * IOLINK_NULLABLE) & sentinel);
-    assert_ptr_equal(test_dll_isdu(&dev.ctx)->od_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
-    assert_ptr_equal(test_dll(&dev.ctx)->ds.self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
+    assert_ptr_equal(test_dll_isdu(&dev.ctx)->od_self_ref, &app.self);
+    assert_ptr_equal(*test_dll_isdu(&dev.ctx)->od_self_ref,
+                     (iolink_app_t * IOLINK_NULLABLE) & sentinel);
+    assert_ptr_equal(test_dll(&dev.ctx)->ds.self_ref, &app.self);
+    assert_ptr_equal(*test_dll(&dev.ctx)->ds.self_ref, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
 #if IOLINK_FEATURE_DATA_STORAGE
-    assert_ptr_equal(test_dll(&dev.ctx)->ds.flag_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
+    /* flag 通知复用同一个单元引用，不再保留第二份可漂移的副本。 */
+    assert_null(test_dll(&dev.ctx)->ds.flag_persist);
 #endif
 #if IOLINK_FEATURE_EVENTS
-    assert_ptr_equal(test_events_ctx_const(test_dll_const(&dev.ctx))->clock->self,
+    assert_ptr_equal(test_events_ctx_const(test_dll_const(&dev.ctx))->clock->self_ref, &app.self);
+    assert_ptr_equal(*test_events_ctx_const(test_dll_const(&dev.ctx))->clock->self_ref,
                      (iolink_app_t * IOLINK_NULLABLE) & sentinel);
 #endif
 }
@@ -591,6 +597,367 @@ static void test_device_baudrate_is_compiled(void** state)
 #endif
 }
 
+/* -------------------------------------------------------------------------
+ * S12：单一实例单元与 device_get_od_ctx 的真实读写行为
+ * ------------------------------------------------------------------------- */
+
+/* 一个带 validate/on_change 的应用表项：值落在应用变量里。 */
+static uint16_t g_od_scalar;
+static unsigned g_od_validate_calls;
+static unsigned g_od_change_calls;
+
+static iolink_result_t device_od_validate(iolink_app_t* IOLINK_NULLABLE self,
+                                          const iolink_od_entry_t* entry, const uint8_t* data,
+                                          size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) data;
+    g_od_validate_calls++;
+    return iolink_result_ok((uint16_t) len);
+}
+
+static void device_od_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                             const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) data;
+    (void) len;
+    g_od_change_calls++;
+}
+
+static const iolink_od_entry_t k_device_od_entries[] = {
+    IOLINK_OD_SCALAR_STORAGE_EX(0x0200U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+                                IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
+                                7U, "DeviceOdScalar", &g_od_scalar, device_od_validate,
+                                device_od_change),
+};
+
+/* 成功后：访问器取得的视图能真实读写，并把钩子交给同一个应用实例单元。 */
+static void test_device_get_od_ctx_reads_and_writes_through_hooks(void** state)
+{
+    (void) state;
+    static int sentinel;
+    static iolink_device_app_t app = {.time_us = iolink_test_time_us};
+    iolink_stack_config_t stack = {0};
+    iolink_od_app_t od = {.entries = k_device_od_entries,
+                          .count = sizeof(k_device_od_entries) / sizeof(k_device_od_entries[0])};
+    iolink_test_device_t dev;
+
+    app.self = (iolink_app_t * IOLINK_NULLABLE) & sentinel;
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+    stack.pd_in_len = 0U;
+    stack.pd_out_len = 0U;
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init_with_od(&dev, &stack, &app, &od),
+                     IOLINK_DEVICE_INIT_OK);
+
+    iolink_od_ctx_t view = {0};
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), 0);
+    /* 引用指向设备的唯一本体单元，不是复制出来的值。 */
+    assert_ptr_equal(view.app, &od);
+    assert_ptr_equal(view.self_ref, &app.self);
+    assert_ptr_equal(*view.self_ref, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
+
+    const iolink_od_entry_t* entry = iolink_od_find(&od, 0x0200U, 0U);
+    assert_non_null(entry);
+
+    /* 真实读：默认值经表项编解码。 */
+    uint8_t buf[2] = {0U};
+    g_od_scalar = 7U;
+    const iolink_result_t read = iolink_od_read_value(&view, entry, 0U, buf, sizeof(buf));
+    assert_true(iolink_result_succeeded(read));
+    assert_int_equal(read.len, 2U);
+    assert_int_equal((buf[0] << 8) | buf[1], 7U);
+
+    /* 真实写：经 validate/on_change，值落到应用变量。 */
+    const uint8_t wire[2] = {0x12U, 0x34U};
+    g_od_validate_calls = 0U;
+    g_od_change_calls = 0U;
+    assert_true(iolink_result_succeeded(iolink_od_write_value(&view, entry, 0U, wire, 2U)));
+    assert_int_equal(g_od_validate_calls, 1U);
+    assert_int_equal(g_od_change_calls, 1U);
+    assert_int_equal(g_od_scalar, 0x1234U);
+
+    /* 钩子看到的是同一个应用实例单元（不是 NULL 也不是副本）。 */
+    assert_ptr_equal(view.self_ref, &app.self);
+}
+
+/* 失败契约：参数错误、未初始化上下文、无应用 OD 都必须清空 out。 */
+static void test_device_get_od_ctx_rejects_and_clears(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t ctx;
+    iolink_od_ctx_t view;
+
+    /* 参数错误。 */
+    (void) memset(&ctx, 0, sizeof(ctx));
+    (void) memset(&view, 0xA5, sizeof(view));
+    assert_int_equal(iolink_device_get_od_ctx(&ctx, TEST_NULL(iolink_od_ctx_t*)),
+                     IOLINK_RESULT_INVALID);
+    assert_int_equal(iolink_device_get_od_ctx(TEST_NULL(const iolink_device_ctx_t*), &view),
+                     IOLINK_RESULT_INVALID);
+    /* 未初始化（零初始化）上下文：可访问状态不存在。 */
+    (void) memset(&view, 0xA5, sizeof(view));
+    assert_int_equal(iolink_device_get_od_ctx(&ctx, &view), IOLINK_RESULT_INVALID);
+    assert_null(view.app);
+    assert_null(view.self_ref);
+
+    /* 初始化成功但没有应用 OD：声明式 NOT_HANDLED，仍清空 out。 */
+    static iolink_device_app_t app = {.time_us = iolink_test_time_us};
+    iolink_stack_config_t stack = {0};
+    iolink_device_ctx_t bare;
+    iolink_phy_api_t phy;
+    iolink_device_config_t cfg = make_device_config(&stack, &phy);
+    app.self = NULL;
+    cfg.app = &app;
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+    cfg.od = NULL; /* 本题场景：设备没有应用对象字典 */
+    will_return(mock_phy_init, 0);
+    phy.init = mock_phy_init;
+    assert_int_equal(iolink_device_init(&bare, &cfg), IOLINK_DEVICE_INIT_OK);
+    (void) memset(&view, 0xA5, sizeof(view));
+    assert_int_equal(iolink_device_get_od_ctx(&bare, &view), IOLINK_RESULT_NOT_HANDLED);
+    assert_null(view.app);
+    assert_null(view.self_ref);
+}
+
+/* 初始化失败（含成功后的失败重 init）必须撤销可访问状态。 */
+static void test_device_failed_init_revokes_accessible_state(void** state)
+{
+    (void) state;
+    static iolink_device_app_t app = {.time_us = iolink_test_time_us};
+    iolink_stack_config_t stack = {0};
+    iolink_od_app_t od = {.entries = k_device_od_entries, .count = 1U};
+    iolink_test_device_t dev;
+    iolink_od_ctx_t view;
+
+    app.self = NULL;
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init_with_od(&dev, &stack, &app, &od),
+                     IOLINK_DEVICE_INIT_OK);
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), 0);
+
+    /* 同一上下文上的失败重 init：错误配置被拒绝，旧可访问状态不得保留。 */
+    dev.cfg.app = NULL;
+    assert_int_equal(iolink_device_init(&dev.ctx, &dev.cfg), IOLINK_DEVICE_INIT_ERR_APP);
+    (void) memset(&view, 0xA5, sizeof(view));
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), IOLINK_RESULT_INVALID);
+    assert_null(view.app);
+    assert_null(view.self_ref);
+}
+
+/* 合法 *cell == NULL：回调收到 NULL，不是初始化失败。 */
+static void test_device_null_instance_cell_is_legal(void** state)
+{
+    (void) state;
+    static iolink_device_app_t app = {.self = NULL, .time_us = iolink_test_time_us};
+    iolink_stack_config_t stack = {0};
+    iolink_od_app_t od = {.entries = k_device_od_entries, .count = 1U};
+    iolink_test_device_t dev;
+    iolink_od_ctx_t view;
+
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init_with_od(&dev, &stack, &app, &od),
+                     IOLINK_DEVICE_INIT_OK);
+
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), 0);
+    /* 引用存在、目标为 NULL：明确的"无实例"，不是缺失绑定。 */
+    assert_ptr_equal(view.self_ref, &app.self);
+    assert_null(*view.self_ref);
+}
+
+/* 两个设备实例各有自己的应用单元引用：clock 与 OD 钩子不得串用。 */
+static uint16_t g_od_pair_a;
+static uint16_t g_od_pair_b;
+static iolink_app_t* IOLINK_NULLABLE g_od_hook_cell_a;
+static iolink_app_t* IOLINK_NULLABLE g_od_hook_cell_b;
+
+/* 每个实例自己的时钟钩子：记录收到的单元，并返回单调递增的时间。 */
+static iolink_app_t* IOLINK_NULLABLE g_clock_cell_a;
+static iolink_app_t* IOLINK_NULLABLE g_clock_cell_b;
+static unsigned g_clock_calls_a;
+static unsigned g_clock_calls_b;
+static uint64_t g_clock_us;
+
+static uint64_t pair_clock_a(iolink_app_t* IOLINK_NULLABLE self)
+{
+    g_clock_cell_a = self;
+    g_clock_calls_a++;
+    g_clock_us += 1000U;
+    return g_clock_us;
+}
+
+static uint64_t pair_clock_b(iolink_app_t* IOLINK_NULLABLE self)
+{
+    g_clock_cell_b = self;
+    g_clock_calls_b++;
+    g_clock_us += 1000U;
+    return g_clock_us;
+}
+
+static iolink_result_t pair_read_a(iolink_app_t* IOLINK_NULLABLE self,
+                                   const iolink_od_entry_t* entry, uint8_t* out, size_t cap)
+{
+    g_od_hook_cell_a = self;
+    return iolink_od_encode(entry, g_od_pair_a, out, cap);
+}
+
+static iolink_result_t pair_read_b(iolink_app_t* IOLINK_NULLABLE self,
+                                   const iolink_od_entry_t* entry, uint8_t* out, size_t cap)
+{
+    g_od_hook_cell_b = self;
+    return iolink_od_encode(entry, g_od_pair_b, out, cap);
+}
+
+static const iolink_od_entry_t k_pair_entries_a[] = {
+    IOLINK_OD_SCALAR_HANDLER(0x0210U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RO,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             "PairA", pair_read_a, NULL),
+};
+static const iolink_od_entry_t k_pair_entries_b[] = {
+    IOLINK_OD_SCALAR_HANDLER(0x0211U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RO,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             "PairB", pair_read_b, NULL),
+};
+
+static void test_device_two_instances_do_not_cross(void** state)
+{
+    (void) state;
+    static int cell_a;
+    static int cell_b;
+    static iolink_device_app_t app_a = {.time_us = iolink_test_time_us};
+    static iolink_device_app_t app_b = {.time_us = iolink_test_time_us};
+    iolink_od_app_t od_a = {.entries = k_pair_entries_a, .count = 1U};
+    iolink_od_app_t od_b = {.entries = k_pair_entries_b, .count = 1U};
+    iolink_stack_config_t stack_a = {0};
+    iolink_stack_config_t stack_b = {0};
+    iolink_test_device_t dev_a;
+    iolink_test_device_t dev_b;
+
+    app_a.self = (iolink_app_t * IOLINK_NULLABLE) & cell_a;
+    app_b.self = (iolink_app_t * IOLINK_NULLABLE) & cell_b;
+    app_a.time_us = pair_clock_a;
+    app_b.time_us = pair_clock_b;
+    stack_a.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack_a.od_width = 1U;
+    stack_b.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack_b.od_width = 1U;
+
+    g_clock_cell_a = NULL;
+    g_clock_cell_b = NULL;
+    g_clock_calls_a = 0U;
+    g_clock_calls_b = 0U;
+    g_clock_us = 1000000U;
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init_with_od(&dev_a, &stack_a, &app_a, &od_a),
+                     IOLINK_DEVICE_INIT_OK);
+    assert_int_equal(iolink_test_device_init_with_od(&dev_b, &stack_b, &app_b, &od_b),
+                     IOLINK_DEVICE_INIT_OK);
+
+    /* 每个实例的 clock 与 OD 引用指向各自的单元。 */
+    assert_ptr_equal(test_clock_const(test_dll_const(&dev_a.ctx))->self_ref, &app_a.self);
+    assert_ptr_equal(test_clock_const(test_dll_const(&dev_b.ctx))->self_ref, &app_b.self);
+    assert_ptr_not_equal(test_clock_const(test_dll_const(&dev_a.ctx))->self_ref,
+                         test_clock_const(test_dll_const(&dev_b.ctx))->self_ref);
+
+    /* 真实触发两个 clock：初始化已调用过各自回调，这里再驱动一次主泵。 */
+    assert_true(g_clock_calls_a > 0U);
+    assert_true(g_clock_calls_b > 0U);
+    assert_ptr_equal(g_clock_cell_a, (iolink_app_t * IOLINK_NULLABLE) & cell_a);
+    assert_ptr_equal(g_clock_cell_b, (iolink_app_t * IOLINK_NULLABLE) & cell_b);
+
+    const unsigned calls_a = g_clock_calls_a;
+    const unsigned calls_b = g_clock_calls_b;
+    (void) iolink_device_process(&dev_a.ctx);
+    /* A 的主泵只经由 A 的钩子取时，B 的计数不动。 */
+    assert_true(g_clock_calls_a > calls_a);
+    assert_int_equal(g_clock_calls_b, calls_b);
+    (void) iolink_device_process(&dev_b.ctx);
+    assert_true(g_clock_calls_b > calls_b);
+    assert_ptr_equal(g_clock_cell_a, (iolink_app_t * IOLINK_NULLABLE) & cell_a);
+    assert_ptr_equal(g_clock_cell_b, (iolink_app_t * IOLINK_NULLABLE) & cell_b);
+
+    /* 交错调用：钩子收到的实例必须是各自表所属的那个单元。 */
+    g_od_pair_a = 0xAAAAU;
+    g_od_pair_b = 0xBBBBU;
+    g_od_hook_cell_a = NULL;
+    g_od_hook_cell_b = NULL;
+    iolink_od_ctx_t view_a = {0};
+    iolink_od_ctx_t view_b = {0};
+    uint8_t out_a[2] = {0U};
+    uint8_t out_b[2] = {0U};
+    assert_int_equal(iolink_device_get_od_ctx(&dev_a.ctx, &view_a), 0);
+    assert_int_equal(iolink_device_get_od_ctx(&dev_b.ctx, &view_b), 0);
+
+    const iolink_od_entry_t* entry_a = iolink_od_find(&od_a, 0x0210U, 0U);
+    const iolink_od_entry_t* entry_b = iolink_od_find(&od_b, 0x0211U, 0U);
+    assert_non_null(entry_a);
+    assert_non_null(entry_b);
+
+    /* 交替次序：A、B、A、B —— 任一次都不得读到对方的单元或值。 */
+    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_a, entry_a, 0U, out_a, 2U)));
+    assert_ptr_equal(g_od_hook_cell_a, (iolink_app_t * IOLINK_NULLABLE) & cell_a);
+    assert_int_equal((out_a[0] << 8) | out_a[1], 0xAAAAU);
+
+    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_b, entry_b, 0U, out_b, 2U)));
+    assert_ptr_equal(g_od_hook_cell_b, (iolink_app_t * IOLINK_NULLABLE) & cell_b);
+    assert_int_equal((out_b[0] << 8) | out_b[1], 0xBBBBU);
+
+    g_od_pair_a = 0x1111U;
+    g_od_pair_b = 0x2222U;
+    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_a, entry_a, 0U, out_a, 2U)));
+    assert_ptr_equal(g_od_hook_cell_a, (iolink_app_t * IOLINK_NULLABLE) & cell_a);
+    assert_int_equal((out_a[0] << 8) | out_a[1], 0x1111U);
+
+    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_b, entry_b, 0U, out_b, 2U)));
+    assert_ptr_equal(g_od_hook_cell_b, (iolink_app_t * IOLINK_NULLABLE) & cell_b);
+    assert_int_equal((out_b[0] << 8) | out_b[1], 0x2222U);
+}
+
+/* 公开入口的 config == NULL 也必须撤销上一次成功 init 的可访问状态：
+ * 它不能因为"取不到 workspace"就提前 return 绕开内部撤销。 */
+static void test_device_init_public_null_config_revokes_state(void** state)
+{
+    (void) state;
+    static iolink_device_app_t app = {.time_us = iolink_test_time_us};
+    iolink_stack_config_t stack = {0};
+    iolink_od_app_t od = {.entries = k_device_od_entries, .count = 1U};
+    iolink_test_device_t dev;
+    iolink_od_ctx_t view;
+
+    app.self = NULL;
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init_with_od(&dev, &stack, &app, &od),
+                     IOLINK_DEVICE_INIT_OK);
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), 0);
+
+    /* 公开入口、config 直接为 NULL。 */
+    assert_int_equal(iolink_device_init(&dev.ctx, TEST_NULL(const iolink_device_config_t*)),
+                     IOLINK_DEVICE_INIT_ERR_NULL);
+    (void) memset(&view, 0xA5, sizeof(view));
+    assert_int_equal(iolink_device_get_od_ctx(&dev.ctx, &view), IOLINK_RESULT_INVALID);
+    assert_null(view.app);
+    assert_null(view.self_ref);
+    /* 这既不是 PHY 失败也不是残留的旧驱动码。 */
+    assert_int_equal(iolink_device_get_phy_error(&dev.ctx), 0);
+}
+
 /* 初始化时即建立 DS 镜像和校验和，即使没有已持久化的镜像也是如此，
  * 因此 Data_Storage_Size (0x0003/3) 与
  * Parameter_Checksum (0x0003/4) 在首次上传之前就已有效。 */
@@ -723,6 +1090,12 @@ int main(void)
         cmocka_unit_test(test_device_od_width_required),
         cmocka_unit_test(test_device_init_builds_ds_image),
         cmocka_unit_test(test_device_process_pumps_events),
+        cmocka_unit_test(test_device_get_od_ctx_reads_and_writes_through_hooks),
+        cmocka_unit_test(test_device_get_od_ctx_rejects_and_clears),
+        cmocka_unit_test(test_device_failed_init_revokes_accessible_state),
+        cmocka_unit_test(test_device_null_instance_cell_is_legal),
+        cmocka_unit_test(test_device_two_instances_do_not_cross),
+        cmocka_unit_test(test_device_init_public_null_config_revokes_state),
     };
     return cmocka_run_group_tests(tests, group_setup, group_teardown);
 }

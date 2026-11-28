@@ -179,7 +179,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         abort();
     }
 
-    iolink_od_ctx_t ctx = {.app = &k_app, .self = NULL};
+    iolink_app_t* cell = NULL;
+    iolink_od_ctx_t ctx = {.app = &k_app, .self_ref = &cell};
     (void) iolink_od_read_value(&ctx, entry, subindex, out, sizeof(out));
     (void) iolink_od_write_value(&ctx, entry, subindex, value, len);
     (void) iolink_od_restore_value(&ctx, entry, subindex, value, len);

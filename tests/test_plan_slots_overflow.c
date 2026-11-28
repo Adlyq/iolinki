@@ -27,12 +27,21 @@
 
 static const iolink_phy_api_t s_phy = {.self = NULL};
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
+static uint64_t plan_time_us(iolink_app_t* IOLINK_NULLABLE self)
+{
+    (void) self;
+    return 0U;
+}
+
 static void test_plan_slot_overflow_is_counted(void** state)
 {
     (void) state;
     iolink_dll_ctx_t ctx;
     (void) memset(&ctx, 0, sizeof(ctx));
-    iolink_dll_init(&ctx.main, &ctx.isr, &s_phy);
+    const iolink_clock_t clock = {.time_us = plan_time_us, .self_ref = &s_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &s_phy, &clock), IOLINK_DLL_INIT_OK);
 
     test_dll_set_state(test_dll_main(&ctx), IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(test_dll_main(&ctx), IOLINK_M_SEQ_TYPE_2_V);

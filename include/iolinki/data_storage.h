@@ -60,7 +60,8 @@ typedef enum
  *
  * 标志变化时由库调用；应用把它写进自己的 NVM。NULL 表示 RAM-only。
  *
- * @param self 应用上下文（设备层传 `iolink_device_app_t::self`）。
+ * @param self 应用实例指针（由 `iolink_ds_ctx_t::self_ref` 单元解引用得到，
+ *             可为 NULL）。
  * @param flag 新的标志值。
  */
 typedef void (*iolink_ds_flag_persist_fn)(iolink_app_t* IOLINK_NULLABLE self, bool flag);
@@ -82,8 +83,9 @@ typedef struct iolink_ds_ctx
     bool upload_held;                              /**< 标志已置位，但 DS 锁阻止了事件发布 */
     uint16_t access_locks; /**< 最近一次看到的 DeviceAccessLocks（索引 0x000C） */
     iolink_ds_flag_persist_fn IOLINK_NULLABLE flag_persist; /**< 标志变化通知（可为 NULL）。 */
-    iolink_app_t* IOLINK_NULLABLE flag_self; /**< 传给 @ref flag_persist 的上下文。 */
-    iolink_app_t* IOLINK_NULLABLE self;      /**< 传给 OD 钩子/后端的应用上下文。 */
+    iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE
+        self_ref; /**< 应用实例单元的引用（OD 钩子、后端与 @ref flag_persist 共用）。
+                       NULL = 缺失绑定；目标 NULL = 声明无实例。 */
     /* 镜像不再常驻状态结构。序列化交给工作区中的暂存缓冲（上传可
      * 直接流式写入调用方缓冲），这里只保留指针与容量。 */
     uint8_t* IOLINK_NULLABLE image;               /**< 序列化/下载暂存缓冲（解绑时为 NULL） */
@@ -136,11 +138,20 @@ static inline void iolink_ds_apply_access_locks(iolink_ds_ctx_t* IOLINK_NULLABLE
 }
 
 /**
- * @brief 初始化数据存储引擎
+ * @brief 初始化数据存储引擎，并安装必需的实例单元引用。
  *
- * @param ctx 要初始化的 DS 上下文
+ * 清零上下文后**立即**安装 @p self_ref，中间不产生可用状态。
+ *
+ * @param ctx      要初始化的 DS 上下文
+ * @param self_ref 应用实例单元的引用（必须比 ctx 存活更久）。`NULL` 是缺失：
+ *                 初始化被拒绝；`*self_ref == NULL` 是声明允许的无实例值。
+ *                 设备层传 `&config->app->self`，因此 OD 钩子、后端与
+ *                 `ds_flag_persist` 都看到同一权威单元。
+ * @return 0 成功；`IOLINK_RESULT_INVALID` 表示 @p ctx 或 @p self_ref 为 NULL
+ *         （此时上下文保持不变）。
  */
-void iolink_ds_init(iolink_ds_ctx_t* ctx);
+int iolink_ds_init(iolink_ds_ctx_t* ctx,
+                   iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE self_ref);
 
 /**
  * @brief 绑定外部工作区。
@@ -187,7 +198,7 @@ int iolink_ds_serialize(iolink_ds_ctx_t* ctx, uint8_t* IOLINK_NULLABLE out, size
 void iolink_ds_refresh(iolink_ds_ctx_t* ctx);
 
 /**
- * @brief 绑定 DS 的参数来源。
+ * @brief 绑定 DS 的参数来源表。
  *
  * DS 的参数集合与值访问都来自对象字典：应用表 @p app 中 storage 为
  * `IOLINK_OD_STORAGE_DS` 的项自动进入集合，值由表项后端提供（三个标签
@@ -195,11 +206,13 @@ void iolink_ds_refresh(iolink_ds_ctx_t* ctx);
  *
  * 集合顺序固定为"标准表在前，应用表按表序"，不接受显式描述符列表。
  *
+ * 实例单元不在这里绑定：它由 @ref iolink_ds_init 安装一次，本函数只换表。
+ * 这样两张来源不能各自漂移出不同的应用实例。
+ *
  * @param ctx DS 上下文
  * @param app 应用 OD 表（可为 NULL，表示没有 DS 参数）
  */
-void iolink_ds_bind_sources(iolink_ds_ctx_t* ctx, const iolink_od_app_t* IOLINK_NULLABLE app,
-                            iolink_app_t* IOLINK_NULLABLE self);
+void iolink_ds_bind_sources(iolink_ds_ctx_t* ctx, const iolink_od_app_t* IOLINK_NULLABLE app);
 
 /**
  * @brief 计算参数块的标准 32 位校验和（Fletcher-32）

@@ -216,11 +216,11 @@ static void feed_process_read(void)
     g_frame_ready = 1U;
 }
 
-static void init_ctx(iolink_dll_ctx_t* dll)
+static void init_ctx(iolink_dll_ctx_t* dll, iolink_app_t* const * cell)
 {
     g_phy.self = (iolink_app_t * IOLINK_NULLABLE) dll;
-    iolink_dll_init(&dll->main, &dll->isr, &g_phy);
-    test_clock(test_dll_main(dll))->time_us = test_time_us;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&dll->main, &dll->isr, &g_phy, &clock), IOLINK_DLL_INIT_OK);
     dll->main.phy_mode = IOLINK_PHY_MODE_SDCI;
     test_dll_set_state(test_dll_main(dll), IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(test_dll_main(dll), IOLINK_M_SEQ_TYPE_2_V);
@@ -243,7 +243,8 @@ static void test_busy_defers_eager_reply(void** state)
     (void) state;
     iolink_dll_ctx_t dll;
 
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
     iolink_dll_main_t* const main = test_dll_main(&dll);
     g_line_busy = 1U;
     feed_process_read();
@@ -276,7 +277,8 @@ static void test_lease_released_when_line_free(void** state)
     (void) state;
     iolink_dll_ctx_t dll;
 
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
     iolink_dll_main_t* const main = test_dll_main(&dll);
     feed_process_read();
 

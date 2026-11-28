@@ -47,8 +47,9 @@ static void test_messages_are_compiled_out(void** state)
 {
     (void) state;
     iolink_log_sink_t sink;
+    iolink_app_t* cell = NULL;
     /* 运行时阈值开到最大：若消息还在，它一定会被转发。 */
-    iolink_log_sink_init(&sink, counting_write, NULL, IOLINK_LOG_LEVEL_DEBUG);
+    assert_int_equal(iolink_log_sink_init(&sink, counting_write, &cell, IOLINK_LOG_LEVEL_DEBUG), 0);
 
     /* 参数函数本身是活的：先直接调一次，后面的断言才有判别力。 */
     assert_int_equal(evaluated(), 1);

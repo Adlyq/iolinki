@@ -5,6 +5,7 @@
 #include <cmocka.h>
 #include "dll_access.h"
 static uint64_t now;
+static iolink_app_t* const s_dll_no_instance_cell = NULL;
 static int wake_pending;
 static uint64_t test_time_us(iolink_app_t* IOLINK_NULLABLE self)
 {
@@ -25,8 +26,8 @@ static void test_t_dsio_deadline_survives_ms_rollover(void** state)
     (void) state;
     const iolink_phy_api_t phy = {.detect_wakeup = wake};
     iolink_dll_ctx_t ctx;
-    iolink_dll_init(&ctx.main, &ctx.isr, &phy);
-    test_clock(test_dll_main(&ctx))->time_us = test_time_us;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &s_dll_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     now = ((uint64_t) UINT32_MAX - 100U) * 1000U;
     wake_pending = 1;
     iolink_dll_process(&ctx.main);
@@ -50,8 +51,8 @@ static void test_t_fbd_deadline_expires_in_fallback(void** state)
     (void) state;
     const iolink_phy_api_t phy = {.detect_wakeup = wake};
     iolink_dll_ctx_t ctx;
-    iolink_dll_init(&ctx.main, &ctx.isr, &phy);
-    test_clock(test_dll_main(&ctx))->time_us = test_time_us;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &s_dll_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&ctx.main, &ctx.isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     now = ((uint64_t) UINT32_MAX - 100U) * 1000U;
 
     test_dll_set_state(test_dll_main(&ctx), IOLINK_DLL_STATE_FALLBACK);

@@ -34,6 +34,8 @@
 
 static iolink_test_env_t g_od_env;
 
+static iolink_app_t* const s_od_no_instance_cell = NULL;
+
 static int od_setup(void** state)
 {
     (void) state;
@@ -111,15 +113,16 @@ static void test_od_single_entry_parameter(void** state)
     iolink_od_app_t app;
     single_cell_t cell = {.value = 42U};
     uint8_t buf[8] = {0U};
+    iolink_app_t* app_cell = (iolink_app_t*) &cell;
 
     test_env_init(&g_od_env, NULL);
     test_env_reset_params(&g_od_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &app_cell), 0);
     test_isdu_bind_params(&ctx, &g_od_env);
 
     app.entries = k_single_entry;
     app.count = sizeof(k_single_entry) / sizeof(k_single_entry[0]);
-    iolink_isdu_bind_od(&ctx, &app, (iolink_app_t * IOLINK_NULLABLE) & cell);
+    iolink_isdu_bind_od(&ctx, &app);
 
     /* 表项默认值经 od_default 解析，与应用初值一致；应用后端读出同一值。 */
     assert_int_equal(cell.value, 42U);
@@ -161,12 +164,13 @@ static void test_od_switching_sensor(void** state)
     uint8_t buf[8] = {0U};
 
     switching_sensor_init(&sensor);
+    iolink_app_t* sensor_cell = (iolink_app_t*) &sensor;
     test_env_init(&g_od_env, NULL);
     test_env_reset_params(&g_od_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &sensor_cell), 0);
     test_isdu_bind_params(&ctx, &g_od_env);
     switching_sensor_od_init(&app);
-    iolink_isdu_bind_od(&ctx, &app, (iolink_app_t * IOLINK_NULLABLE) & sensor);
+    iolink_isdu_bind_od(&ctx, &app);
 
     /* 表项默认值与应用初值一致，并据此读出。 */
     const iolink_od_entry_t* threshold_entry =
@@ -215,7 +219,8 @@ static void test_od_switching_sensor(void** state)
 
     /* OD 层自己也守住 max_subindex：直接调用值层（不经 ISDU）同样拒绝。 */
     const iolink_od_entry_t* threshold = iolink_od_find(&app, SWITCHING_SENSOR_IDX_THRESHOLD, 0U);
-    iolink_od_ctx_t od = {.app = &app, .self = (iolink_app_t * IOLINK_NULLABLE) & sensor};
+    iolink_app_t* od_cell = (iolink_app_t * IOLINK_NULLABLE) & sensor;
+    iolink_od_ctx_t od = {.app = &app, .self_ref = &od_cell};
     assert_non_null(threshold);
     assert_int_equal(iolink_od_read_value(&od, threshold, 1U, buf, sizeof(buf)).code,
                      IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
@@ -421,17 +426,19 @@ static void test_od_value_layer_edges(void** state)
     assert_int_equal(iolink_od_default(octet, buf, 3U).code, IOLINK_RESULT_INVALID);
 
     /* read_value：空参数、缺应用表、缺 read、后端失败、线长不符、超出容量。 */
-    iolink_od_ctx_t ctx = {0};
+    iolink_app_t* no_cell = (iolink_app_t * IOLINK_NULLABLE) NULL;
+    iolink_od_ctx_t ctx = {.self_ref = &no_cell};
     assert_int_equal(
         iolink_od_read_value(TEST_NULL(const iolink_od_ctx_t*), scalar, 0U, buf, sizeof(buf)).code,
         IOLINK_RESULT_INVALID);
     assert_int_equal(iolink_od_read_value(&ctx, scalar, 0U, buf, sizeof(buf)).code,
                      IOLINK_RESULT_NOT_HANDLED); /* HANDLER 但 app == NULL */
     single_cell_t read_cell = {.value = 0U};
-    iolink_od_ctx_t handler_ctx = {0};
+    iolink_od_ctx_t handler_ctx = {.self_ref = &no_cell};
     iolink_od_app_t app_cell = {.entries = k_single_entry, .count = 1U};
+    iolink_app_t* read_cell_ref = (iolink_app_t * IOLINK_NULLABLE) & read_cell;
     handler_ctx.app = &app_cell;
-    handler_ctx.self = (iolink_app_t * IOLINK_NULLABLE) & read_cell;
+    handler_ctx.self_ref = &read_cell_ref;
     assert_int_equal(
         iolink_od_read_value(&handler_ctx, &k_no_read_entry[0], 0U, buf, sizeof(buf)).code,
         IOLINK_RESULT_NOT_HANDLED);
@@ -459,7 +466,7 @@ static void test_od_value_layer_edges(void** state)
     assert_int_equal(iolink_od_write_value(&ctx, &k_trigger_no_hook[0], 0U, &one, 1U).code,
                      IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL);
 
-    iolink_od_ctx_t no_app = {0};
+    iolink_od_ctx_t no_app = {.self_ref = &no_cell};
     const uint8_t two_bytes[2] = {0U, 1U};
     assert_int_equal(iolink_od_write_value(&no_app, scalar, 0U, two_bytes, 2U).code,
                      IOLINK_RESULT_NOT_HANDLED);
@@ -468,11 +475,68 @@ static void test_od_value_layer_edges(void** state)
     iolink_od_app_t app = {0};
     app.entries = k_change_entry;
     app.count = 1U;
-    iolink_od_ctx_t change_ctx = {.app = &app, .self = (iolink_app_t * IOLINK_NULLABLE) & cell};
+    iolink_app_t* change_cell = (iolink_app_t * IOLINK_NULLABLE) & cell;
+    iolink_od_ctx_t change_ctx = {.app = &app, .self_ref = &change_cell};
     g_od_change_calls = 0;
     assert_true(iolink_result_succeeded(
         iolink_od_write_value(&change_ctx, &k_change_entry[0], 0U, &one, 1U)));
     assert_int_equal(g_od_change_calls, 1);
+}
+
+static void test_od_value_layer_missing_self_ref(void** state)
+{
+    (void) state;
+    static uint16_t value = 1U;
+    static const iolink_od_entry_t entries[] = {
+        IOLINK_OD_SCALAR_STORAGE_EX(0x0230U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
+                                    0xFFFFU, 0U, "MissingSelfRef", &value, NULL, track_change),
+    };
+    const iolink_od_app_t app = {.entries = entries, .count = 1U};
+    const iolink_od_ctx_t ctx = {.app = &app, .self_ref = NULL};
+    const uint8_t wire[2] = {0x00U, 0x02U};
+    uint8_t out[2] = {0xA5U, 0x5AU};
+
+    g_od_change_calls = 0;
+    assert_int_equal(iolink_od_read_value(&ctx, &entries[0], 0U, out, sizeof(out)).code,
+                     IOLINK_RESULT_INVALID);
+    assert_int_equal(iolink_od_write_value(&ctx, &entries[0], 0U, wire, sizeof(wire)).code,
+                     IOLINK_RESULT_INVALID);
+    assert_int_equal(iolink_od_restore_value(&ctx, &entries[0], 0U, wire, sizeof(wire)).code,
+                     IOLINK_RESULT_INVALID);
+    assert_int_equal(out[0], 0xA5U);
+    assert_int_equal(out[1], 0x5AU);
+    assert_int_equal(value, 1U);
+    assert_int_equal(g_od_change_calls, 0);
+}
+
+static void test_od_value_layer_null_cell(void** state)
+{
+    (void) state;
+    static uint16_t value = 0U;
+    static const iolink_od_entry_t entries[] = {
+        IOLINK_OD_SCALAR_STORAGE_EX(0x0231U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
+                                    0xFFFFU, 0U, "NullSelfStorage", &value, NULL, track_change),
+    };
+    const iolink_od_app_t app = {.entries = entries, .count = 1U};
+    iolink_app_t* cell = NULL;
+    const iolink_od_ctx_t ctx = {.app = &app, .self_ref = &cell};
+    const uint8_t wire[2] = {0x00U, 0x07U};
+    uint8_t out[2] = {0U};
+
+    g_od_change_calls = 0;
+    assert_true(
+        iolink_result_succeeded(iolink_od_write_value(&ctx, &entries[0], 0U, wire, sizeof(wire))));
+    assert_int_equal(value, 7U);
+    assert_int_equal(g_od_change_calls, 1);
+    assert_true(
+        iolink_result_succeeded(iolink_od_read_value(&ctx, &entries[0], 0U, out, sizeof(out))));
+    assert_memory_equal(out, wire, sizeof(wire));
+    value = 0x1234U;
+    assert_true(iolink_result_succeeded(
+        iolink_od_restore_value(&ctx, &entries[0], 0U, wire, sizeof(wire))));
+    assert_int_equal(value, 7U);
 }
 
 /* -------------------------------------------------------------------------
@@ -567,13 +631,13 @@ static void test_od_index_domain_routing(void** state)
     (void) memset(&dev, 0, sizeof(dev));
     test_env_init(&g_od_env, NULL);
     test_env_reset_params(&g_od_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_od_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_od_env);
     ctx.dll_ctx = test_dll(&dev);
 
     app.entries = k_shadow_entries;
     app.count = sizeof(k_shadow_entries) / sizeof(k_shadow_entries[0]);
-    iolink_isdu_bind_od(&ctx, &app, NULL);
+    iolink_isdu_bind_od(&ctx, &app);
 
     /* 规范索引 0x0024 由标准表提供，应用表不能遮蔽。 */
     assert_int_equal(od_read(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, buf, sizeof(buf)), 1);
@@ -607,7 +671,7 @@ static void test_od_device_specific_fallback(void** state)
 
     test_env_init(&g_od_env, NULL);
     test_env_reset_params(&g_od_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_od_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_od_env);
     ctx.dll_ctx = test_dll(&dev);
 
@@ -677,11 +741,12 @@ static void test_od_truncated_requests_never_execute(void** state)
     for (size_t vector = 0; vector < vectors; vector++) {
         iolink_isdu_ctx_t ctx;
         iolink_od_app_t app = {.entries = entries, .count = 1U};
+        iolink_app_t* target_cell = (iolink_app_t*) &target;
         test_env_init(&g_od_env, NULL);
         test_env_reset_params(&g_od_env);
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &target_cell), 0);
         test_isdu_bind_params(&ctx, &g_od_env);
-        iolink_isdu_bind_od(&ctx, &app, (iolink_app_t * IOLINK_NULLABLE) & target);
+        iolink_isdu_bind_od(&ctx, &app);
 
         const size_t length = (size_t) (requests[vector][0] & 0x0FU);
         for (size_t i = 0; i < length; i++) {
@@ -705,11 +770,12 @@ static void test_od_truncated_requests_never_execute(void** state)
     iolink_od_app_t app = {.entries = entries, .count = 1U};
     uint8_t buf[4] = {0U};
     const uint8_t wire[2] = {0x00U, 0x07U};
+    iolink_app_t* target_cell = (iolink_app_t*) &target;
     test_env_init(&g_od_env, NULL);
     test_env_reset_params(&g_od_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &target_cell), 0);
     test_isdu_bind_params(&ctx, &g_od_env);
-    iolink_isdu_bind_od(&ctx, &app, (iolink_app_t * IOLINK_NULLABLE) & target);
+    iolink_isdu_bind_od(&ctx, &app);
     assert_int_equal(od_write(&ctx, 0x0200U, 0U, wire, 2U, buf, sizeof(buf)), 0);
     assert_int_equal(target, 0x0007U);
     assert_int_equal(g_truncated_changes, 1);
@@ -726,7 +792,8 @@ static void test_od_storage_scalar_round_trip(void** state)
                                  0U, "StorageScalar", &value),
     };
     iolink_od_app_t app = {.entries = entries, .count = 1U};
-    iolink_od_ctx_t ctx = {.app = &app};
+    iolink_app_t* cell = NULL;
+    iolink_od_ctx_t ctx = {.app = &app, .self_ref = &cell};
     const uint8_t wire[2] = {0x12U, 0x34U};
     uint8_t out[2] = {0U};
 
@@ -759,7 +826,8 @@ static void test_od_storage_string_round_trip(void** state)
                                 IOLINK_OD_STORAGE_VOLATILE, 8U, "StorageString", buffer, &length),
     };
     iolink_od_app_t app = {.entries = entries, .count = 1U};
-    iolink_od_ctx_t ctx = {.app = &app};
+    iolink_app_t* cell = NULL;
+    iolink_od_ctx_t ctx = {.app = &app, .self_ref = &cell};
     const uint8_t wire[3] = {'A', 'B', 'C'};
     uint8_t out[8] = {0U};
 
@@ -841,7 +909,8 @@ static void test_od_write_hook_semantics(void** state)
                                     IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
                                     "TriggerOnlyHook", &trigger_value, NULL, counting_change),
     };
-    iolink_od_ctx_t ctx = {0};
+    iolink_app_t* cell = NULL;
+    iolink_od_ctx_t ctx = {.self_ref = &cell};
     const uint8_t wire[2] = {0x00U, 0x07U};
     const uint8_t one = 1U;
 
@@ -932,7 +1001,8 @@ static void test_od_restore_value_paths(void** state)
     test_env_init(&g_od_env, NULL);
     test_env_reset_params(&g_od_env);
     iolink_od_app_t app = {.entries = entries, .count = 4U};
-    iolink_od_ctx_t ctx = {.app = &app, .self = (iolink_app_t * IOLINK_NULLABLE) & handler_value};
+    iolink_app_t* handler_cell = (iolink_app_t * IOLINK_NULLABLE) & handler_value;
+    iolink_od_ctx_t ctx = {.app = &app, .self_ref = &handler_cell};
     const uint8_t wire[2] = {0x12U, 0x34U};
     const uint8_t too_long[5] = {0U};
     uint8_t tag_out[4] = {0U};
@@ -1030,7 +1100,8 @@ static void test_od_storage_backend_edges(void** state)
          .name = "BadCodec"},
     };
     iolink_od_app_t app = {.entries = entries, .count = 4U};
-    iolink_od_ctx_t ctx = {.app = &app};
+    iolink_app_t* cell = NULL;
+    iolink_od_ctx_t ctx = {.app = &app, .self_ref = &cell};
     uint8_t out[8] = {0U};
     const uint8_t wire[2] = {0x00U, 0x07U};
 
@@ -1100,9 +1171,8 @@ static void test_od_reset_without_hook_succeeds(void** state)
     uint8_t buf[8] = {0U};
 
     test_env_init(&g_od_env, NULL);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_od_no_instance_cell), 0);
     ctx.od = &app;
-    ctx.od_self = NULL;
     ctx.device_info = test_env_info(&g_od_env);
 
     const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
@@ -1125,11 +1195,11 @@ static void test_od_reset_hook_receives_self_and_table(void** state)
 
     (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
     g_reset_probe.result = iolink_result_ok(0U);
+    iolink_app_t* state_cell = (iolink_app_t*) &app_state;
 
     test_env_init(&g_od_env, NULL);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &state_cell), 0);
     ctx.od = &app;
-    ctx.od_self = (iolink_app_t*) &app_state;
     ctx.device_info = test_env_info(&g_od_env);
 
     const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
@@ -1156,10 +1226,9 @@ static void test_od_reset_hook_failure_rejects_factory_reset(void** state)
     g_reset_probe.result = iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
 
     test_env_init(&g_od_env, NULL);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_od_no_instance_cell), 0);
     /* 用本用例自己的表（带钩子），不用环境里那张。 */
     ctx.od = &app;
-    ctx.od_self = NULL;
     ctx.device_info = test_env_info(&g_od_env);
 
     const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
@@ -1182,9 +1251,8 @@ static void test_od_reset_hook_success_accepts_factory_reset(void** state)
     g_reset_probe.result = iolink_result_ok(0U);
 
     test_env_init(&g_od_env, NULL);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_od_no_instance_cell), 0);
     ctx.od = &app;
-    ctx.od_self = NULL;
     ctx.device_info = test_env_info(&g_od_env);
 
     const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
@@ -1516,6 +1584,9 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_codec_edges, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_lookup_edges, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_value_layer_edges, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_value_layer_missing_self_ref, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_value_layer_null_cell, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_storage_scalar_round_trip, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_storage_string_round_trip, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_write_hook_semantics, od_setup, od_teardown),

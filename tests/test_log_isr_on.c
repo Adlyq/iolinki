@@ -42,9 +42,10 @@ void test_log_isr_on_run(void)
 {
     iolink_log_sink_t sink;
     int token;
+    iolink_app_t* token_cell = (iolink_app_t*) &token;
 
-    iolink_log_sink_init(&sink, log_capture, (iolink_app_t * IOLINK_NULLABLE) & token,
-                         IOLINK_LOG_LEVEL_INFO);
+    assert_int_equal(iolink_log_sink_init(&sink, log_capture, &token_cell, IOLINK_LOG_LEVEL_INFO),
+                     0);
 
     g_calls = 0;
     g_last_msg[0] = '\0';

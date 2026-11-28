@@ -28,6 +28,8 @@
 #include "iolinki/crc.h"
 #include "test_helpers.h"
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 static void test_full_stack_lifecycle(void** state)
 {
     (void) state;
@@ -38,7 +40,7 @@ static void test_full_stack_lifecycle(void** state)
     will_return(mock_phy_init, 0);
     iolink_test_device_t dev;
     iolink_test_device_init(&dev, NULL, NULL);
-    iolink_ds_init(iolink_device_get_ds_ctx(&dev.ctx));
+    assert_int_equal(iolink_ds_init(iolink_device_get_ds_ctx(&dev.ctx), &s_no_instance_cell), 0);
 
     /*** 步骤 1：STARTUP -> PREOPERATE ***/
 

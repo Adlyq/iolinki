@@ -64,10 +64,10 @@ static uint16_t events_min_repeat_ms(const iolink_events_ctx_t* ctx)
 /** @brief 来自已绑定应用时钟的当前时间（毫秒）。 */
 static uint32_t events_now_ms(const iolink_events_ctx_t* ctx)
 {
-    if ((ctx->clock == NULL) || (ctx->clock->time_us == NULL)) {
+    if ((ctx->clock == NULL) || (ctx->clock->time_us == NULL) || (ctx->clock->self_ref == NULL)) {
         return 0U;
     }
-    return (uint32_t) (ctx->clock->time_us(ctx->clock->self) / 1000U);
+    return (uint32_t) (ctx->clock->time_us(*ctx->clock->self_ref) / 1000U);
 }
 
 /** @brief 由事件类型和 MODE 生成 EventQualifier（A.6.4，Figure A.24）。

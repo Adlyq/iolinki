@@ -56,6 +56,7 @@ void iolink_critical_exit(iolink_critical_state_t state)
 #endif
 
 static uint64_t g_now;
+static iolink_app_t* const s_dll_no_instance_cell = NULL;
 
 static uint64_t test_time_us(iolink_app_t* IOLINK_NULLABLE self)
 {
@@ -66,8 +67,8 @@ static uint64_t test_time_us(iolink_app_t* IOLINK_NULLABLE self)
 static void init_ctx(iolink_dll_ctx_t* ctx)
 {
     static const iolink_phy_api_t phy = {0};
-    iolink_dll_init(&ctx->main, &ctx->isr, &phy);
-    test_clock(test_dll_main(ctx))->time_us = test_time_us;
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = &s_dll_no_instance_cell};
+    assert_int_equal(iolink_dll_init(&ctx->main, &ctx->isr, &phy, &clock), IOLINK_DLL_INIT_OK);
     ctx->main.enforce_timing = true;
     /* 这些用例验证 DLL 的截止时间表分发本身，与"应用层是否开启空闲诊断"
      * 无关；窗口默认关闭（`stack.idle_timeout_ms == 0`）由设备层配置，

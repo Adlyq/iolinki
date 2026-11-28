@@ -32,6 +32,8 @@
 
 static iolink_test_env_t g_test_env;
 
+static iolink_app_t* IOLINK_NULLABLE g_null_cell = NULL;
+
 #include "conformance_test.h"
 
 static iolink_device_info_t make_info(void)
@@ -75,7 +77,7 @@ static int teardown(void** state)
 static int read_object(uint16_t index, uint8_t* out, size_t out_size)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_read_request(&ctx, index, 0U), 1);
     iolink_isdu_process(&ctx);
@@ -87,7 +89,7 @@ static int read_object_with_dll(uint16_t index, iolink_dll_main_t* dll, uint8_t*
                                 size_t out_size)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = dll;
     assert_int_equal(isdu_send_read_request(&ctx, index, 0U), 1);
@@ -149,7 +151,7 @@ static int write_object(uint16_t index, const uint8_t* data, uint8_t len, uint8_
                         size_t out_size)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(isdu_send_write_request(&ctx, index, 0U, data, len), 1);
     iolink_isdu_process(&ctx);
@@ -303,7 +305,7 @@ static void test_process_data_80xx_is_positive(void** state)
     test_pd_in_buf(dll, 0U)[test_od_width(dll) + 1U] = 0x42U;
 
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = test_dll(&dev);
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_PROCESS_DATA_INPUT, 0U), 1);
@@ -330,7 +332,7 @@ static unsigned pd_descriptor_octets(uint8_t code)
 static uint8_t read_dpp1_octet(iolink_dll_main_t* dll, uint8_t addr)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = dll;
     assert_int_equal(
@@ -459,9 +461,9 @@ static void test_parameter_lock_blocks_vendor_write(void** state)
     };
 
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
-    iolink_isdu_bind_od(&ctx, &app, NULL);
+    iolink_isdu_bind_od(&ctx, &app);
     const uint8_t value = 0x5AU;
     assert_int_equal(isdu_send_write_request(&ctx, 0x0041U, 0U, &value, 1U), 1);
     iolink_isdu_process(&ctx);
@@ -474,9 +476,9 @@ static void test_parameter_lock_blocks_vendor_write(void** state)
     /* 锁在到达应用后端之前就拒绝写入。 */
     assert_int_equal(g_vendor_calls, 0U);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
-    iolink_isdu_bind_od(&ctx, &app, NULL);
+    iolink_isdu_bind_od(&ctx, &app);
     assert_int_equal(isdu_send_read_request(&ctx, 0x0041U, 0U), 1);
     iolink_isdu_process(&ctx);
     n = isdu_collect_response(&ctx, out, sizeof(out));

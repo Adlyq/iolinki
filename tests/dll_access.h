@@ -48,6 +48,22 @@ static inline iolink_dll_ctx_t* test_dll_ctx(iolink_device_ctx_t* ctx)
     return &ctx->dll;
 }
 
+/* =====================================================================
+ * 夹具持有的无实例单元
+ *
+ * 声明"该用例没有应用实例"（目标为 NULL）。返回只读引用：共有 helper
+ * 不提供任何改写入口，需要真实实例的用例自己声明长期 cell。设备路径
+ * 永远使用 `config->app->self`，不经过这里。
+ * ===================================================================== */
+
+/** @brief 夹具的无实例单元引用（只读；目标为 NULL）。 */
+static inline iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE test_null_cell(void)
+{
+    static iolink_app_t* IOLINK_NULLABLE cell = NULL;
+
+    return &cell;
+}
+
 /** @brief 设备上下文内嵌的 DLL 主上下文。 */
 static inline iolink_dll_main_t* test_dll(iolink_device_ctx_t* ctx)
 {
@@ -217,8 +233,9 @@ static inline void test_set_caps(iolink_dll_main_t* dll, iolink_caps_t caps)
 /* =====================================================================
  * 时钟（c_clock）
  *
- * 用例的现有写法是给 `c_clock.time_us` 赋一个假时钟函数；因此这里借出
- * 可写指针，而不是复制结构体。
+ * `iolink_dll_init()` 需要完整时钟描述符，`c_clock` 由它一次写入；
+ * 用例若要换成自己的假时钟，直接给 `time_us` 赋值即可。这里只借出
+ * 共享区内的实例，不改写任何字段：`self_ref` 缺失必须能被用例观察到。
  * ===================================================================== */
 
 /** @brief DLL 使用中的应用时钟（返回共享区内的实例，可写）。 */

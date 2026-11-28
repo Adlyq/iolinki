@@ -22,6 +22,9 @@
 #include "iolinki/port.h"
 #include "iolinki/protocol.h"
 
+/* 本文件不关心实例回调，用一个长期存活的"无实例"单元满足 ISDU 绑定契约。 */
+static iolink_app_t* const no_instance_cell = NULL;
+
 /** @brief V1.1.5 交织格式：CHKPDU 是全部八位组（校验位清零）的 XOR。 */
 static uint8_t chkpdu(const uint8_t* octets, size_t len)
 {
@@ -80,7 +83,7 @@ static void test_standard_object_still_readable(void** state)
     iolink_isdu_ctx_t ctx;
     uint8_t out[8] = {0};
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &no_instance_cell), 0);
     assert_int_equal(read_object(&ctx, IOLINK_IDX_DEVICE_STATUS, 0U, out, sizeof(out)), 1);
     /* 没有事件时 DeviceStatus 必须是明确的 0，而不是任意一字节。 */
     assert_int_equal(out[0], 0x00U);
@@ -93,7 +96,7 @@ static void test_data_storage_index_unavailable(void** state)
     iolink_isdu_ctx_t ctx;
     uint8_t out[8] = {0};
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &no_instance_cell), 0);
     assert_int_equal(read_object(&ctx, IOLINK_IDX_DATA_STORAGE, 0U, out, sizeof(out)), 2);
     assert_int_equal(out[0], 0x80U);
     assert_int_equal(out[1], IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
@@ -113,7 +116,7 @@ static void test_data_storage_commands_unavailable(void** state)
     request[3] = 0U;
     request[3] = chkpdu(request, sizeof(request));
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &no_instance_cell), 0);
     iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, request, (uint8_t) sizeof(request));
     iolink_isdu_process(&ctx);
     assert_int_equal(collect_response(&ctx, out, sizeof(out)), 2);
@@ -129,7 +132,7 @@ static void test_detailed_device_status_unavailable(void** state)
     iolink_isdu_ctx_t ctx;
     uint8_t out[8] = {0};
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &no_instance_cell), 0);
     assert_int_equal(read_object(&ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, out, sizeof(out)), 2);
     assert_int_equal(out[0], 0x80U);
     assert_int_equal(out[1], IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);

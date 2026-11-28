@@ -541,7 +541,7 @@ struct iolink_od_entry
  * @brief 应用对象字典：const 表。
  *
  * 表项自己携带值后端（STORAGE/HANDLER）；钩子与 HANDLER 函数指针
- * 收到的上下文来自设备实例（`iolink_od_ctx_t::self`），因此同一张
+ * 收到的上下文来自设备实例（`iolink_od_ctx_t::self_ref`），因此同一张
  * 表可以被多个实例共享。
  */
 struct iolink_od_app
@@ -558,13 +558,27 @@ struct iolink_od_app
 };
 
 /**
- * @brief 值访问上下文：应用表 + 实例上下文。
+ * @brief 值访问上下文：应用表 + 实例单元引用。
+ *
+ * `self_ref` 指向设备唯一本体单元 `iolink_device_app_t::self`（或独立使用者
+ * 自己的同构单元）。持久绑定只保存这个引用，不复制应用指针本身。
+ *
+ * 该单元在 **`init` 返回后冻结**：初始化完成、数据 ISR 启动之前写入一次，
+ * 此后应用与库都不再改写它，因此两个上下文可以把它当作只读单元使用。
+ * 引用本身必须覆盖整个使用期（比持有它的上下文存活更久）。
+ *
+ * 两级缺失语义不同：
+ *  - `self_ref == NULL`：**缺失**。必需绑定未建立，读写与钩子在产生任何副作用
+ *    之前显式失败（`IOLINK_RESULT_INVALID`）。
+ *  - `*self_ref == NULL`：**声明允许的无实例值**。回调按各自契约收到 NULL，
+ *    不是缺失。
  */
 typedef struct
 {
     const iolink_od_app_t* IOLINK_NULLABLE app; /**< 应用表与后端（可为 NULL）。 */
-    iolink_app_t* IOLINK_NULLABLE self;         /**< 传给钩子与 HANDLER 后端的应用上下文
-                                                     （可为 NULL，钩子需自行处理）。 */
+    iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE
+        self_ref; /**< 应用实例单元的引用；NULL = 缺失绑定，
+                       目标 NULL = 声明无实例。 */
 } iolink_od_ctx_t;
 
 /**
@@ -676,6 +690,13 @@ bool iolink_od_is_ds(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index,
  * @brief 通过表项读取一个值。
  *
  * 标签对象经参数管理器，其余经应用 get 后端。
+ *
+ * @param ctx      值访问上下文；`ctx`、`ctx->self_ref` 缺失时返回
+ *                 `IOLINK_RESULT_INVALID`，不调用任何钩子。
+ * @param entry    表项；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
+ * @param subindex 请求的子索引；超出 `max_subindex` 时返回 0x11。
+ * @param out      接收线上字节的缓冲区；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
+ * @param cap      @p out 的容量。
  */
 iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
                                      uint8_t subindex, uint8_t* out, size_t cap);
@@ -688,8 +709,12 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
  * 参数管理器或应用写钩子；validate/on_change 只看到表项（见
  * @ref iolink_od_validate_fn 的说明）。on_change 是提交后的通知，不参与
  * 应答结果；需要拒绝写入时使用 validate 钩子。
+ *
+ * 缺失绑定（`ctx == NULL` 或 `ctx->self_ref == NULL`）在**任何写入或钩子
+ * 调用之前**返回 `IOLINK_RESULT_INVALID`。@p ctx 是只读视图：本函数不会
+ * 改写调用方提供的上下文。
  */
-iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
                                       uint8_t subindex, const uint8_t* data, size_t len);
 
 /**
@@ -698,6 +723,9 @@ iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entr
  * 供参数镜像加载与出厂复位使用：数据在写入时已经校验并持久化，
  * 恢复阶段只负责把值放回后端。
  *
+ * 缺失绑定（`ctx == NULL` 或 `ctx->self_ref == NULL`）在**任何写入之前**
+ * 返回 `IOLINK_RESULT_INVALID`。@p ctx 是只读视图。
+ *
  * @param ctx      值访问上下文
  * @param entry    表项
  * @param subindex 请求的子索引
@@ -705,7 +733,7 @@ iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entr
  * @param len      @p data 的字节数
  * @return 结果模型
  */
-iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+iolink_result_t iolink_od_restore_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
                                         uint8_t subindex, const uint8_t* data, size_t len);
 
 /**

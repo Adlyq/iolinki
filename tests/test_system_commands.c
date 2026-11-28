@@ -30,6 +30,9 @@
 
 static iolink_test_env_t g_test_env;
 
+/* 本文件的 ISDU/DS 上下文都不携带应用实例：显式长期 NULL cell。 */
+static iolink_app_t* IOLINK_NULLABLE g_null_cell = NULL;
+
 /* 表项默认值超出自身范围：工厂复位写路径以 0x30 拒绝。 */
 static uint8_t g_factory_fail_value;
 
@@ -112,8 +115,8 @@ static void ds_block_fixture_init(ds_block_fixture_t* f)
 {
     assert_int_equal(iolink_device_info_ctx_init(&f->info, iolink_test_identity()), 0);
     test_params_init(&f->params, &f->info);
-    iolink_ds_init(&f->ds);
-    iolink_ds_bind_sources(&f->ds, test_params_od(&f->params), NULL);
+    assert_int_equal(iolink_ds_init(&f->ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(&f->ds, test_params_od(&f->params));
     iolink_events_init(&f->events);
 }
 
@@ -138,7 +141,7 @@ static int ds_block_write(ds_block_fixture_t* f, uint16_t index, uint8_t sub, co
                           uint8_t len, uint8_t* buf, size_t cap)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &f->ds;
     ctx.od = test_params_od(&f->params);
@@ -153,7 +156,7 @@ static int ds_block_read(ds_block_fixture_t* f, uint16_t index, uint8_t sub, uin
                          size_t cap)
 {
     iolink_isdu_ctx_t ctx;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &f->ds;
     ctx.od = test_params_od(&f->params);
@@ -214,9 +217,9 @@ static void test_back_to_box_restores_defaults(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -260,7 +263,7 @@ static void test_reset_commands_clear_diagnostics(void** state)
         dll.timing_errors = 4U;
         iolink_event_trigger(test_events_ctx(&dll), 0x1000U, IOLINK_EVENT_TYPE_ERROR);
 
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.dll_ctx = &dll;
         ctx.event_ctx = test_events_ctx(&dll);
@@ -300,7 +303,7 @@ static void test_reset_commands_clear_diagnostics(void** state)
     dll.crc_errors = 5U;
     iolink_event_trigger(test_events_ctx(&dll), 0x2000U, IOLINK_EVENT_TYPE_ERROR);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.dll_ctx = &dll;
     ctx.event_ctx = test_events_ctx(&dll);
@@ -322,7 +325,7 @@ static void test_reserved_commands_rejected(void** state)
 
     for (size_t i = 0U; i < sizeof(reserved); i++) {
         iolink_isdu_ctx_t ctx;
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
 
         assert_int_equal(send_system_command(&ctx, reserved[i]), 1);
@@ -347,7 +350,7 @@ static void test_system_command_disabled_at_runtime(void** state)
     for (size_t i = 0U; i < sizeof(commands); i++) {
         iolink_isdu_ctx_t ctx;
         iolink_caps_t caps = IOLINK_CAP_LOCKS_ALL; /* 除 SystemCommand 外全开 */
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         iolink_isdu_bind_caps(&ctx, &caps);
 
@@ -364,7 +367,7 @@ static void test_system_command_disabled_at_runtime(void** state)
     /* 对照：位打开时 0x80 被接受（空应答，复位挂起）。 */
     iolink_isdu_ctx_t ctx;
     iolink_caps_t caps = IOLINK_CAP_LOCKS_ALL | IOLINK_CAP_SYSTEM_COMMAND;
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     iolink_isdu_bind_caps(&ctx, &caps);
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_DEVICE_RESET), 1);
@@ -382,9 +385,9 @@ static void test_multi_byte_system_command_rejected(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -419,9 +422,9 @@ static void test_reset_discards_staged_download(void** state)
         iolink_isdu_ctx_t ctx;
         iolink_ds_ctx_t ds;
         iolink_test_params_t* params = test_env_params(&g_test_env);
-        iolink_ds_init(&ds);
+        assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
         ds.od_app = test_params_od(params);
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
 
@@ -436,7 +439,7 @@ static void test_reset_discards_staged_download(void** state)
         assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
         assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
 
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         assert_int_equal(isdu_send_write_request(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U,
@@ -446,7 +449,7 @@ static void test_reset_discards_staged_download(void** state)
         assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
         /* 复位中止下载并丢弃暂存。 */
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         assert_int_equal(send_system_command(&ctx, resets[i]), 1);
@@ -456,7 +459,7 @@ static void test_reset_discards_staged_download(void** state)
 
         /* 之后的 DownloadEnd 不再提交：0x80 之后是意外命令，0x81 只清
          * 掉它自己请求的上传标志。 */
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_END), 1);
@@ -488,13 +491,13 @@ static void test_access_locks_reject_isdu_paths(void** state)
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
     iolink_events_ctx_t events;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
     iolink_events_init(&events);
 
     /* Parameter 锁：真实写参数以 0x8023 拒绝，值不变。 */
     iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env), IOLINK_LOCK_PARAM);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     ctx.event_ctx = &events;
@@ -517,7 +520,7 @@ static void test_access_locks_reject_isdu_paths(void** state)
     const uint8_t commands[] = {IOLINK_CMD_PARAM_UPLOAD_START, IOLINK_CMD_PARAM_DOWNLOAD_START,
                                 IOLINK_CMD_PARAM_DOWNLOAD_END, IOLINK_CMD_PARAM_BREAK};
     for (size_t i = 0U; i < sizeof(commands); i++) {
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         ctx.event_ctx = &events;
@@ -534,7 +537,7 @@ static void test_access_locks_reject_isdu_paths(void** state)
 
     /* 解锁：UploadStart 成功并进入上传。 */
     iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env), 0U);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     ctx.event_ctx = &events;
@@ -552,9 +555,9 @@ static void test_ds_download_rejected_by_access_lock(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -570,7 +573,7 @@ static void test_ds_download_rejected_by_access_lock(void** state)
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
 
     /* DS 锁下上传同样被拒绝。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_START), 1);
@@ -582,7 +585,7 @@ static void test_ds_download_rejected_by_access_lock(void** state)
 
     /* 解锁后上传恢复。 */
     iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env), 0U);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_START), 1);
@@ -598,13 +601,13 @@ static void test_restore_factory_settings_resets_access_locks(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env), IOLINK_LOCK_DS);
     iolink_ds_apply_access_locks(&ds, IOLINK_LOCK_DS);
     assert_int_equal(iolink_ds_state_property(&ds), 0x06U);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2] = {0U};
@@ -624,12 +627,12 @@ static void test_device_reset_preserves_access_locks(void** state)
     iolink_ds_ctx_t ds;
     const uint16_t locks = IOLINK_LOCK_DS | IOLINK_LOCK_PARAM;
 
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
     iolink_device_info_ctx_set_access_locks(test_env_info(&g_test_env), locks);
     iolink_ds_apply_access_locks(&ds, locks);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2] = {0U};
@@ -657,11 +660,11 @@ static void test_application_reset_restores_delivery_lock_and_holds_event(void**
     identity.access_locks = IOLINK_LOCK_DS;
     assert_int_equal(iolink_device_info_ctx_init(&info, &identity), 0);
     test_params_init(&params, &info);
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, test_params_od(&params), NULL);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(&ds, test_params_od(&params));
     iolink_events_init(&events);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     ctx.od = test_params_od(&params);
     ctx.device_info = &info;
     ctx.ds_ctx = &ds;
@@ -769,14 +772,14 @@ static void test_factory_reset_discards_active_download(void** state)
         iolink_events_ctx_t events;
 
         /* DOWNLOAD_REQ：主站校验和不匹配触发。 */
-        iolink_ds_init(&ds);
-        iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+        assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+        iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
         iolink_events_init(&events);
         iolink_ds_refresh(&ds);
         iolink_ds_check(&ds, ds.current_checksum ^ 0xFFFFFFFFU);
         assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOAD_REQ);
 
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         ctx.event_ctx = &events;
@@ -786,8 +789,8 @@ static void test_factory_reset_discards_active_download(void** state)
         assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
 
         /* DOWNLOADING + 暂存记录。 */
-        iolink_ds_init(&ds);
-        iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)), NULL);
+        assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+        iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
         assert_int_equal(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0U),
                          0);
         assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
@@ -796,7 +799,7 @@ static void test_factory_reset_discards_active_download(void** state)
             0);
         assert_true(ds.image_len > 0U);
 
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         ctx.event_ctx = &events;
@@ -845,11 +848,10 @@ static void test_back_to_box_hook_failure_keeps_communication(void** state)
     (void) memset(&dll, 0, sizeof(dll));
     iolink_events_init(test_events_ctx(&dll));
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     /* 本用例自己的表：它带一个会失败的 reset 钩子。 */
     ctx.od = &app;
-    ctx.od_self = NULL;
     ctx.dll_ctx = &dll;
     ctx.event_ctx = test_events_ctx(&dll);
 
@@ -870,13 +872,13 @@ static void test_restore_factory_settings_failure_returns_temp_unavailable(void*
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
-    iolink_ds_bind_sources(&ds, &k_factory_fail_app, NULL);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
+    iolink_ds_bind_sources(&ds, &k_factory_fail_app);
     g_factory_fail_value = 3U;
     g_factory_handler_len = 2U;
     (void) memcpy(g_factory_handler_value, "AB", 2U);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2] = {0U};
@@ -899,9 +901,9 @@ static void test_ds_command_busy(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -925,9 +927,9 @@ static void test_param_lock_does_not_block_ds_download(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -948,9 +950,9 @@ static void test_block_param_download_buffered(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -966,7 +968,7 @@ static void test_block_param_download_buffered(void** state)
     assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
 
     /* 标签写被暂存，不会立即生效。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -983,7 +985,7 @@ static void test_block_param_download_buffered(void** state)
     assert_memory_equal(buf, "OLD", 3);
 
     /* ParamDownloadEnd 提交缓冲的写。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_END), 1);
@@ -1005,9 +1007,9 @@ static void test_block_param_download_break(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -1021,7 +1023,7 @@ static void test_block_param_download_break(void** state)
     uint8_t resp[2];
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -1030,7 +1032,7 @@ static void test_block_param_download_break(void** state)
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_BREAK), 1);
@@ -1046,7 +1048,7 @@ static void test_block_param_download_break(void** state)
     assert_memory_equal(buf, "OLD", 3);
 
     /* break 之后的 DownloadEnd 属于意外 -> 0x8036 (0324/0084)。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_END), 1);
@@ -1126,9 +1128,9 @@ static void test_ds_checksum_stable_across_store(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
 
@@ -1142,7 +1144,7 @@ static void test_ds_checksum_stable_across_store(void** state)
     uint8_t cks0[4];
     assert_int_equal(isdu_collect_response(&ctx, cks0, sizeof(cks0)), 4);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_STORE), 1);
@@ -1150,7 +1152,7 @@ static void test_ds_checksum_stable_across_store(void** state)
     uint8_t dummy[2];
     (void) isdu_collect_response(&ctx, dummy, sizeof(dummy));
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DATA_STORAGE, 4U), 1);
@@ -1168,9 +1170,9 @@ static void test_0081_upload_abort_points(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2];
@@ -1185,7 +1187,7 @@ static void test_0081_upload_abort_points(void** state)
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
 
     /* 在上传活动期间中止。 */
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_START), 1);
@@ -1193,7 +1195,7 @@ static void test_0081_upload_abort_points(void** state)
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
     iolink_ds_process(&ds);
     assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOADING);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_BREAK), 1);
@@ -1212,9 +1214,9 @@ static void test_0324_unexpected_end_in_idle(void** state)
     for (size_t i = 0U; i < sizeof(cmds); i++) {
         iolink_isdu_ctx_t ctx;
         iolink_ds_ctx_t ds;
-        iolink_ds_init(&ds);
+        assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
         ds.od_app = test_params_od(test_env_params(&g_test_env));
-        iolink_isdu_init(&ctx);
+        assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
         test_isdu_bind_params(&ctx, &g_test_env);
         ctx.ds_ctx = &ds;
         assert_int_equal(send_system_command(&ctx, cmds[i]), 1);
@@ -1234,9 +1236,9 @@ static void test_0325_write_during_upload(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2];
@@ -1247,7 +1249,7 @@ static void test_0325_write_during_upload(void** state)
     iolink_ds_process(&ds);
     assert_int_equal(ds.state, IOLINK_DS_STATE_UPLOADING);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -1257,7 +1259,7 @@ static void test_0325_write_during_upload(void** state)
     assert_int_equal(resp[0], 0x80U);
     assert_int_equal(resp[1], IOLINK_ISDU_ERROR_SERVICE_NOT_AVAIL_DEV_CTRL);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_END), 1);
@@ -1274,9 +1276,9 @@ static void test_0326_read_during_download(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2];
@@ -1286,7 +1288,7 @@ static void test_0326_read_during_download(void** state)
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
     assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_APPLICATION_TAG, 0U), 1);
@@ -1295,7 +1297,7 @@ static void test_0326_read_during_download(void** state)
     assert_int_equal(resp[0], 0x80U);
     assert_int_equal(resp[1], IOLINK_ISDU_ERROR_SERVICE_NOT_AVAIL_DEV_CTRL);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(isdu_send_read_request(&ctx, IOLINK_IDX_DATA_STORAGE, 0U), 1);
@@ -1303,7 +1305,7 @@ static void test_0326_read_during_download(void** state)
     uint8_t ds_buf[32];
     assert_true(isdu_collect_response(&ctx, ds_buf, sizeof(ds_buf)) > 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_END), 1);
@@ -1319,9 +1321,9 @@ static void test_0147_double_download_start(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2];
@@ -1336,7 +1338,7 @@ static void test_0147_double_download_start(void** state)
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
     assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -1345,14 +1347,14 @@ static void test_0147_double_download_start(void** state)
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_START), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -1361,7 +1363,7 @@ static void test_0147_double_download_start(void** state)
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_END), 1);
@@ -1383,9 +1385,9 @@ static void test_0328_switch_upload_download(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2];
@@ -1395,7 +1397,7 @@ static void test_0328_switch_upload_download(void** state)
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
     iolink_ds_process(&ds);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_START), 1);
@@ -1403,7 +1405,7 @@ static void test_0328_switch_upload_download(void** state)
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
     assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_START), 1);
@@ -1419,9 +1421,9 @@ static void test_0330_upload_discards_download(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2];
@@ -1435,7 +1437,7 @@ static void test_0330_upload_discards_download(void** state)
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_START), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -1444,7 +1446,7 @@ static void test_0330_upload_discards_download(void** state)
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_START), 1);
@@ -1460,7 +1462,7 @@ static void test_0330_upload_discards_download(void** state)
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_START), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -1469,7 +1471,7 @@ static void test_0330_upload_discards_download(void** state)
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_UPLOAD_END), 1);
@@ -1490,9 +1492,9 @@ static void test_0082_download_after_modification(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2];
@@ -1510,7 +1512,7 @@ static void test_0082_download_after_modification(void** state)
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_START), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -1519,7 +1521,7 @@ static void test_0082_download_after_modification(void** state)
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_END), 1);
@@ -1540,9 +1542,9 @@ static void test_0083_download_after_factory_reset(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_ds_ctx_t ds;
-    iolink_ds_init(&ds);
+    assert_int_equal(iolink_ds_init(&ds, &g_null_cell), 0);
     ds.od_app = test_params_od(test_env_params(&g_test_env));
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     uint8_t resp[2];
@@ -1564,7 +1566,7 @@ static void test_0083_download_after_factory_reset(void** state)
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_START), 1);
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(
@@ -1573,7 +1575,7 @@ static void test_0083_download_after_factory_reset(void** state)
     iolink_isdu_process(&ctx);
     assert_int_equal(isdu_collect_response(&ctx, resp, sizeof(resp)), 0);
 
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     ctx.ds_ctx = &ds;
     assert_int_equal(send_system_command(&ctx, IOLINK_CMD_PARAM_DOWNLOAD_END), 1);

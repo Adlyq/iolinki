@@ -366,6 +366,23 @@ iolink_ds_ctx_t* iolink_device_get_ds_ctx(iolink_device_ctx_t* ctx);
 #endif
 
 /**
+ * @brief 取得完整的对象字典值访问视图。
+ *
+ * 单一入口：调用方不再自行拼装 `iolink_od_ctx_t`（那需要知道应用表与实例
+ * 单元分别来自哪里）。返回的是**引用视图**：`app` 指向配置里的应用表，
+ * `self_ref` 指向设备唯一本体单元 `config->app->self`，不复制任何值，也不
+ * 新增常驻副本。
+ *
+ * @param ctx 设备上下文（未初始化或已失败初始化的上下文没有可访问状态）。
+ * @param[out] out 接收视图；失败时被清零，读不出看似有效的半绑定对象。
+ * @return 0 成功；`IOLINK_RESULT_INVALID` 表示 @p ctx / @p out 为 NULL 或
+ *         上下文尚未成功初始化（含失败后重新初始化失败）。
+ *         `IOLINK_RESULT_NOT_HANDLED` 表示该设备没有应用对象字典
+ *         （`config->od == NULL`），此时没有可复位的应用表项。
+ */
+int iolink_device_get_od_ctx(const iolink_device_ctx_t* ctx, iolink_od_ctx_t* out);
+
+/**
  * @brief 获取当前 DLL 状态。
  * @param ctx 设备上下文。
  * @return 当前数据链路层状态。

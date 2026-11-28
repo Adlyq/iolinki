@@ -30,6 +30,8 @@
 
 static iolink_test_env_t g_test_env;
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 #include "conformance_test.h"
 
 static int test_setup(void** state)
@@ -174,7 +176,7 @@ static void test_isdu_wire_read_figure_a20(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     const uint8_t req[3] = {0x93U, 0x10U, 0x83U};
@@ -196,7 +198,7 @@ static void test_isdu_wire_write_figure_a20(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     const uint8_t req[6] = {0x26U, 0x10U, 0x01U, 0x12U, 0x34U, 0x11U};
@@ -220,7 +222,7 @@ static void test_isdu_wire_16bit_index_read(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 16 位索引 + 子索引读（I-Service 0xB，Length 5）：B5 00 10 00 A5。 */
@@ -252,7 +254,7 @@ static void test_isdu_wire_write_count_wrap(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 带 11 个数据八位组的 16 位 ApplicationTag 写：共 17 个八位组，因此
@@ -301,7 +303,7 @@ static void test_isdu_wire_application_tag_overlong(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 写 16 位索引 + ExtLength + 33 个数据八位组：共 39 个八位组。 */
@@ -346,7 +348,7 @@ static void test_isdu_wire_repeated_flowctrl(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, (const uint8_t[]){0x93U}, 1U);
@@ -370,7 +372,7 @@ static void test_isdu_wire_flowctrl_gap_aborts_service(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 7.3.6.2：FlowCTRL 既不是「+1」也不是「重复」即 ISDU 结构违规；
@@ -420,7 +422,7 @@ static void test_isdu_wire_chkpdu_corrupt(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     const uint8_t req[3] = {0x93U, 0x10U, 0x82U}; /* 应为 0x83 */
@@ -440,7 +442,7 @@ static void test_isdu_wire_unsupported_system_command(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     const uint8_t req[] = {0x14U, 0x02U, 0xFFU, 0xE9U};
@@ -459,7 +461,7 @@ static void test_isdu_wire_unknown_index(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     const uint8_t read_req[] = {0xB5U, 0x01U, 0x00U, 0x00U, 0xB4U};
@@ -484,7 +486,7 @@ static void test_isdu_wire_busy_polling(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 解析请求，但暂不运行 iolink_isdu_process()。 */
@@ -516,7 +518,7 @@ static void test_isdu_wire_abort(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, (const uint8_t[]){0x93U}, 1U);
@@ -535,7 +537,7 @@ static void test_isdu_wire_write_abort(void** state)
     iolink_isdu_ctx_t ctx;
     wire_device_info_init();
     test_env_reset_params(&g_test_env);
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     iolink_isdu_od_write(&ctx, IOLINK_FLOWCTRL_START, (const uint8_t[]){0x93U}, 1U);
@@ -559,7 +561,7 @@ static void test_isdu_wire_extlength_read(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     wire_long_vendor_init();
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 索引 0x10 的 8 位读：0x93 0x10 0x83。 */
@@ -583,7 +585,7 @@ static void test_isdu_wire_read_count_wrap(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     wire_long_vendor_init();
-    iolink_isdu_init(&ctx);
+    assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
 
     /* 63 八位组 VendorName -> 66 八位组应答。 */

@@ -328,7 +328,7 @@ static void bind_test_identity(iolink_dll_main_t* main)
     test_isdu_ctx(main)->device_info = &s_identity_ctx;
 }
 
-static void init_ctx(iolink_dll_ctx_t* dll)
+static void init_ctx(iolink_dll_ctx_t* dll, iolink_app_t* const * cell)
 {
     iolink_dll_main_t* const main = test_dll_main(dll);
     g_phy.self = (iolink_app_t * IOLINK_NULLABLE) dll;
@@ -349,9 +349,9 @@ static void init_ctx(iolink_dll_ctx_t* dll)
     g_phy.response_timer_stop = timer_a_stop;
     g_phy.stack_timer_start = timer_b_start;
     g_phy.detect_wakeup = mock_detect_wakeup;
-    iolink_dll_init(&dll->main, &dll->isr, &g_phy);
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&dll->main, &dll->isr, &g_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&dll->main);
-    test_clock(main)->time_us = test_time_us;
     dll->main.phy_mode = IOLINK_PHY_MODE_SDCI;
     test_dll_set_state(main, IOLINK_DLL_STATE_OPERATE);
     test_set_m_seq_type(main, IOLINK_M_SEQ_TYPE_2_V);
@@ -413,7 +413,7 @@ static void make_type0(uint8_t mc, uint8_t* frame, size_t len)
     frame[1] = (uint8_t) (frame[1] | test_expected_checksum6(frame, len));
 }
 
-static void init_type0_ctx(iolink_dll_ctx_t* dll)
+static void init_type0_ctx(iolink_dll_ctx_t* dll, iolink_app_t* const * cell)
 {
     iolink_dll_main_t* const main = test_dll_main(dll);
     g_phy.self = (iolink_app_t * IOLINK_NULLABLE) dll;
@@ -434,9 +434,9 @@ static void init_type0_ctx(iolink_dll_ctx_t* dll)
     g_phy.response_timer_stop = timer_a_stop;
     g_phy.stack_timer_start = timer_b_start;
     g_phy.detect_wakeup = mock_detect_wakeup;
-    iolink_dll_init(&dll->main, &dll->isr, &g_phy);
+    const iolink_clock_t clock = {.time_us = test_time_us, .self_ref = cell};
+    assert_int_equal(iolink_dll_init(&dll->main, &dll->isr, &g_phy, &clock), IOLINK_DLL_INIT_OK);
     bind_test_identity(&dll->main);
-    test_clock(main)->time_us = test_time_us;
     dll->main.phy_mode = IOLINK_PHY_MODE_SDCI;
     test_dll_set_state(main, IOLINK_DLL_STATE_PREOPERATE);
     test_set_m_seq_type(main, IOLINK_M_SEQ_TYPE_0);
@@ -467,7 +467,8 @@ static int test_type0_isdu_read_fast_path(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     if (IOLINK_ISDU_PUB_LEN(test_isdu_published(main)) != 2U) {
         return 1;
     }
@@ -502,7 +503,8 @@ static int test_0053_reserved_flowctrl_no_service(void)
     for (uint8_t fc = 0x11U; fc <= 0x1FU; fc++) {
         iolink_dll_ctx_t dll;
         iolink_dll_main_t* const main = test_dll_main(&dll);
-        init_type0_ctx(&dll);
+        iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+        init_type0_ctx(&dll, &dll_cell);
         uint8_t frame[2];
         make_type0((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_MC_RW_MASK | fc), frame,
                    sizeof(frame));
@@ -573,7 +575,8 @@ static int test_0309_isdu_segment_repeat(void)
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0309");
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     uint8_t first_byte = 0U;
 
     uint8_t response[40];
@@ -625,7 +628,8 @@ static int test_0068_aborted_read_response(void)
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0068");
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     uint8_t first_byte = 0U;
 
     uint8_t response[16];
@@ -662,7 +666,8 @@ static int test_type0_page_read_fast_path(void)
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0052");
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
 
     uint8_t frame[2];
     make_type0((uint8_t) (IOLINK_MC_CHANNEL_PAGE | IOLINK_MC_RW_MASK | 0x08U), frame,
@@ -702,7 +707,8 @@ static int test_type0_isdu_write_fast_path(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
 
     uint8_t frame[3];
     frame[0] = (uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_START);
@@ -758,7 +764,8 @@ static int test_mailbox_drop(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     uint8_t frame[2];
     make_type2_process_read(frame, sizeof(frame));
@@ -796,7 +803,8 @@ static int test_mailbox_frame_refreshes_activity(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     test_dll_set_state(main, IOLINK_DLL_STATE_ESTAB_COM);
     dll.main.enforce_timing = false;
     test_set_last_activity_ms(main, (uint32_t) (now_us / 1000U));
@@ -831,7 +839,8 @@ static int test_eager_reject(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     uint8_t frame[2];
     make_type2_process_read(frame, sizeof(frame));
@@ -887,7 +896,8 @@ static int test_valid_eager(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     uint8_t frame[2];
     make_type2_process_read(frame, sizeof(frame));
@@ -939,7 +949,8 @@ static int test_isdu_write_bad_crc_not_consumed(void)
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0065");
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     uint8_t frame[3];
     make_isdu_write((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_START), 0x14U, frame,
@@ -970,7 +981,8 @@ static int test_isdu_write_consumed_by_isr(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_ctx(&dll, &dll_cell);
 
     /* 写索引 0x10（VendorName，只读），带一个数据八位组：
      * I-Service 0x14、index 0x10、data 0x00、CHKPDU 0x04。 */
@@ -1032,7 +1044,8 @@ static int test_type0_commands_fast_path(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     uint8_t frame[3];
 
     /* 0x99 DeviceOperate（页写地址 0）：PREOP -> ESTAB_COM + 仅 CKS。 */
@@ -1133,7 +1146,8 @@ static int test_fallback_clear_is_staged(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     dll_timer_arm(&dll.main, IOLINK_TIMER_T_FBD, 0x0000000123456789ULL);
 
     uint8_t frame[3];
@@ -1174,7 +1188,8 @@ static int test_device_startup_deferred_to_main(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     test_dll_set_state(main, IOLINK_DLL_STATE_PREOPERATE);
     const uint32_t invalid_before = dll.main.invalid_frames;
 
@@ -1215,7 +1230,8 @@ static int test_consume_frame_activity_is_main_only(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     dll.main.master_last_activity_ms = 0x1111U;
     dll.main.master_lost_count = 7U;
     dll.main.master_lost = true;
@@ -1326,7 +1342,8 @@ static int test_timer_interlock(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     timer_a_starts = 0U;
     timer_a_stops = 0U;
     timer_event_n = 0U;
@@ -1381,7 +1398,8 @@ static int test_rx_timeout(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
     timer_a_starts = 0U;
     timer_a_stops = 0U;
 
@@ -1406,7 +1424,8 @@ static int test_stack_tick_window(void)
 {
     iolink_dll_ctx_t dll;
     iolink_dll_main_t* const main = test_dll_main(&dll);
-    init_type0_ctx(&dll);
+    iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+    init_type0_ctx(&dll, &dll_cell);
 
     dll.isr.stack_tick_pending = 0U;
     if (iolink_dll_take_service_window(&dll.main) != 0U) {
@@ -1479,7 +1498,8 @@ static int test_byte_gap_incomplete(void)
     {
         iolink_dll_ctx_t dll;
         iolink_dll_main_t* const main = test_dll_main(&dll);
-        init_ctx(&dll);
+        iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+        init_ctx(&dll, &dll_cell);
         tx_done_calls = 0U;
         const uint8_t one[1] = {IOLINK_MC_CHANNEL_PROCESS};
         feed_chk(one, sizeof(one));
@@ -1502,7 +1522,8 @@ static int test_byte_gap_incomplete(void)
     {
         iolink_dll_ctx_t dll;
         iolink_dll_main_t* const main = test_dll_main(&dll);
-        init_ctx(&dll);
+        iolink_app_t* dll_cell = (iolink_app_t*) &dll;
+        init_ctx(&dll, &dll_cell);
         tx_done_calls = 0U;
         uint8_t frame[3];
         make_isdu_write((uint8_t) (IOLINK_MC_CHANNEL_ISDU | IOLINK_FLOWCTRL_START), 0x14U, frame,

@@ -26,6 +26,8 @@
 #include "iolinki/protocol.h"
 #include "iolinki/workspace.h"
 
+static iolink_app_t* const s_no_instance_cell = NULL;
+
 /* 8 位索引读请求（I-Service 0x9，索引 0x10）及其 CHKPDU。 */
 static void send_start(iolink_isdu_ctx_t* isdu)
 {
@@ -38,7 +40,7 @@ static void test_init_shares_one_frame_buffer(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t isdu;
-    iolink_isdu_init(&isdu);
+    assert_int_equal(iolink_isdu_init(&isdu, &s_no_instance_cell), 0);
     assert_int_equal(isdu.resp_sel, isdu.resp_pub);
     assert_non_null(isdu.resp_frame);
     /* 租约模型：两个视图槽指向同一份成帧缓冲。 */
@@ -52,7 +54,7 @@ static void test_request_toggles_view_index(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t isdu;
-    iolink_isdu_init(&isdu);
+    assert_int_equal(iolink_isdu_init(&isdu, &s_no_instance_cell), 0);
 
     send_start(&isdu);
     assert_int_not_equal(isdu.resp_sel, isdu.resp_pub);
@@ -69,7 +71,7 @@ static void test_published_view_switches_on_next_request(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t isdu;
-    iolink_isdu_init(&isdu);
+    assert_int_equal(iolink_isdu_init(&isdu, &s_no_instance_cell), 0);
     send_start(&isdu);
 
     isdu.resp_pub = isdu.resp_sel;
@@ -85,7 +87,7 @@ static void test_workspace_binding_moves_buffers(void** state)
     iolink_isdu_ctx_t isdu;
     iolink_workspace_t ws;
 
-    iolink_isdu_init(&isdu);
+    assert_int_equal(iolink_isdu_init(&isdu, &s_no_instance_cell), 0);
     iolink_isdu_bind_workspace(&isdu, &ws);
     assert_ptr_equal(isdu.buffer, ws.isdu.payload);
     assert_ptr_equal(isdu.response_buf, ws.isdu.response);

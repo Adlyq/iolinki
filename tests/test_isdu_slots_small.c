@@ -28,6 +28,7 @@
 
 static iolink_isdu_ctx_t s_ctx;
 static uint8_t s_value[2];
+static iolink_app_t* const s_no_instance_cell = NULL;
 
 static const iolink_od_entry_t k_entries[2] = {
     {
@@ -109,8 +110,8 @@ static void test_requests_complete_with_small_slots(void** state)
 
     s_value[0] = 0U;
     s_value[1] = 0U;
-    iolink_isdu_init(&s_ctx);
-    iolink_isdu_bind_od(&s_ctx, &k_app, NULL);
+    assert_int_equal(iolink_isdu_init(&s_ctx, &s_no_instance_cell), 0);
+    iolink_isdu_bind_od(&s_ctx, &k_app);
     iolink_isdu_bind_caps(&s_ctx, NULL);
 
     /* 单槽 70 字节：两槽步长必须按它计算。 */

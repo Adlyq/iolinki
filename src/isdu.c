@@ -169,29 +169,36 @@ void iolink_isdu_bind_workspace(iolink_isdu_ctx_t* ctx, iolink_workspace_t* IOLI
 #endif
 }
 
-void iolink_isdu_init(iolink_isdu_ctx_t* ctx)
+int iolink_isdu_init(iolink_isdu_ctx_t* ctx,
+                     iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE od_self_ref)
 {
+    /* 缺失的必需绑定在任何副作用（含清零）之前被拒绝。 */
+    if ((ctx == NULL) || (od_self_ref == NULL)) {
+        return IOLINK_RESULT_INVALID;
+    }
     if (!iolink_ctx_zero(ctx, sizeof(iolink_isdu_ctx_t))) {
-        return;
+        return IOLINK_RESULT_INVALID;
     }
     ctx->state = ISDU_STATE_IDLE;
     ctx->resp_sel = 0U;
     ctx->resp_pub = 0U;
     /* 清零后没有任何槽被主泵占用：显式写成"无"（0 是合法槽号）。 */
     ctx->req_busy_sel = 0xFFU;
+    /* 清零后立即安装实例单元，之后不存在"已初始化但未绑定"的窗口。 */
+    ctx->od_self_ref = od_self_ref;
     /* 清零后的映像没有内容：标记失效，由第一次主泵读取/处理重建。 */
     iolink_isdu_dp_page1_invalidate(ctx);
 #if IOLINK_WORKSPACE_EMBEDDED
     isdu_attach_scratch(ctx, &ctx->scratch);
 #endif
+    return 0;
 }
 
-void iolink_isdu_bind_od(iolink_isdu_ctx_t* ctx, const iolink_od_app_t* IOLINK_NULLABLE app,
-                         iolink_app_t* IOLINK_NULLABLE self)
+void iolink_isdu_bind_od(iolink_isdu_ctx_t* ctx, const iolink_od_app_t* IOLINK_NULLABLE app)
 {
     if (ctx != NULL) {
+        /* 实例单元由 iolink_isdu_init() 安装一次；这里只换表。 */
         ctx->od = app;
-        ctx->od_self = self;
     }
 }
 
