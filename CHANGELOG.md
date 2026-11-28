@@ -45,15 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added (application OD reset hook)
 - `iolink_od_app_t` gains `reset` (`iolink_od_reset_fn`), called once by
   SystemCommand 0x82 (RestoreFactorySettings) and 0x83 (BackToBox) after the
-  library has reset what it can. The library only knows the defaults of
-  `IOLINK_OD_STORAGE_DS` entries with a STORAGE backend; `HANDLER` backends,
-  built-in handler entries and `IOLINK_OD_STORAGE_VOLATILE` parameters are the
-  application's, and this is the only place that can **report** a reset
-  failure: a non-zero result answers `0x35` and suppresses the subsequent
-  `DS_UPLOAD_FLAG` clear, diagnosis reset and `on_reset` notification, so the
-  master sees a consistent "reset did not complete" state. `on_reset` remains a
-  post-commit notification that cannot reject. `NULL` means the application has
-  nothing extra to reset.
+  library has reset what it can. What is left for it is the part whose defaults
+  exist only in the application: `HANDLER` backends (computed objects). Built-in
+  handler entries are handled by the ISDU layer's own reset steps
+  (`isdu_reset_access_locks()`, `isdu_reset_error_counters()`,
+  `isdu_reset_diagnostics()`), not by this hook. It is the only place that can
+  **report** a reset failure, and a non-zero result answers `0x36`
+  (FUNCTION_TEMP_UNAVAIL) and suppresses the subsequent `DS_UPLOAD_FLAG` clear,
+  diagnosis reset and `on_reset` notification, so the master sees a consistent
+  "reset did not complete" state. `on_reset` remains a post-commit notification
+  that cannot reject. `NULL` means the application has nothing extra to reset.
 - `iolink_device_request_defaults()` lets the application ask for a reset itself
   (local teach-in button, host tooling, an `on_change` hook that decides the
   whole parameter set must fall back). It only **books** the action: the reset

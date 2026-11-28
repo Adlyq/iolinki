@@ -637,12 +637,14 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
 }
 
 /**
- * @brief 把一条 STORAGE 表项写回它的出厂默认值（不经 validate、不判范围）。
+ * @brief 把一条 STORAGE 表项写回它的出厂默认值。
  *
  * 复位不是"主站写一个值"：默认值来自表项自己声明的 `scalar_default`，是构造时
- * 就确定的常量，不需要再过 `validate`（它存在的意义是审查主站送来的值）也不
- * 需要判 `range_min` / `range_max`。走的仍是同一条写入路径，因此 `on_change`
- * 照常触发——应用靠它知道"该落盘了"。
+ * 就确定的常量，所以**跳过应用自己的 `validate` 钩子**（它存在的意义是审查
+ * 主站送来的值）。但 datatype codec 的长度与范围检查仍然生效——`od_storage_write`
+ * 走 `iolink_od_decode()`，与 `iolink_ds_factory_reset()` 同一口径。默认值越界
+ * 意味着表项自相矛盾，此时复位失败是正确结果（`IOLINK_FEATURE_VALIDATE` 开启时
+ * 初始化自检本就会用 `OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝它）。
  *
  * `OctetString` 只把长度置 0（空串），**不**写 `block_default`：表项里的
  * `block_len` 是容量上限而不是默认值长度，库无从知道"默认内容有多长"；需要
@@ -651,10 +653,6 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
 static iolink_result_t od_reset_entry_to_default(const iolink_od_ctx_t* ctx,
                                                  const iolink_od_entry_t* entry)
 {
-    if (entry->u.storage.value == NULL) {
-        return iolink_result_error(IOLINK_RESULT_INVALID);
-    }
-
     if (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
         /* 空串：长度置 0，缓冲区内容保持原样（OD 的约定是"长度即有效字节数"，
          * 不给调用方一个必须清零的缓冲区）。 */
@@ -676,6 +674,10 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
     if (app == NULL) {
         return iolink_result_ok(0U);
     }
+    if ((app->entries == NULL) && (app->count > 0U)) {
+        /* 畸形表：与 `od_find_in()` 等入口一致，显式失败而不是解引用空指针。 */
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
 
     const iolink_od_ctx_t ctx = {.app = app, .self = self};
     iolink_result_t first_error = iolink_result_ok(0U);
@@ -685,6 +687,12 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
      * 通过 DS 备份/恢复它们。DS 集合（`IOLINK_OD_STORAGE_DS`）由
      * `iolink_ds_factory_reset()` 负责，此处跳过——否则同一条表项会被写两次、
      * `on_change` 触发两次。
+     *
+     * 另外两类即使满足上面的形状也不碰：
+     *  - `IOLINK_OD_WRITE_TRIGGER`：该语义是"值不保存、动作由 `on_change`
+     *    实现"（例如示教）。复位时写默认值会让工厂复位凭空执行一次动作。
+     *  - 不可写的表项（`IOLINK_OD_ACCESS_RO`）：主站也无法写它，它不是"可复位
+     *    的参量"，复位成默认值只会破坏应用维护的内容。
      *
      * `HANDLER` 后端（计算型对象）与内建处理器表项不归库：默认值只存在于
      * 应用的实现里，交给 `reset` 钩子。
@@ -698,6 +706,12 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
         }
         if ((entry->backend != (uint8_t) IOLINK_OD_BACKEND_STORAGE) ||
             (entry->handler != (uint8_t) IOLINK_OD_HANDLER_NONE)) {
+            continue;
+        }
+        if (entry->write_semantics == (uint8_t) IOLINK_OD_WRITE_TRIGGER) {
+            continue;
+        }
+        if ((entry->access & IOLINK_OD_ACCESS_WRITE) == 0U) {
             continue;
         }
         const iolink_result_t written = od_reset_entry_to_default(&ctx, entry);

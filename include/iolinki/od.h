@@ -191,21 +191,25 @@ typedef iolink_result_t (*iolink_od_write_fn)(iolink_app_t* IOLINK_NULLABLE self
                                               const uint8_t* data, size_t len);
 
 /**
- * @brief 应用表复位钩子（SystemCommand 0x82 / 0x83）。
+ * @brief 应用表复位钩子（SystemCommand 0x82 / 0x83 与设备层复位）。
  *
- * 库先复位它知道的默认值（STORAGE 后端且带 `IOLINK_OD_STORAGE_DS` 的表项），
- * 然后调用本钩子让应用复位其余表项：HANDLER 后端、内建处理器，以及
- * `IOLINK_OD_STORAGE_VOLATILE` 参数——这三类的出厂值只有应用知道。
+ * 库先复位它自己能决定的表项（见 @ref iolink_od_reset_app 的分工：DS 集合归
+ * `iolink_ds_factory_reset()`，`IOLINK_OD_STORAGE_VOLATILE` 参数归
+ * `iolink_od_reset_app()`），**然后**调用本钩子。留给钩子的是默认值只存在于
+ * 应用实现里的那部分：`HANDLER` 后端（计算型对象）与应用私有状态。
+ * 内建处理器表项由 ISDU 层各自的复位逻辑处理（`isdu_reset_access_locks()`、
+ * `isdu_reset_error_counters()`、`isdu_reset_diagnostics()` 等），不经过本钩子。
  *
- * 它是**唯一能报告复位失败**的位置：返回非零会让协议层回否定应答
- * （`0x35` FUNCTION_TEMP_UNAVAIL），且 0x82/0x83 后续的
- * `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知都不再执行，主站因此
- * 看到一个一致的"复位未完成"状态。`on_reset` 是提交后的通知，无法否决。
+ * 它是**唯一能报告"库不知道默认值那部分"失败**的位置：返回非零会让协议层回
+ * 否定应答 `0x36`（FUNCTION_TEMP_UNAVAIL；具体错误码只进设备侧日志，主站看到
+ * 的恒为 `0x36`），且 0x82/0x83 后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与
+ * `on_reset` 通知都不再执行，主站因此看到一个一致的"复位未完成"状态。
+ * `on_reset` 是提交后的通知，无法否决。
  *
  * @param self 应用实例指针（`iolink_device_app_t::self`，可为 NULL）
  * @param app  本表（即包含本钩子的那个 `iolink_od_app_t`）
- * @return 负值为内部错误，正值直接作为 ISDU ErrorCode 回给主站；
- *         成功用 `iolink_result_ok(0U)`
+ * @return 0 表示成功；非零使 0x82/0x83 回 `0x36`，设备层复位接口则把它作为
+ *         失败码返回。成功用 `iolink_result_ok(0U)`
  *
  * @note 回调在主上下文的 ISDU 服务过程中运行，不得阻塞或重入 `iolink_*`。
  */
@@ -708,15 +712,20 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
  * @brief 把应用表能自己复位的表项写回默认值，再调用应用钩子。
  *
  * SystemCommand 0x82/0x83 与设备层复位共用。库能处理的是
- * `STORAGE` 后端、`handler == IOLINK_OD_HANDLER_NONE`、且**不在 DS 集合**里的
- * 表项——即 `IOLINK_OD_STORAGE_VOLATILE` 参数：它们的默认值就写在表项里
- * （标量 `scalar_default`，字节串 `block_default`），但不参与主站的 DS 备份，
- * 因此没有别的路径会复位它们。标量按 codec 编码后写入；字节串用
- * `block_default`，没有显式默认值时长度置 0（空串）。
+ * `STORAGE` 后端、`handler == IOLINK_OD_HANDLER_NONE`、可写、且**不在 DS 集合**
+ * 里的表项——即 `IOLINK_OD_STORAGE_VOLATILE` 参数：它们的默认值就写在表项里
+ * （标量 `scalar_default`），但主站无法通过 DS 备份/恢复它们，因此没有别的
+ * 路径会复位。标量按 codec 编码后写入；字节串只把长度置 0（空串）——表项里的
+ * `block_len` 是容量上限而非默认值长度，需要具体默认字节的应用在钩子里写。
+ *
+ * 跳过 `IOLINK_OD_WRITE_TRIGGER` 表项：该语义是"值不保存、动作由 `on_change`
+ * 实现"，复位时写默认值会让工厂复位凭空执行一次动作。也跳过不可写
+ * （`IOLINK_OD_ACCESS_RO`）表项：它们不是可复位的参量。
  *
  * 复位走统一写路径，所以每条的 `on_change` 都会触发（应用靠它落盘），但
- * **不**经过 `validate`、也不判 `range_min`/`range_max`：默认值是构造期常量，
- * 不是主站送来的待审输入。
+ * **跳过应用自己的 `validate` 钩子**——默认值是构造期常量，不是主站送来的待审
+ * 输入。datatype codec 的长度与范围检查仍然生效（与 `iolink_ds_factory_reset()`
+ * 同一口径），因此默认值越界的表项会让复位失败。
  *
  * 跳过 `IOLINK_OD_STORAGE_DS` 表项是有意的分工：那部分由
  * `iolink_ds_factory_reset()` 负责（它还要收敛暂存镜像与校验和）。两边都处理

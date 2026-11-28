@@ -800,9 +800,16 @@ static const iolink_od_app_t g_app_od = {
 ```
 
 `reset` 钩子是**唯一能报告"库不知道默认值的那部分"失败**的位置：返回非零使 0x82/0x83
-回否定应答（`0x35`），并且后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知
-都不执行。库侧某条表项失败同样使命令失败。`on_reset` 则是提交后的通知，不能否决也
-不能报错。`reset` 为 NULL 表示应用没有需要额外复位的表项。
+回否定应答 `0x36`（FUNCTION_TEMP_UNAVAIL；具体错误码只进设备侧日志，主站看到的恒为
+`0x36`），并且后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知都不执行。库侧
+某条表项失败同样使命令失败。`on_reset` 则是提交后的通知，不能否决也不能报错。
+`reset` 为 NULL 表示应用没有需要额外复位的表项。
+
+跳过两类表项：`IOLINK_OD_WRITE_TRIGGER`（该语义是"值不保存、动作由 `on_change`
+实现"，复位时写默认值会让工厂复位凭空执行一次动作）与不可写（`IOLINK_OD_ACCESS_RO`）
+表项。复位**跳过应用自己的 `validate` 钩子**，但 datatype codec 的长度与范围检查仍然
+生效（与 DS 侧同一口径），因此默认值越界的表项会让复位失败——`IOLINK_FEATURE_VALIDATE`
+开启时这种表在初始化自检阶段就会被 `OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝。
 
 调用方（ISDU 命令分发与设备层复位接口）只负责按顺序编排：先
 `iolink_ds_factory_reset()`，再 `iolink_od_reset_app()`。`IOLINK_FEATURE_DATA_STORAGE=0`
