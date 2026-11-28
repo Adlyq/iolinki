@@ -198,7 +198,7 @@ check_shellcheck() {
     local scripts=(tools/gates.sh tools/build_matrix.sh tools/coverage.sh
                    tools/diff_matrix.sh tools/check_ownership.sh
                    tools/check_test_whitebox.sh tools/check_test_gates.sh
-                   tools/check_nullability.sh tools/fuzz.sh
+                   tools/check_nullability.sh tools/check_port_critical_seam.sh tools/fuzz.sh
                    tools/clean_builds.sh tools/test_install_consumer.sh
                    tools/wcet_run.sh tools/check_profile_abi.sh
                    tools/matrix_configs.sh
@@ -251,6 +251,7 @@ group_quick() {
     step "shellcheck" check_shellcheck || status=1
     step "DLL ownership isolation" ./tools/check_ownership.sh || status=1
     step "nullability regions" check_nullability || status=1
+    step "port critical-section seam" ./tools/check_port_critical_seam.sh || status=1
     step "test conventions (white-box, teardown)" check_test_conventions || status=1
     parallel_join || status=1
     return "$status"

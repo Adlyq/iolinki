@@ -75,6 +75,10 @@ static void test_port_config_seam_took_over(void** state)
 {
     (void) state;
     assert_int_equal(IOLINK_PLATFORM_CRITICAL_READY, 1);
+    /* `port_freertos.h` 必须声明"本构建用宏接管"。`port.h` 靠这一位判断
+     * `IOLINK_PLATFORM_CRITICAL_READY`，也靠它拒绝对未拿到宏的翻译单元
+     * 静默回落到弱符号——那会在同一个构建里混进两套互斥。 */
+    assert_int_equal(IOLINK_PORT_CRITICAL_IS_MACRO, 1);
 }
 
 /** @brief 端口的 token 实现必须把 enter 拿到的屏蔽状态原样交回 exit。 */

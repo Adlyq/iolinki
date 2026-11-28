@@ -63,23 +63,23 @@
  * `pdMS_TO_TICKS()` 向下取整：`configTICK_RATE_HZ < 1000` 时
  * `pdMS_TO_TICKS(1) == 0`，`ulTaskNotifyTake(pdTRUE, 0)` 会立即返回，
  * 把"按截止时间睡眠"退化成忙等；`pdMS_TO_TICKS(0xFFFFFFFF)` 还会在乘法处
- * 溢出。所以这里自带 ceil 版本，并且先把 `IOLINK_PUMP_FOREVER` 摘出去。
+ * 溢出。所以需要按 tick 向上取整，并且先把 `IOLINK_PUMP_FOREVER` 摘出去；
+ * 换算属于调用方的调度策略，参考写法见 docs/PORTING.md。
  */
 
-#include "iolinki/port.h"
-
+/* 必须先拿 FreeRTOS 的类型与 `portSET_INTERRUPT_MASK_FROM_ISR` 原型，再把宏
+ * 交给下面给 port.h 用。 */
 #include "FreeRTOS.h"
 #include "task.h"
 
 /* -------------------------------------------------------------------------
  * 临界区：token 形式
  *
- * 这是**覆盖**头：port.h 已经按 profile 定义了默认宏，这里显式撤下再换成
- * FreeRTOS 原生实现，因此 `#undef` 是有意的，不是绕过保护。
+ * 这个头文件是**被 port.h 包含**的端口配置头（通过 IOLINK_PORT_CONFIG_FILE），
+ * 因此它在 port.h 定义默认宏**之前**运行，直接定义即可，不需要 `#undef`。
+ * 直接 `#include "iolinki/port_freertos.h"` 也成立：port.h 之后的引用会命中
+ * 保护宏，而这些宏已经在作用域里。
  * ------------------------------------------------------------------------- */
-
-#undef IOLINK_CRITICAL_ENTER
-#undef IOLINK_CRITICAL_EXIT
 
 /**
  * @brief 进入临界区，返回需要保存的中断屏蔽状态。
@@ -93,9 +93,16 @@
 /** @brief 退出临界区，恢复 @p state 捕获的屏蔽状态。 */
 #define IOLINK_CRITICAL_EXIT(state) portCLEAR_INTERRUPT_MASK_FROM_ISR((UBaseType_t) (state))
 
-/* 宏已接管：初始化不需要探测 platform.c 的弱默认实现。 */
-#undef IOLINK_PLATFORM_CRITICAL_READY
-#define IOLINK_PLATFORM_CRITICAL_READY 1
+/**
+ * @brief 声明"本构建用宏接管临界区"。
+ *
+ * `port.h` 用它决定 `IOLINK_PLATFORM_CRITICAL_READY`，并在某个翻译单元只拿到
+ * 这个声明、没拿到宏时直接报错——那意味着 `IOLINK_PORT_CONFIG_FILE` 没有覆盖
+ * 到库的编译单元，同一个构建里会混进两套互斥。
+ */
+#define IOLINK_PORT_CRITICAL_IS_MACRO 1
+
+#include "iolinki/port.h"
 
 /* -------------------------------------------------------------------------
  * 发布字：真实的获取/释放语义

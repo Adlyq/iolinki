@@ -197,15 +197,29 @@ token 形式本身就让嵌套安全：每个 `enter` 返回自己的快照，�
 也不需要按调用上下文分流。`void(void)` 形式在 FreeRTOS 上只能靠
 `xPortIsInsideInterrupt()` 在运行期猜测上下文，既不可移植，也无法在多核上表达"哪把锁"。
 
-端口还可以**用宏接管**，此时 `IOLINK_PLATFORM_CRITICAL_READY` 为 1，
-`iolink_device_init()` 跳过弱默认实现的探测：
+端口还可以**用宏接管**，此时要同时把 `IOLINK_PORT_CRITICAL_IS_MACRO` 定义为 1：
 
 ```c
 #define IOLINK_CRITICAL_ENTER() ...        /* 返回 token 的表达式 */
 #define IOLINK_CRITICAL_EXIT(state) ...    /* 消费 token 的语句 */
+#define IOLINK_PORT_CRITICAL_IS_MACRO 1    /* 声明"本构建用宏接管" */
 ```
 
 `SMP` 档的自旋锁**必须**走这条路径：锁句柄塞不进弱符号函数的签名。
+
+> **宏接管必须覆盖整个构建，包括库自己的翻译单元。**
+>
+> 宏是按翻译单元生效的，而库有它自己的 `.c` 文件。只在应用侧定义这些宏（例如
+> 应用头文件里 include 了 `port_freertos.h`）而库编译时没有，同一个镜像里就会
+> 存在**两套互斥**：库走 `src/platform.c` 的弱符号空实现，应用走真实屏蔽位。
+> 库的临界区因此完全挡不住数据中断，`dll_state_commit()` 的序号协议与
+> `dll_send()` 的应答发布会在运行期偶发撕裂——这类缺陷极难定位。
+>
+> 所以 `IOLINK_PORT_CONFIG_FILE` 必须通过**构建系统**给出（`target_compile_definitions`
+> / `CMAKE_C_FLAGS`，`PUBLIC` 传播），而不是写在某个应用源文件里。
+> `port.h` 会用 `IOLINK_PORT_CRITICAL_IS_MACRO` 做一致性检查：声明了宏接管却
+> 没拿到宏的翻译单元会**编译失败**，而不是静默回落到弱符号。
+> `tools/check_port_critical_seam.sh`（`gates.sh quick` 的一部分）把这条契约钉住。
 
 `src/platform.c` 里的弱空实现只是让库可链接。档位需要真实实现而端口没提供（或只
 提供了弱默认）时，`iolink_device_init()` 返回 `IOLINK_DEVICE_INIT_ERR_CRITICAL`。
@@ -245,7 +259,7 @@ void iolink_critical_exit(iolink_critical_state_t state)
 #include "iolinki/port_freertos.h"
 ```
 
-它提供三样东西：
+它提供两样东西：
 
 - token 临界区：`IOLINK_CRITICAL_ENTER()` 就是
   `portSET_INTERRUPT_MASK_FROM_ISR()`，退出时交回
@@ -255,6 +269,9 @@ void iolink_critical_exit(iolink_critical_state_t state)
 - `IOLINK_ATOMIC_LOAD_IMPL` / `IOLINK_ATOMIC_STORE_IMPL`：`__atomic_load_n` 的
   获取语义与 `__atomic_store_n` 的释放语义。库只做单次加载/存储，因此这里不需要、
   也不该引入 `__atomic_fetch_*`。
+
+同时它把 `IOLINK_PORT_CRITICAL_IS_MACRO` 定义为 1，这样 `port.h` 知道本构建用宏
+接管；若某个翻译单元（例如库的某个 `.c`）没拿到宏，会直接编译失败。
 
 毫秒→tick 的换算不在这个头文件里：它是调用方的调度策略，不是端口契约。RTOS
 集成一节给出一份可直接抄用的实现。

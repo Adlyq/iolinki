@@ -301,27 +301,42 @@ static inline void iolink_atomic_store(volatile IOLINK_ATOMIC_UINT_T* word,
  * @endcode
  *
  * 端口可以用宏直接接管（SMP 档的自旋锁必须走这条，因为句柄不能塞进
- * 弱符号函数签名）：定义 `IOLINK_CRITICAL_ENTER()` 为返回 token 的表达式、
- * `IOLINK_CRITICAL_EXIT(state)` 为释放语句即可，此时
- * `IOLINK_PLATFORM_CRITICAL_READY` 为 1，`iolink_device_init()` 跳过弱默认
- * 探针。未接管时回落到 `src/platform.c` 的弱符号。
+ * 弱符号函数签名）：在端口配置头里定义 `IOLINK_CRITICAL_ENTER()` 为返回
+ * token 的表达式、`IOLINK_CRITICAL_EXIT(state)` 为释放语句，**并把
+ * `IOLINK_PORT_CRITICAL_IS_MACRO` 定义为 1**。未接管时回落到
+ * `src/platform.c` 的弱符号。
+ *
+ * @warning 宏接管是**按翻译单元**生效的，而库有它自己的翻译单元。只在应用
+ * 侧定义宏（例如应用头文件里 include 了 `port_freertos.h`）而库编译时没有
+ * 定义，会得到一个构建里存在两套互斥：库走弱符号空实现，应用走真实屏蔽位，
+ * 库的临界区因此完全挡不住数据中断。所以 `IOLINK_PORT_CRITICAL_IS_MACRO`
+ * **必须通过编译选项对整个构建（库 + 应用）给出**，例如
+ * `-DIOLINK_PORT_CRITICAL_IS_MACRO=1`，并与 `IOLINK_PORT_CONFIG_FILE`
+ * 一起设置。
  *
  * 不需要临界区的档位（`SINGLE`）展开为空，并且完全不引用符号。
  */
 #if IOLINK_NEED_CRITICAL
-#if defined(IOLINK_CRITICAL_ENTER) && defined(IOLINK_CRITICAL_EXIT)
-#define IOLINK_PLATFORM_CRITICAL_READY 1
-#elif defined(IOLINK_CRITICAL_ENTER) || defined(IOLINK_CRITICAL_EXIT)
-/* 只接管一半会把端口宏与弱符号混配（例如 ENTER 是宏、EXIT 是弱默认空实现），
- * 现场会表现为"临界区不生效"，远离真正原因。在编译期直接拒绝。 */
-#error "define both IOLINK_CRITICAL_ENTER and IOLINK_CRITICAL_EXIT, or neither"
-#else
 #ifndef IOLINK_CRITICAL_ENTER
+#if defined(IOLINK_PORT_CRITICAL_IS_MACRO) && (IOLINK_PORT_CRITICAL_IS_MACRO != 0)
+/* 构建声明"端口用宏接管"，但这个翻译单元没拿到宏：多半是
+ * `IOLINK_PORT_CONFIG_FILE` 没覆盖到库的编译单元。静默回落会把两套互斥
+ * 混进同一个构建，因此直接拒绝。 */
+#error \
+    "IOLINK_PORT_CRITICAL_IS_MACRO=1 but this translation unit has no IOLINK_CRITICAL_ENTER: make IOLINK_PORT_CONFIG_FILE apply to the whole build (library included)"
+#endif
 #define IOLINK_CRITICAL_ENTER() iolink_critical_enter()
 #endif
 #ifndef IOLINK_CRITICAL_EXIT
+#if defined(IOLINK_PORT_CRITICAL_IS_MACRO) && (IOLINK_PORT_CRITICAL_IS_MACRO != 0)
+#error \
+    "IOLINK_PORT_CRITICAL_IS_MACRO=1 but this translation unit has no IOLINK_CRITICAL_EXIT: make IOLINK_PORT_CONFIG_FILE apply to the whole build (library included)"
+#endif
 #define IOLINK_CRITICAL_EXIT(state) iolink_critical_exit(state)
 #endif
+#if defined(IOLINK_PORT_CRITICAL_IS_MACRO) && (IOLINK_PORT_CRITICAL_IS_MACRO != 0)
+#define IOLINK_PLATFORM_CRITICAL_READY 1
+#else
 #define IOLINK_PLATFORM_CRITICAL_READY 0
 #endif
 #else

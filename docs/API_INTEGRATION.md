@@ -121,6 +121,12 @@ token 必须是**值**（Cortex-M 的 PRIMASK/BASEPRI 快照、FreeRTOS
 提供获取/释放语义的发布字宏。它要求数据中断位于
 `configMAX_SYSCALL_INTERRUPT_PRIORITY` 这一级或更低，否则屏蔽不到数据中断。
 
+宏接管是按翻译单元生效的，而库有自己的翻译单元：`IOLINK_PORT_CONFIG_FILE` 必须通过
+构建系统（`PUBLIC` 传播的编译定义）覆盖**库和应用**，否则同一个镜像里会出现两套互斥
+（库走弱符号空实现、应用走真实屏蔽位），库的临界区挡不住数据中断。端口配置头把
+`IOLINK_PORT_CRITICAL_IS_MACRO` 定义为 1 来声明接管；声明了却没拿到宏的翻译单元会
+编译失败，而不是静默回落。
+
 毫秒→tick 的换算不在这个头里：它是调用方的调度策略，参考实现见
 [PORTING](PORTING.md) 的 RTOS 集成一节。
 

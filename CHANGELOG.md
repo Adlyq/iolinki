@@ -49,9 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test, fuzz and harness implementation were converted; the Cortex-M examples
   drop their `s_crit_depth`/`s_crit_primask` globals because a token is
   nesting-safe by construction. A port can also take the macros over directly
-  with `IOLINK_CRITICAL_ENTER`/`IOLINK_CRITICAL_EXIT`, which sets
+  with `IOLINK_CRITICAL_ENTER`/`IOLINK_CRITICAL_EXIT` plus
+  `IOLINK_PORT_CRITICAL_IS_MACRO 1`, which sets
   `IOLINK_PLATFORM_CRITICAL_READY` and skips the weak-default probe (an SMP
-  spinlock must use this path).
+  spinlock must use this path). Macro takeover is per translation unit, so the
+  port config header must reach the library's own objects too -- a build that
+  declares the takeover but leaves a library object without the macros now
+  fails to compile instead of silently mixing two mutexes in one image (the
+  library on the weak no-op, the application on real masks, so the library's
+  critical sections would stop excluding the data interrupt).
+  `tools/check_port_critical_seam.sh` pins this contract.
 - `dll_state_commit()` and `dll_state_commit_if_seq()` fence after writing
   `b_state`/`b_state_seq`, and `dll_state_seq_load()` fences before reading the
   sequence. The critical section alone only orders readers on the same CPU, so
