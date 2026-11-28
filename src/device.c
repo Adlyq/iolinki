@@ -838,11 +838,16 @@ iolink_ds_ctx_t* iolink_device_get_ds_ctx(iolink_device_ctx_t* ctx)
 
 int iolink_device_get_od_ctx(const iolink_device_ctx_t* ctx, iolink_od_ctx_t* out)
 {
-    if ((ctx == NULL) || (out == NULL)) {
+    if (out == NULL) {
+        /* 没有可写的视图：无从清零，只能显式失败。 */
         return IOLINK_RESULT_INVALID;
     }
-    /* 失败时不留半绑定视图：先清空，再只在成功路径填写。 */
+    /* 失败时不留半绑定视图：先清空，再只在成功路径填写。ctx 为 NULL 时
+     * 同样要清，否则调用方会拿到上一次 memset 留下的看似有效的对象。 */
     (void) memset(out, 0, sizeof(*out));
+    if (ctx == NULL) {
+        return IOLINK_RESULT_INVALID;
+    }
     if (ctx->config == NULL) {
         /* 未初始化，或上次初始化（含重新初始化）失败：没有可访问的应用表
          * 与实例单元，不能把旧 `ctx->config` 或半初始化配置当成有效设备。 */

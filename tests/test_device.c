@@ -605,14 +605,17 @@ static void test_device_baudrate_is_compiled(void** state)
 static uint16_t g_od_scalar;
 static unsigned g_od_validate_calls;
 static unsigned g_od_change_calls;
+/* 钩子实际收到的实例单元：用来断言 self 没有被丢弃、替换或伪造。 */
+static iolink_app_t* IOLINK_NULLABLE g_od_validate_self;
+static iolink_app_t* IOLINK_NULLABLE g_od_change_self;
 
 static iolink_result_t device_od_validate(iolink_app_t* IOLINK_NULLABLE self,
                                           const iolink_od_entry_t* entry, const uint8_t* data,
                                           size_t len)
 {
-    (void) self;
     (void) entry;
     (void) data;
+    g_od_validate_self = self;
     g_od_validate_calls++;
     return iolink_result_ok((uint16_t) len);
 }
@@ -620,10 +623,10 @@ static iolink_result_t device_od_validate(iolink_app_t* IOLINK_NULLABLE self,
 static void device_od_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
                              const uint8_t* data, size_t len)
 {
-    (void) self;
     (void) entry;
     (void) data;
     (void) len;
+    g_od_change_self = self;
     g_od_change_calls++;
 }
 
@@ -677,10 +680,17 @@ static void test_device_get_od_ctx_reads_and_writes_through_hooks(void** state)
     const uint8_t wire[2] = {0x12U, 0x34U};
     g_od_validate_calls = 0U;
     g_od_change_calls = 0U;
+    g_od_validate_self = NULL;
+    g_od_change_self = NULL;
     assert_true(iolink_result_succeeded(iolink_od_write_value(&view, entry, 0U, wire, 2U)));
     assert_int_equal(g_od_validate_calls, 1U);
     assert_int_equal(g_od_change_calls, 1U);
     assert_int_equal(g_od_scalar, 0x1234U);
+
+    /* 钩子收到的是同一个应用实例单元（不是 NULL 也不是副本）：
+     * 直接断言回调实参，而不是只看 view.self_ref 的地址。 */
+    assert_ptr_equal(g_od_validate_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
+    assert_ptr_equal(g_od_change_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
 
     /* 钩子看到的是同一个应用实例单元（不是 NULL 也不是副本）。 */
     assert_ptr_equal(view.self_ref, &app.self);
@@ -698,8 +708,11 @@ static void test_device_get_od_ctx_rejects_and_clears(void** state)
     (void) memset(&view, 0xA5, sizeof(view));
     assert_int_equal(iolink_device_get_od_ctx(&ctx, TEST_NULL(iolink_od_ctx_t*)),
                      IOLINK_RESULT_INVALID);
+    /* ctx 为 NULL 的分支同样必须清空 out：立刻断言，后面的 memset 不能替它作证。 */
     assert_int_equal(iolink_device_get_od_ctx(TEST_NULL(const iolink_device_ctx_t*), &view),
                      IOLINK_RESULT_INVALID);
+    assert_null(view.app);
+    assert_null(view.self_ref);
     /* 未初始化（零初始化）上下文：可访问状态不存在。 */
     (void) memset(&view, 0xA5, sizeof(view));
     assert_int_equal(iolink_device_get_od_ctx(&ctx, &view), IOLINK_RESULT_INVALID);
@@ -775,6 +788,22 @@ static void test_device_null_instance_cell_is_legal(void** state)
     /* 引用存在、目标为 NULL：明确的"无实例"，不是缺失绑定。 */
     assert_ptr_equal(view.self_ref, &app.self);
     assert_null(*view.self_ref);
+
+    /* 同一情形下真实写入：钩子收到的是声明的 NULL 目标，而不是被丢弃的
+     * self 或某个替代实例。 */
+    const iolink_od_entry_t* entry = iolink_od_find(&od, 0x0200U, 0U);
+    assert_non_null(entry);
+    const uint8_t wire[2] = {0xABU, 0xCDU};
+    g_od_validate_calls = 0U;
+    g_od_change_calls = 0U;
+    g_od_validate_self = (iolink_app_t * IOLINK_NULLABLE) & entry;
+    g_od_change_self = (iolink_app_t * IOLINK_NULLABLE) & entry;
+    assert_true(iolink_result_succeeded(iolink_od_write_value(&view, entry, 0U, wire, 2U)));
+    assert_int_equal(g_od_validate_calls, 1U);
+    assert_int_equal(g_od_change_calls, 1U);
+    assert_null(g_od_validate_self);
+    assert_null(g_od_change_self);
+    assert_int_equal(g_od_scalar, 0xABCDU);
 }
 
 /* 两个设备实例各有自己的应用单元引用：clock 与 OD 钩子不得串用。 */
