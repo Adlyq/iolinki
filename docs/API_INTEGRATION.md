@@ -790,8 +790,15 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 - `VOLATILE` 表项（第二行）的字节串只把长度置 0——`block_len` 是容量上限而不是默认值
   长度，库无从知道默认内容多长；需要默认字节的应用在 `reset` 钩子里写。
 
-两段都**跳过应用自己的 `validate` 钩子**（默认值是构造期常量，不是主站送来的待审输入），
-但 datatype codec 的长度与范围检查仍然生效，因此默认值越界的表项会让复位失败——
+两段在 `validate` 上**并不相同**，写应用钩子时必须分清：
+
+- DS 集合走 `iolink_od_write_value()`，因此**会执行**应用自己的 `validate` 与
+  `on_change`。把"默认值不合法"的判据只写在 `validate` 里，会让 0x82/0x83 意外
+  回 `0x36`。
+- `VOLATILE` 段走 `od_storage_write()`，**跳过** `validate`（默认值是构造期常量，
+  不是主站送来的待审输入），只触发 `on_change`。
+
+两段都仍然经过 datatype codec 的长度与范围检查，因此默认值越界的表项会让复位失败；
 `IOLINK_FEATURE_VALIDATE` 开启时这种表在初始化自检阶段就会被
 `OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝。
 
@@ -1112,8 +1119,11 @@ DS 是对象字典的投影：参数集合就是标准表与应用表中 `storag
 - **访问锁**：`IOLINK_LOCK_DS`（DeviceAccessLocks 位 1）下的 `State_Property`、
   `DS_Command` 与 `DS_UPLOAD_REQ` 行为见
   [STORAGE.md §4.4](STORAGE.md#44-访问锁下的-ds-行为)。
-- **出厂复位**：`iolink_ds_factory_reset()` 只恢复 DS 集合中的 `STORAGE` 表项，
-  统一写路径会触发 `on_change`；`HANDLER` 表项由应用 `on_reset` 恢复。
+- **出厂复位**：`iolink_ds_factory_reset()` 只恢复 DS 集合中的 `STORAGE` 表项。
+  它先中止在途块传输（上传与下载都算），再经统一写路径写入默认值，因此每条表项的
+  `validate` 与 `on_change` 都会执行；结束后按与上报/上传同源的序列化重建
+  `Data_Storage_Size` 与 `Parameter_Checksum`，参数集放不进镜像时返回负值而不发布
+  校验和。`HANDLER` 表项由应用 `on_reset` 恢复。
 
 DS 映像不是常驻状态：上下文只持有指向暂存缓冲的指针（
 `iolink_workspace_t::ds_stage`，或内嵌 fallback）。上传和 `Parameter_Checksum` 读取

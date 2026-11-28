@@ -536,17 +536,33 @@ static const iolink_od_app_t k_factory_continue_app = {
 
 /* 默认值合法的 DS 标量：复位必然成功，用来观察"复位后校验和是否刷新"。 */
 #define FACTORY_PLAIN_IDX 0x0062U
+/* 复位后仍超过 IOLINK_DS_STREAM_CHUNK（32）字节的 DS 字节串。只统计的序列化
+ * 按 32 字节分块读值，超长参数会被截断成 0 长度记录，于是与上传镜像的校验和
+ * 分叉——这条表项就是那个差异的观察点。 */
+#define FACTORY_LONG_IDX 0x0063U
+#define FACTORY_LONG_DEFAULT_LEN 48U
 static uint8_t g_factory_plain_value;
+static uint8_t g_factory_long_value[64];
+static uint8_t g_factory_long_len;
+static const uint8_t k_factory_long_default[FACTORY_LONG_DEFAULT_LEN] = {
+    0xA5U, 0x5AU, 0x01U, 0x02U, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U, 0x08U, 0x09U, 0x0AU,
+    0x0BU, 0x0CU, 0x0DU, 0x0EU, 0x0FU, 0x10U, 0x11U, 0x12U, 0x13U, 0x14U, 0x15U, 0x16U,
+    0x17U, 0x18U, 0x19U, 0x1AU, 0x1BU, 0x1CU, 0x1DU, 0x1EU, 0x1FU, 0x20U, 0x21U, 0x22U,
+    0x23U, 0x24U, 0x25U, 0x26U, 0x27U, 0x28U, 0x29U, 0x2AU, 0x2BU, 0x2CU, 0x2DU, 0x2EU,
+};
 
-static const iolink_od_entry_t k_factory_plain_entries[] = {
+static iolink_od_entry_t g_factory_plain_entries[] = {
     IOLINK_OD_SCALAR_STORAGE(FACTORY_PLAIN_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
                              IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, 7U,
                              "PlainReset", &g_factory_plain_value),
+    IOLINK_OD_BYTES_STORAGE(FACTORY_LONG_IDX, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+                            IOLINK_OD_STORAGE_DS, FACTORY_LONG_DEFAULT_LEN, "LongResetBytes",
+                            g_factory_long_value, &g_factory_long_len),
 };
 
 static const iolink_od_app_t k_factory_plain_app = {
-    .entries = k_factory_plain_entries,
-    .count = sizeof(k_factory_plain_entries) / sizeof(k_factory_plain_entries[0]),
+    .entries = g_factory_plain_entries,
+    .count = sizeof(g_factory_plain_entries) / sizeof(g_factory_plain_entries[0]),
 };
 
 /* HANDLER 表项不归库的工厂复位管理：保持写前值，复位返回 0，由应用的
@@ -606,15 +622,15 @@ static void test_ds_factory_reset_discards_active_upload(void** state)
 }
 
 /**
- * @brief 复位后本地校验和立刻反映新参数集，且不动下载暂存。
+ * @brief 复位重建大小与校验和，并让复位后的参数集与上传镜像同源。
  *
- * `0x0003 Parameter_Checksum` 是主站判断"设备参数是否与我的一致"的唯一依据。
- * 复位改了参数却不刷新校验和，主站就会一直读到复位前的值并据此认为已同步。
- *
- * 同时钉住刷新方式：不能用 `iolink_ds_refresh()`——它把序列化结果写进
- * `image` 并抬高 `image_len`，而那个缓冲同时是下载暂存，复位刚丢弃它。
+ * `0x0003` 子索引 3（Data_Storage_Size）直接读 `image_len`、子索引 4 读
+ * `current_checksum`，两者必须描述**复位后**的参数集：不刷新，主站就会读到
+ * 复位前的值并据此认为已同步；只统计的序列化又会把超过 32 字节的参数截断成
+ * 0 长度记录，使校验和与上传镜像分叉。表里那条 48 字节的字节串就是为后一种
+ * 缺陷准备的观察点。
  */
-static void test_ds_factory_reset_refreshes_checksum_only(void** state)
+static void test_ds_factory_reset_rebuilds_size_and_checksum(void** state)
 {
     (void) state;
     iolink_ds_ctx_t ds;
@@ -624,6 +640,10 @@ static void test_ds_factory_reset_refreshes_checksum_only(void** state)
 
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
+    /* 字节串的默认内容只能运行期补：`IOLINK_OD_BYTES_STORAGE` 把 block_default
+     * 固定为 NULL，而复位正是按它写回默认值。 */
+    g_factory_plain_entries[1].block_default = k_factory_long_default;
+
     iolink_ds_init(&ds);
     merged = test_od_with_tags(&k_factory_plain_app, test_params_od(test_env_params(&g_test_env)),
                                merged_storage, 64U);
@@ -631,6 +651,7 @@ static void test_ds_factory_reset_refreshes_checksum_only(void** state)
 
     /* 复位前持有非默认值，并记下"复位前"的校验和。 */
     g_factory_plain_value = 42U;
+    g_factory_long_len = 0U;
     assert_true(iolink_ds_serialize(&ds, NULL, 0U) >= 0);
     const uint32_t before = iolink_ds_checksum(&ds);
 
@@ -643,18 +664,23 @@ static void test_ds_factory_reset_refreshes_checksum_only(void** state)
 
     assert_int_equal(iolink_ds_factory_reset(&ds), 0);
     assert_int_equal(g_factory_plain_value, 7U);
+    /* 默认内容确实写回去了，且长度超过 32 字节（见文件头说明）。 */
+    assert_int_equal(g_factory_long_len, FACTORY_LONG_DEFAULT_LEN);
+    /* IOLINK_DS_STREAM_CHUNK 是库内部常量；这里只断言长度确实超过它。 */
+    assert_true((size_t) g_factory_long_len > 32U);
+    assert_memory_equal(g_factory_long_value, k_factory_long_default, FACTORY_LONG_DEFAULT_LEN);
     assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
 
-    /* 复位后报告的大小描述的是**复位后的参数集**，不是暂存的字节数，
-     * 也不是 0：`Data_Storage_Size`（0x0003/3）直接读它。 */
+    /* 大小与校验和描述复位后的参数集：既不是暂存字节数，也不是 0。 */
     const uint32_t after_reset = iolink_ds_checksum(&ds);
     assert_int_not_equal(after_reset, before);
-    assert_int_equal(ds.image_len, (size_t) iolink_ds_size(&ds));
     assert_true(ds.image_len > 0U);
 
-    /* 与上传镜像同源的绑定缓冲路径必须给出同一个校验和：只统计的序列化会按
-     * 32 字节分块读值，超长参数被截断，两条路的校验和就会分叉。 */
-    assert_true(iolink_ds_build_image(&ds) > 0);
+    /* 与上传镜像同源的绑定缓冲路径必须给出同一个校验和与同一个大小。
+     * 若尾部退回"只统计"的序列化，48 字节参数会被截断，这两条断言都会红。 */
+    const int built = iolink_ds_build_image(&ds);
+    assert_true(built > 0);
+    assert_int_equal(ds.image_len, (size_t) built);
     assert_int_equal(iolink_ds_checksum(&ds), after_reset);
 }
 
@@ -877,6 +903,42 @@ static void test_ds_discard_keeps_reported_size_without_buffer(void** state)
 }
 
 /* 表项的 block_len 限制存入镜像的值。 */
+/* 每记录 4 字节头：52 条 U8 表项就会越过 IOLINK_DS_IMAGE_MAX（256）。 */
+#define TOO_MANY_COUNT 52U
+static uint8_t g_too_many_values[TOO_MANY_COUNT];
+static iolink_od_entry_t g_too_many_entries[TOO_MANY_COUNT];
+
+/**
+ * @brief 参数集放不进镜像时显式失败，且**不**把校验和写成 0。
+ *
+ * Fletcher-32 的空集值也是 0，所以"失败时留 0"与"参数集为空"不可区分——
+ * 项目规则要求这种情形显式失败。用例先把 `current_checksum` 设成哨兵值，
+ * 断言失败后它没被改写。
+ */
+static void test_ds_factory_reset_fails_when_image_overflows(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+    iolink_od_app_t app = {.entries = g_too_many_entries, .count = TOO_MANY_COUNT};
+
+    test_env_init(&g_test_env, NULL);
+    test_env_reset_params(&g_test_env);
+    for (size_t i = 0U; i < TOO_MANY_COUNT; i++) {
+        g_too_many_values[i] = (uint8_t) i;
+        g_too_many_entries[i] = (iolink_od_entry_t) IOLINK_OD_SCALAR_STORAGE(
+            (uint16_t) (0x0100U + i), IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+            IOLINK_OD_STORAGE_DS, 0U, 200U, 7U, "TooMany", &g_too_many_values[i]);
+    }
+
+    iolink_ds_init(&ds);
+    iolink_ds_bind_sources(&ds, &app, NULL);
+    ds.current_checksum = 0x12345678U;
+
+    assert_int_equal(iolink_ds_factory_reset(&ds), -1);
+    /* 显式失败，不是"校验和 0"。 */
+    assert_int_equal(ds.current_checksum, 0x12345678U);
+}
+
 static void test_ds_entry_block_len_bounds_value(void** state)
 {
     (void) state;
@@ -1527,8 +1589,9 @@ int main(void)
         cmocka_unit_test(test_ds_vendor_param_set_round_trip),
         cmocka_unit_test(test_ds_factory_reset_skips_handler_entries),
         cmocka_unit_test(test_ds_factory_reset_continues_after_failure),
-        cmocka_unit_test(test_ds_factory_reset_refreshes_checksum_only),
+        cmocka_unit_test(test_ds_factory_reset_rebuilds_size_and_checksum),
         cmocka_unit_test(test_ds_factory_reset_discards_active_upload),
+        cmocka_unit_test(test_ds_factory_reset_fails_when_image_overflows),
         cmocka_unit_test(test_ds_entry_block_len_bounds_value),
         cmocka_unit_test(test_ds_download_end_error_classification),
         cmocka_unit_test(test_ds_download_end_without_staging_buffer),
