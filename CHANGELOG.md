@@ -25,15 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or hook. `*self_ref == NULL` is the declared "no instance" value, and callbacks
   receive NULL.
 - `iolink_dll_init()` takes the complete clock descriptor as a fourth argument
-  (`const iolink_clock_t*`: `time_us` plus `self_ref`) and returns an
-  `iolink_dll_init_result_t` instead of `void`. The clock is validated first,
-  installed immediately after the context is cleared, and used for every
-  subsequent sample, so there is no "clear, then bind later" window.
+  (`const iolink_clock_t*`: `time_us` plus `self_ref`) and returns `int`
+  (values from `iolink_dll_init_result_t`) instead of `void`. The clock is
+  validated first, installed immediately after the context is cleared, and used
+  for every subsequent sample, so there is no "clear, then bind later" window.
+  A NULL descriptor is reported as `IOLINK_DLL_INIT_ERR_NULL`;
   `IOLINK_DLL_INIT_ERR_CLOCK` reports an incomplete descriptor.
-- `iolink_isdu_bind_od()` and `iolink_ds_bind_sources()` bind only the table;
-  the instance unit comes from `iolink_isdu_init()` / `iolink_ds_init()` and is
-  no longer a separate argument, so the two sources cannot diverge onto
-  different application instances.
+- `iolink_isdu_bind_od(ctx, const iolink_od_app_t*)` and
+  `iolink_ds_bind_sources(ctx, const iolink_od_app_t*)` bind only the OD table;
+  the instance unit is installed once by `iolink_isdu_init(ctx, self_ref)` /
+  `iolink_ds_init(ctx, self_ref)` and is no longer a separate argument, so the
+  two sources cannot diverge onto different application instances.
 - `iolink_phy_api_t` carries no context of its own: its `self` member is gone and
   every hook's first parameter is the authoritative application instance. Device
   initialization hands `config->app->self` to the early `init` hook, and once
@@ -1221,8 +1223,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in `io.board`), so only `iolink_dll_state_cb_t` still carries an opaque
   `void *`: the DLL has no compile-time dependency on the device type above it.
 - `iolink_log_write_fn` and `iolink_ds_flag_persist_fn` take `iolink_app_t*`;
-  `iolink_log_sink_t::user` is now `self`.
-- New `IOLINK_DEVICE_INIT_ERR_APP` (-15) when `config.app == NULL`; a trait
+  `iolink_log_sink_t::user` is now `self_ref`.
+- New `IOLINK_DEVICE_INIT_ERR_APP` (-14) when `config.app == NULL`; a trait
   without `time_us` still returns `IOLINK_DEVICE_INIT_ERR_TIME`.
 - Layout: device context 4904 → 4920 B, ISDU 1344 → 1352 B, DS 360 → 368 B on
   the 64-bit host (each context stores the instance pointer; the config struct

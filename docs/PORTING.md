@@ -666,7 +666,7 @@ void USART2_IRQHandler(void)
 
 没有动态分配：每个字节都住在应用分配的上下文里。下面的数字是 64 位宿主、默认缓冲
 （`include/iolinki/config.h`）下的 `sizeof` 实测值。`tests/test_ctx_sizes.c` 在构建期
-钉住这些值，包括每个工作区缓冲的容量，所以**测试是权威**：布局或缓冲默认值变化会
+钉住这些值，包括每个工作区缓冲的容量和 `iolink_phy_api_t` 的尺寸，所以**测试是权威**：布局或缓冲默认值变化会
 让 CI 失败，直到测试与本节一起移动。32 位目标更小（指针 4 字节）；用自己的构建
 实测（本节末尾的探针），不要相信算术推导。
 
@@ -727,7 +727,7 @@ iolink_device_init(&ctx, &cfg);
 时没有 fallback：上下文只保留指针，缺少工作区时 `iolink_device_init()` 返回
 `IOLINK_DEVICE_INIT_ERR_WORKSPACE`。这是小 MCU 路径——在同一台 64 位宿主上，默认
 上下文从 5240 降到 **3688 B**（`iolink_isdu_ctx_t` 1616→320，`iolink_ds_ctx_t`
-352→88），工作区作为独立的 1551 B 对象搬到 DTCM/CCM。在此基础上再缩小缓冲
+344→88），工作区作为独立的 1551 B 对象搬到 DTCM/CCM。在此基础上再缩小缓冲
 （`IOLINK_ISDU_BUFFER_SIZE=64`、`IOLINK_DS_IMAGE_MAX=64`）得到内嵌 4088 B，
 或外置工作区 3688 B 加 399 B 工作区；矩阵编译该配置，但 `test_ctx_sizes.c` 不钉它。
 

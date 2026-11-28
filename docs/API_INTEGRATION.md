@@ -146,7 +146,8 @@ token 必须是**值**（Cortex-M 的 PRIMASK/BASEPRI 快照、FreeRTOS
 完整时钟描述符（`iolink_clock_t`：`time_us` 回调 + 指向实例单元的 `self_ref`）作为
 第四个参数传给 `iolink_dll_init()`，由它一次写入 `ctx->shared.c_clock`。没有
 "初始化后再绑定"的步骤：清空上下文之后立即安装该时钟，其后所有采样都使用它。
-描述符缺失、`time_us` 为 NULL 或 `self_ref` 为 NULL 时初始化返回
+`clock` 描述符本身缺失（为 NULL）时初始化返回 `IOLINK_DLL_INIT_ERR_NULL`；
+描述符存在但 `time_us` 为 NULL 或 `self_ref` 为 NULL 时返回
 `IOLINK_DLL_INIT_ERR_CLOCK`，不产生部分初始化状态。
 
 `time_us` 会在主循环和数据 ISR 中调用，因此必须单调、非阻塞、可重入，并在

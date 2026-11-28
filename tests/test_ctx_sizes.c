@@ -126,6 +126,9 @@ IOLINK_STATIC_ASSERT(sizeof(iolink_device_ctx_t) == 5192u,
 #endif
 #endif
 #endif
+/* 13 个函数指针 × 8 B；删除 vtable 的 self 成员后的尺寸，与 ISR 模式和
+ * PHY 类型无关（BYTE/BYTE 与 FRAME/FRAME 均为 104 B）。 */
+IOLINK_STATIC_ASSERT(sizeof(iolink_phy_api_t) == 104u, "phy vtable changed");
 IOLINK_STATIC_ASSERT(sizeof(iolink_isdu_ctx_t) == 1616u, "isdu ctx changed");
 IOLINK_STATIC_ASSERT(sizeof(iolink_ds_ctx_t) == 344u, "ds ctx changed");
 IOLINK_STATIC_ASSERT(sizeof(iolink_events_ctx_t) == 504u, "events ctx changed");
