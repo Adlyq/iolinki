@@ -79,8 +79,12 @@ static uint64_t plan_time_us(iolink_app_t* self)
     return s_now_us;
 }
 
-/* 本 harness 没有应用实例：显式长期 NULL cell，声明"无实例"语义。 */
-static iolink_app_t* IOLINK_NULLABLE s_app_cell = NULL;
+/* 本 harness 是一个长期存在的协议实例：应用实例单元必须在初始化时绑定到
+ * 真实的 DLL 容器，而不是留成 NULL。`lat_int_active()` 按契约从这个实例
+ * 取回 `b_isr_tx_active`，所以空 ISR 进入时库会用该单元解引用；单元为 NULL
+ * 就是一次解引用空指针。`s_dll` 是静态对象、地址恒定，因此这里在静态存储
+ * 期一次绑定，运行期不再改写——与"实例单元初始化后冻结"的契约一致。 */
+static iolink_app_t* s_app_cell = (iolink_app_t*) &s_dll;
 static const iolink_clock_t s_clock = {.time_us = plan_time_us, .self_ref = &s_app_cell};
 
 static int lat_rx_octet(iolink_app_t* self, uint8_t* data, uint8_t* status)
@@ -379,6 +383,49 @@ static void build_scenarios(void)
     }
     /* 坏校验：完成后再破坏 CKS。 */
     s_scenarios[7].frame[1] ^= 0x80U;
+}
+
+/* ------------------------------------------------------------------ */
+/* 空闲 ISR 入口回归                                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @brief 经真实库入口覆盖"空闲排空"：RX 无字节、无 CHK、无 TX。
+ *
+ * 触发条件必须是 RX 队列已排空且没有帧结束标记。此前 harness 的 cell 为
+ * NULL，`lat_int_active()` 会把这个 NULL 强转成 DLL 上下文并读字段，一进
+ * 空闲 ISR 就解引用空指针。`measure_once()` 每次都预置 CHK，靠 `||` 短路
+ * 恰好绕开了这次解引用，因此这条缺陷需要显式用例，而不是放宽场景。
+ *
+ * 这里用与 `measure_once()` 相同的 harness_reset() + 空 RX 队列进入真实
+ * 入口，并在进入前把实例单元解引用出来验证它指向本容器：单元一旦回到
+ * NULL，本用例就会在真实路径上失败，而不是悄悄跳过。
+ */
+static int check_idle_isr_entry(void)
+{
+    if (s_app_cell == NULL) {
+        (void) fprintf(stderr, "idle-isr: application instance cell is NULL\n");
+        return 1;
+    }
+    if ((const void*) s_app_cell != (const void*) &s_dll) {
+        (void) fprintf(stderr, "idle-isr: application instance is not the DLL container\n");
+        return 1;
+    }
+    /* PREOPERATE 场景：初始化计划表已发布，ISR 会真正进入泵体。 */
+    init_preop();
+    harness_reset();
+    if ((s_rx_i != s_rx_n) || (s_chk_pending != 0U) || (s_tx_active != 0U)) {
+        (void) fprintf(stderr, "idle-isr: precondition is not idle\n");
+        return 1;
+    }
+    /* 真实的空闲排空入口：int_active() 会被库调用，self 取自时钟单元。 */
+    iolink_dll_process_isr(&s_dll.main.shared);
+    /* 空闲进入不得产生应答。 */
+    if (s_tx_n != 0U) {
+        (void) fprintf(stderr, "idle-isr: unexpected tx=%zu on idle entry\n", s_tx_n);
+        return 1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1081,6 +1128,9 @@ int main(int argc, char** argv)
     }
 
     build_scenarios();
+    if (check_idle_isr_entry() != 0) {
+        return 5;
+    }
     s_now_us = 1000000ULL;
     pin_core(core);
 
