@@ -1017,6 +1017,77 @@ static void test_device_init_builds_ds_image(void** state)
     assert_true(ds->image_len > 0U);
 }
 
+#if IOLINK_FEATURE_DATA_STORAGE
+/* config.ds_flag_persist 必须真的接到设备持有的 DS 引擎，并且回调收到的
+ * self 是应用实例单元的同一个值（不是副本、也不是 NULL）。只看内部指针
+ * 地址不够：这里经设备 DS 上下文触发真实的标志转换，直接断言回调实参。 */
+static unsigned g_ds_flag_calls;
+static bool g_ds_flag_last;
+static iolink_app_t* IOLINK_NULLABLE g_ds_flag_self;
+
+static void device_ds_flag_persist(iolink_app_t* IOLINK_NULLABLE self, bool flag)
+{
+    g_ds_flag_self = self;
+    g_ds_flag_calls++;
+    g_ds_flag_last = flag;
+}
+
+static void test_device_ds_flag_persist_uses_config_binding(void** state)
+{
+    (void) state;
+    static int sentinel;
+    static iolink_device_app_t app = {.time_us = iolink_test_time_us};
+    iolink_stack_config_t stack = {0};
+    iolink_test_device_t dev;
+
+    app.self = (iolink_app_t * IOLINK_NULLABLE) & sentinel;
+    stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
+    stack.od_width = 1U;
+    stack.pd_in_len = 2U;
+    stack.pd_out_len = 2U;
+
+    (void) memset(&dev, 0, sizeof(dev));
+    dev.cfg.phy = &g_phy_mock;
+    dev.cfg.app = &app;
+    dev.cfg.device_info = iolink_test_identity();
+    dev.cfg.od = test_default_tag_od();
+    dev.stack = stack;
+    dev.cfg.stack = &dev.stack;
+    dev.cfg.ds_flag_persist = device_ds_flag_persist;
+
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_device_init(&dev.ctx, &dev.cfg), IOLINK_DEVICE_INIT_OK);
+
+    iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+    assert_non_null(ds);
+    /* 设备层确实把配置里的钩子装到了自己持有的 DS 上下文上。 */
+    assert_ptr_equal(ds->flag_persist, device_ds_flag_persist);
+
+    g_ds_flag_calls = 0U;
+    g_ds_flag_last = false;
+    g_ds_flag_self = NULL;
+
+    /* 置位：回调收到 flag=true 与同一个 self 单元的值。 */
+    iolink_ds_request_upload(ds);
+    assert_int_equal(g_ds_flag_calls, 1U);
+    assert_true(g_ds_flag_last);
+    assert_ptr_equal(g_ds_flag_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
+    assert_int_equal(iolink_ds_state_property(ds) & 0x80U, 0x80U);
+
+    /* 清除：同一个 self，flag=false，恰好一次。 */
+    iolink_ds_clear_upload(ds);
+    assert_int_equal(g_ds_flag_calls, 2U);
+    assert_false(g_ds_flag_last);
+    assert_ptr_equal(g_ds_flag_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
+    assert_int_equal(iolink_ds_state_property(ds) & 0x80U, 0U);
+
+    /* 标志已是 0 时再次清除不产生多余通知。 */
+    iolink_ds_clear_upload(ds);
+    assert_int_equal(g_ds_flag_calls, 2U);
+}
+#endif /* IOLINK_FEATURE_DATA_STORAGE */
+
 /* 当 ISDU 传输空闲时，iolink_device_process() 会驱动事件状态机，
  * 无需应用调用 iolink_events_process()。 */
 static void test_device_process_pumps_events(void** state)
@@ -1118,6 +1189,9 @@ int main(void)
         cmocka_unit_test(test_device_baudrate_is_compiled),
         cmocka_unit_test(test_device_od_width_required),
         cmocka_unit_test(test_device_init_builds_ds_image),
+#if IOLINK_FEATURE_DATA_STORAGE
+        cmocka_unit_test(test_device_ds_flag_persist_uses_config_binding),
+#endif
         cmocka_unit_test(test_device_process_pumps_events),
         cmocka_unit_test(test_device_get_od_ctx_reads_and_writes_through_hooks),
         cmocka_unit_test(test_device_get_od_ctx_rejects_and_clears),
