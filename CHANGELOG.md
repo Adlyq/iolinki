@@ -34,6 +34,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the instance unit comes from `iolink_isdu_init()` / `iolink_ds_init()` and is
   no longer a separate argument, so the two sources cannot diverge onto
   different application instances.
+- `iolink_phy_api_t` carries no context of its own: its `self` member is gone and
+  every hook's first parameter is the authoritative application instance. Device
+  initialization hands `config->app->self` to the early `init` hook, and once
+  `iolink_dll_init()` has installed the clock, the main pump and the data ISR
+  read the same unit through `shared.c_clock.self_ref`. There is no second
+  pointer that could drift, and `*self_ref == NULL` reaches the hooks as NULL
+  (the declared "no instance" value) rather than being replaced by a default.
+  A driver never casts that value back to its own state; a board adapter maps it
+  to the application's composite object and reaches the driver member there.
+  The driver member's offset is the adapter's choice — a first-member/offset-0
+  layout with a compile-time assertion is one board's decision, not a rule for
+  every application.
+- The TIOL112 and L6362A drivers no longer embed an `iolink_phy_api_t` in their
+  context and no longer hand out one: `iolink_phy_tiol112_get()` and
+  `iolink_phy_l6362a_get()` are removed. `iolink_phy_tiol112_init()` /
+  `iolink_phy_l6362a_init()` keep their role of preparing the IO callbacks and
+  static state, and the vtable hooks are served by the board adapter calling the
+  typed operations `iolink_phy_{tiol112,l6362a}_initialize()`, `_set_mode()`,
+  `_set_cq_line()` and `_detect_wakeup()`. Transport hooks (rx/tx/int_active and
+  friends) stay with the adapter; the drivers do not participate. `_fault()` and
+  L6362A `_overload()` are unchanged, and the raw L6362A adapter only drops its
+  vtable context, keeping its existing static state.
+- `reference_device_init()` takes the application instance explicitly
+  (`reference_device_t* app, iolink_app_t* app_self, const iolink_phy_api_t* phy,
+  iolink_device_time_us_fn time_us`) instead of inventing one, so a board can
+  make the reference app part of a larger composite object. `app_self` may be
+  NULL — the declared "no instance" value, stored as-is, never substituted.
 - `iolink_log_sink_init()` returns a status and stores `self_ref` instead of a
   copied pointer. A silent sink (`write == NULL`) is legal; an active binding
   without a `self_ref` is a configuration error and is rejected rather than
@@ -942,16 +969,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `assume_nonnull` deliberately does not infer.
 - The model now covers every public and internal header, not only the six that
   introduced it (`application`, `od`, `dll`, `isdu`, `events`, `data_storage`).
-- PHY callbacks take `iolink_app_t* IOLINK_NULLABLE self`: the library forwards
-  whatever the binding holds, and a callback that does not use the context is
-  valid. Every hook in the vtable is `IOLINK_NULLABLE`: `iolink_caps_resolve()`
+- PHY callbacks take `iolink_app_t* IOLINK_NULLABLE self`: it is the value of
+  `iolink_device_app_t::self` and a callback that does not use it is valid.
+  Every hook in the vtable is `IOLINK_NULLABLE`: `iolink_caps_resolve()`
   probes each one and the library calls it only when the matching capability bit
   is set (`int_active` keeps its own NULL check), so a NULL hook means "this PHY
   does not offer that capability". `rx_frame` also returns
   `IOLINK_NULLABLE` — "no complete frame yet" is a normal answer, not an error.
-- The driver headers follow the same reading of the code:
-  `iolink_phy_l6362a_get()`/`iolink_phy_tiol112_get()` return `IOLINK_NULLABLE`
-  (both implementations return NULL for an uninitialised driver), their
+- The driver headers follow the same reading of the code: their
   `read_ol`/`read_diag`/`read_nfault` board callbacks are optional, and
   `iolink_device_info_t::product_uri` (0x001B) and `application_tag` (0x0018)
   are nullable: both are answered with an empty value when absent
@@ -1187,14 +1212,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`iolink_od_app_t` lost its `user` field; `iolink_od_ctx_t`, `iolink_isdu_ctx_t`
   and `iolink_ds_ctx_t` carry it), and `iolink_isdu_bind_od()` /
   `iolink_ds_bind_sources()` take it as an argument.
-- The PHY vtable follows the same rule: `phy.user` is now `phy.self` typed
-  `iolink_app_t*`. The library forwards that pointer unchanged and the driver
-  turns it back into its own state. An application that keeps the driver
-  context as the first member (offset 0) of `struct iolink_app` and sets
-  `app->self = (iolink_app_t*) &app` gets one pointer per instance:
-  `phy.self == app->self`. The TIOL112/L6362A `io.user` (board adapter) and
-  `iolink_dll_state_cb_t` (device context) keep `void*`: they carry the board's
-  and the device's private state, not the application instance.
+- The PHY vtable follows the same rule, one step further: it carries no context
+  member at all. Every hook's first parameter is the application instance, so
+  the library forwards the one authoritative unit instead of a value a driver
+  could have written itself; a driver reaches its own state through the board
+  adapter and the typed driver operations. The TIOL112/L6362A `io.user` (board
+  adapter) and `iolink_dll_state_cb_t` (device context) keep `void*`: they carry
+  the board's and the device's private state, not the application instance.
 - `iolink_log_write_fn` and `iolink_ds_flag_persist_fn` take `iolink_app_t*`;
   `iolink_log_sink_t::user` is now `self`.
 - New `IOLINK_DEVICE_INIT_ERR_APP` (-15) when `config.app == NULL`; a trait

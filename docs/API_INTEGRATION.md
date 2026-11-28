@@ -179,7 +179,6 @@ struct iolink_app { uint8_t pd_in[2]; };
 static struct iolink_app g_app_state;
 
 static const iolink_phy_api_t g_phy = {
-    .self = (iolink_app_t*) &g_app_state, /* 手写 vtable 在初始化器里写 self */
     .init = board_phy_init,               /* 最终 UART 速率 = IOLINK_COM_HZ（可在此或 set_mode(SDCI) 配置） */
     .set_mode = board_phy_set_mode,
     .rx_octet = board_phy_rx_octet,       /* RX BYTE mode */
@@ -263,8 +262,9 @@ void data_irq_handler(void)
 ### 2.4 PHY 移植
 
 vtable 的每个成员在类型上都是可选的（`IOLINK_NULLABLE`）：`iolink_caps_resolve()`
-按"钩子是否存在"推导能力位，库只在对应能力位成立时调用。每个回调都以
-`iolink_app_t* self` 开头，库原样转发（不使用该参数的回调可以让它为 NULL）。下表的
+按"钩子是否存在"推导能力位，库只在对应能力位成立时调用。vtable 本身不携带上下文：
+每个回调的第一个参数都是应用实例（`iolink_app_t*`），值就是权威的
+`iolink_device_app_t::self`，不使用该参数的回调可以忽略它。下表的
 "必需"指功能可用性，不是类型约束；钩子存在但实现错误仍然是 bug，"缺失"只表示这个
 PHY 不提供该能力。
 
@@ -286,17 +286,24 @@ PHY 不提供该能力。
 | `set_cq_line` | 可选 | SIO 推挽输出。 |
 | `get_faults` | 可选 | 物理故障 API（`IOLINK_PHY_FAULT_*`）：DLL 按边沿上报映射事件；NULL 时诊断静默。 |
 
-`phy->self` 由提供 vtable 的一方写入自己的上下文：内置驱动在 `iolink_phy_*_init()`
-里写，手写 vtable 就在初始化器里写。应用不得覆盖它（覆盖后驱动会把错误的指针转回
-自己的状态类型）。若一个实例只想要一个指针，就把驱动上下文作为 `struct iolink_app`
-的第一个成员（偏移 0）并令 `app->self = (iolink_app_t*) &app`：两者地址相同。
-分开存放时各有一个指针，驱动仍能正常工作，但两者不是同一对象。
+回调收到的实例只有一个来源。设备早期初始化（`init`）还没有 DLL 时钟绑定，因此直接传
+`config->app->self`；`iolink_dll_init()` 安装时钟之后，主泵与数据 ISR 都从已验证的
+`shared.c_clock.self_ref` 解引用同一个单元，不缓存副本，也没有第二个可漂移的指针。
+驱动不得把这个参数当作自己的状态类型强转回去。
+
+需要驱动状态时，板级适配器自己定义 `iolink_phy_api_t` 的成员，把应用实例映射回应用
+组合对象，再通过驱动的类型化操作访问其中的驱动成员。驱动成员在组合对象里的偏移由
+适配器决定，**不要求为 0**：`IOLINK_STATIC_ASSERT(offsetof(...) == 0U)` 只是
+`examples/stm32g0_tiol112/` 这个特定组合的选择，不是所有应用的布局约束。
+
+`*self_ref == NULL` 是声明允许的"无实例"值，此时回调收到 NULL，适配器必须按自己的
+契约处理它，不能退回某个默认对象。
 
 TX FRAME 的 PHY 若提供 `tx_busy()`，构建时设置 `IOLINK_PHY_FEATURE_TX_BUSY=1`；
 该开关打开后初始化会拒绝缺少这个钩子的 PHY。
 
-传输速率是编译期 `IOLINK_COM`，PHY 的 `init()`（或切到 SDCI 的 `set_mode()`，内建
-驱动用后者）必须据此配置 UART；没有运行期改速回调。
+传输速率是编译期 `IOLINK_COM`，PHY 的 `init()`（或切到 SDCI 的 `set_mode()`）必须
+据此配置 UART；没有运行期改速回调。
 `IOLINK_BAUDRATE_COM1`、`COM2`、`COM3` 的枚举值分别是 0、1、2，对应 4.8、38.4 和
 230.4 kbit/s；设备只支持一个，由 `IOLINK_COM`（1/2/3）在编译期选定。它们不是
 波特率编号本身。
@@ -316,7 +323,7 @@ TX FRAME 的 PHY 若提供 `tx_busy()`，构建时设置 `IOLINK_PHY_FEATURE_TX_
 
 | 字段 | 生命周期 / 契约 |
 | --- | --- |
-| `phy` | 指针，必须比上下文存活更久（通常取 `iolink_phy_*_get()`）。`phy->self` 由驱动在自己的 init 中写入。为 NULL 时初始化返回 `IOLINK_DEVICE_INIT_ERR_NULL`。 |
+| `phy` | 指针，必须比上下文存活更久（内置虚拟/通用 PHY 用 `iolink_phy_virtual_get()` / `iolink_phy_generic_get()`，收发器由其板级适配器定义）。vtable 不携带上下文，回调首参是应用实例。为 NULL 时初始化返回 `IOLINK_DEVICE_INIT_ERR_NULL`。 |
 | `stack` | 指针，必须比上下文存活更久；配置在初始化时读入上下文。为 NULL 时初始化返回 `IOLINK_DEVICE_INIT_ERR_NULL`。 |
 | `app` | 应用 trait（`iolink_device_app_t`）：实例指针 + 时钟/日志/生命周期回调的唯一来源。保留指针，必须比上下文存活更久。为 NULL 时初始化返回 `IOLINK_DEVICE_INIT_ERR_APP`。 |
 | `device_info` | 必填的身份来源，保留指针；为 NULL 时初始化返回 `IOLINK_DEVICE_INIT_ERR_DEVICE_INFO`（库不提供默认身份）。其中的 `application_tag` 只是身份字段，标签索引由 OD 表提供。参见 8.1 节的身份限制。 |
@@ -1016,10 +1023,9 @@ EventCode、`0x0024` DeviceStatus 与 `0x0025` DetailedDeviceStatus 都从同一
 以下接口用于测试和自定义传输；正常应用应使用设备层：
 
 ```c
-void iolink_isdu_init(iolink_isdu_ctx_t* ctx);
+int  iolink_isdu_init(iolink_isdu_ctx_t* ctx, iolink_app_t* const* od_self_ref);
 void iolink_isdu_bind_workspace(iolink_isdu_ctx_t* ctx, iolink_workspace_t* ws);
-void iolink_isdu_bind_od(iolink_isdu_ctx_t* ctx, const iolink_od_app_t* app,
-                         iolink_app_t* self);
+void iolink_isdu_bind_od(iolink_isdu_ctx_t* ctx, const iolink_od_app_t* app);
 void iolink_isdu_bind_caps(iolink_isdu_ctx_t* ctx, const iolink_caps_t* caps);
 void iolink_isdu_process(iolink_isdu_ctx_t* ctx);
 void iolink_isdu_od_write(iolink_isdu_ctx_t* ctx, uint8_t flowctrl,
@@ -1034,7 +1040,10 @@ uint8_t iolink_isdu_direct_param_page1_octet(iolink_isdu_ctx_t* ctx, uint8_t add
 void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
 ```
 
-直接使用引擎时需自行绑定工作区、应用 OD 表与能力位（设备层已在初始化时完成）；
+直接使用引擎时需自行绑定工作区、应用 OD 表与能力位（设备层已在初始化时完成），
+**实例单元只在 `iolink_isdu_init()` 安装一次**：`od_self_ref` 为 NULL 是缺失绑定，
+初始化返回 `IOLINK_RESULT_INVALID` 且不改动上下文；`*od_self_ref == NULL` 是声明允许的
+无实例值。`iolink_isdu_bind_od()` 只换表，不参与实例绑定。
 未绑定能力位时按“全部能力可用”处理，未绑定工作区时使用内嵌 fallback
 （`IOLINK_WORKSPACE_EMBEDDED=0` 时为未绑定状态）。
 只要调用者保证复制过程相对数据中断是原子的，`iolink_isdu_snapshot_response()`
@@ -1092,10 +1101,9 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
 ```c
 iolink_ds_ctx_t* iolink_device_get_ds_ctx(iolink_device_ctx_t* ctx);
 
-void iolink_ds_init(iolink_ds_ctx_t* ctx);
+int  iolink_ds_init(iolink_ds_ctx_t* ctx, iolink_app_t* const* self_ref);
 void iolink_ds_bind_workspace(iolink_ds_ctx_t* ctx, iolink_workspace_t* ws);
-void iolink_ds_bind_sources(iolink_ds_ctx_t* ctx, const iolink_od_app_t* app,
-                            iolink_app_t* self);
+void iolink_ds_bind_sources(iolink_ds_ctx_t* ctx, const iolink_od_app_t* app);
 void iolink_ds_process(iolink_ds_ctx_t* ctx);
 void iolink_ds_check(iolink_ds_ctx_t* ctx, uint32_t master_checksum);
 int  iolink_ds_abort(iolink_ds_ctx_t* ctx);
@@ -1125,13 +1133,13 @@ void iolink_ds_clear_upload(iolink_ds_ctx_t* ctx);
 当 `IOLINK_FEATURE_DATA_STORAGE=1` 时，`iolink_device_init()` 初始化 DS 上下文、绑定
 `config.workspace`、绑定 `config.od` 并把 `config.ds_flag_persist` 接到 DS 标志钩子，
 然后按当前参数集刷新 `Data_Storage_Size`/`Parameter_Checksum`。DS 上下文是纯 RAM
-状态：`iolink_ds_init()` 只有一个参数，直接使用 `iolink_dll_*` 时也不需要提供任何
-存储后端。
+状态：`iolink_ds_init()` 接收实例单元引用（设备层传 `&config.app->self`）并在清空
+上下文后立即安装，直接使用 `iolink_dll_*` 时也不需要提供任何存储后端。
 
 DS 是对象字典的投影：参数集合就是标准表与应用表中 `storage` 含
 `IOLINK_OD_STORAGE_DS` 的表项，顺序固定为标准表在前、应用表按表序（设备层自动调用
-`iolink_ds_bind_sources(ctx, config.od, config.app->self)`）。值全部来自表项后端，DS 上下文不保存参数
-副本，也不写 NVM。
+`iolink_ds_bind_sources(ctx, config.od)`；实例单元已由 `iolink_ds_init()` 安装）。
+值全部来自表项后端，DS 上下文不保存参数副本，也不写 NVM。
 
 - **上传**：`iolink_ds_serialize()` 按记录流式序列化当前参数集，可直接写入 ISDU
   应答缓冲；上传内容与 `Parameter_Checksum` 都从当前值实时生成，不存在独立保存的
@@ -1494,9 +1502,14 @@ DLL 时还要自行负责事件/ISDU/DS 集成。统计字段与 `iolink_dll_get
 
 ### 11.2 收发器、PHY 模板与常量头
 
-- `include/iolinki/phy_tiol112.h` / `phy_l6362a.h`：收发器驱动。用板级 IO 回调调用
-  `iolink_phy_*_init()`，然后把对应的 `iolink_phy_*_get()` 传给设备配置。TIOL112 的
-  `io.user` 与 L6362A 的 `io.board` 必须在设备上下文存活期间保持有效。
+- `include/iolinki/phy_tiol112.h` / `phy_l6362a.h`：收发器驱动。驱动不实现
+  `iolink_phy_api_t`，也不在 ctx 里嵌 vtable：板级适配器先调用 `iolink_phy_*_init()`
+  准备驱动的 IO 回调与静态状态，再在自己的 vtable 回调里通过类型化操作访问它——
+  `iolink_phy_tiol112_initialize()` / `_set_mode()` / `_set_cq_line()` /
+  `_detect_wakeup()` 与同名 vtable 钩子一一对应，L6362A 同样提供这四个入口。
+  没有 `iolink_phy_*_get()`：vtable 由适配器自己定义并交给设备配置。传输钩子
+  （`rx`/`tx`/`int_active` 等）不经过驱动，由适配器实现。
+  TIOL112 的 `io.board` 与 L6362A 的 `io.board` 必须在设备上下文存活期间保持有效。
   `iolink_phy_tiol112_fault()` 与 `iolink_phy_l6362a_fault()` / `_overload()` 只报告
   聚合状态，不推断具体原因。
 - `include/iolinki/phy_virtual.h`：主机/PTY 虚拟 PHY。只实现 BYTE 模式，不适用于

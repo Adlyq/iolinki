@@ -30,7 +30,10 @@ PHY 层提供 UART 通信的硬件抽象。
 **位置**：`include/iolinki/phy.h`
 
 **接口**：实现 `iolink_phy_api_t`。每个成员都是可选的：`iolink_caps_resolve()`
-根据实际存在的钩子推导能力位，库只调用能力位已置位的钩子。一个可用 PHY 需要提供
+根据实际存在的钩子推导能力位，库只调用能力位已置位的钩子。vtable 不携带上下文：
+每个钩子的首参是应用实例（`iolink_app_t*`，即 `iolink_device_app_t::self`），设备早期
+`init` 收到 `config->app->self`，绑定后主泵与数据 ISR 从 `shared.c_clock.self_ref`
+读同一个单元。一个可用 PHY 需要提供
 哪些钩子、`tx_busy` 与 `request_service` 的要求、`rx_frame` 的完整性规则，以及
 `IOLINK_COM` 如何落到 UART，逐成员定义在
 [API_INTEGRATION 2.4](API_INTEGRATION.md#24-phy-移植)；只实现你的传输与硬件需要
@@ -41,9 +44,11 @@ PHY 层提供 UART 通信的硬件抽象。
 1. 新建 `src/platform/<your_platform>/phy_<your_platform>.c`
 2. 实现你的传输与硬件需要的钩子（见
    [API_INTEGRATION 2.4](API_INTEGRATION.md#24-phy-移植)）
-3. 导出一个 PHY API 结构
+3. 定义一个 `const iolink_phy_api_t` 并交给 `config.phy`（收发器驱动本身不提供
+   vtable，见下面的组合对象说明）
 
-**示例**（STM32 HAL，BYTE 模式）。每个回调的第一个参数都是 `iolink_app_t* self`。
+**示例**（STM32 HAL，BYTE 模式）。每个回调的第一个参数都是应用实例
+（`iolink_app_t*`），也就是 `iolink_device_app_t::self`；vtable 不携带任何上下文。
 不要自行编造收发器寄存器地址。
 
 ```c
@@ -68,6 +73,12 @@ static int stm32_tx_octet(iolink_app_t* self, uint8_t data)
     return 0;
 }
 ```
+
+上面的强转只在应用实例就是 `struct my_app` 本身时成立。如果应用实例是一个组合对象、
+收发器驱动状态是它的另一个成员，就把实例转成组合类型，再通过驱动的类型化操作访问驱动
+成员（`iolink_phy_tiol112_initialize()` / `_set_mode()` 等）。驱动成员在组合对象里的
+偏移由适配器决定，**不要求为 0**；`examples/stm32g0_tiol112/` 的
+`IOLINK_STATIC_ASSERT(offsetof(...) == 0U)` 是那个板级组合自己的选择，不是通用约束。
 
 ### 时间源
 
@@ -469,7 +480,7 @@ Linux 源；自己提供强符号平台钩子时也排除 `platform.c`，并提�
 static iolink_device_ctx_t g_ctx;
 static TaskHandle_t g_pump_task;
 
-/* PHY vtable：由驱动初始化，配置只在生命周期内保存它的指针。 */
+/* PHY vtable：由板级适配器定义（不携带上下文），配置只在生命周期内保存它的指针。 */
 extern const iolink_phy_api_t* g_phy;
 
 static const iolink_stack_config_t g_stack = {

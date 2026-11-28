@@ -53,7 +53,8 @@ ISR 双泵的分工、状态机与源码的对应关系，以及缓冲与并发�
 
 四层，依赖只能向下：**应用层**（`device.h`/`application.h` 的生命周期与回调、`od.h`
 的应用 OD 表、应用 NVM）→ **协议核心**（`src/*.c`）→ **PHY 抽象层**（`phy.h` 的
-`iolink_phy_api_t`，实现为 `phy_virtual`/`phy_generic`/`phy_l6362a`/`phy_tiol112`）→
+`iolink_phy_api_t`；`phy_virtual`/`phy_generic` 自己提供这张表，`phy_l6362a`/`phy_tiol112`
+只提供类型化驱动操作、由板级适配器定义 vtable）→
 **平台层**（`config.app->time_us`、`port.h`、`workspace.h`）。`od.h` 的表项经
 `on_change` 回调应用层，`device.c` 绑定其余各层。
 
@@ -83,7 +84,7 @@ ISR 双泵的分工、状态机与源码的对应关系，以及缓冲与并发�
 | `include/iolinki/internal/dll_sm.h` | 状态机骨架表 `DLL_SM_ROWS`（7 状态 × 7 事件）唯一事实源 | 否（常量宏） |
 | `include/iolinki/internal/ring.h` | ISR↔主上下文的无锁 SPSC 槽环 | 是（内联） |
 | `include/iolinki/workspace.h` | ISDU scratch 与 DS 暂存缓冲 | 是 |
-| `src/phy_*.c` | PHY 驱动/模拟 | 是（通过 vtable） |
+| `src/phy_*.c` | PHY 驱动：`phy_virtual`/`phy_generic` 提供 `iolink_phy_api_t`；`phy_l6362a`/`phy_tiol112` 只提供类型化驱动操作，vtable 由板级适配器定义 | 是（通过 vtable） |
 
 ---
 
@@ -135,14 +136,16 @@ flowchart LR
 `iolink_dll_shared_t*`；主上下文翻译单元（`src/dll*.c`，`dll_isr*.c` 除外）只包含
 `dll_main.h`、看不到 ISR 独占字段，而 `src/dll_isr*.c` 不再包含 `dll_main.h`。
 
-绑定分两处：`iolink_dll_init()` 建立 ISDU ↔ DLL/事件的内部反向链接；`iolink_device_init()`
+绑定分两处：`iolink_dll_init()` 接收完整时钟描述符（`time_us` + 指向实例单元的
+`self_ref`），清空上下文后立即安装，并据此建立 ISDU ↔ DLL/事件的内部反向链接；PHY
+回调的应用实例此后只从 `shared.c_clock.self_ref` 读取。`iolink_device_init()`
 按 `config.workspace` 绑定工作区，并把 OD 表、`device_info`、`direct_param_page2`、
 能力位（`iolink_caps_resolve()`）、`state_cb` 与 `ds_flag_persist` 绑到对应上下文。
 `ds` 只绑定 OD 表：DS 集合成员（`storage` 含 `IOLINK_OD_STORAGE_DS` 的表项）与取值、
 写回都经 `iolink_od_find()` + OD 值层完成，没有独立的参数访问器或存储后端。
 
 应用必须保证生命周期的对象：`iolink_device_config_t`、`device_info`、`iolink_od_app_t`
-（表、值后端与钩子）、`iolink_workspace_t`（提供时）、PHY 上下文，以及
+（表、值后端与钩子）、`iolink_workspace_t`（提供时）、实例单元本身与 PHY/收发器状态，以及
 `on_change`/`ds_flag_persist` 访问的应用 NVM。`iolink_dll_ctx_t` 只能原地初始化与使用：
 按值拷贝会让 `main.shared.c_isr` 继续指向原对象，`dll_ctx.h` 用布局断言锁定了这一点。
 
