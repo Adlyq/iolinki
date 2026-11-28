@@ -1606,10 +1606,33 @@ static void test_ds_0374_upload_flag_non_volatile(void** state)
     assert_int_equal(iolink_ds_state_property(&restored) & 0x80U, 0U);
 }
 
+/* 未绑定（self_ref == NULL）的上下文不是"空参数集"：所有有副作用的入口
+ * 都必须显式拒绝，且不能改动镜像元数据或状态机。 */
+static void test_ds_unbound_context_rejects_without_side_effects(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+    (void) memset(&ds, 0, sizeof ds);
+
+    uint8_t buf[64];
+    ds.image_len = 0xA5A5U;
+    ds.current_checksum = 0x5A5AU;
+    assert_true(iolink_ds_serialize(&ds, buf, sizeof buf) < 0);
+    assert_int_equal(ds.image_len, 0xA5A5U);
+    assert_int_equal(ds.current_checksum, 0x5A5AU);
+
+    ds.state = IOLINK_DS_STATE_IDLE;
+    ds.download_invalid = true;
+    assert_true(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0) < 0);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+    assert_true(ds.download_invalid);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_ds_checksum),
+        cmocka_unit_test(test_ds_unbound_context_rejects_without_side_effects),
         cmocka_unit_test(test_ds_state_transitions),
         cmocka_unit_test(test_ds_auto_processed_by_device_pump),
         cmocka_unit_test(test_ds_boot_lock_holds_upload_event),

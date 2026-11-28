@@ -33,8 +33,12 @@
 
 /** @brief 必需实例单元绑定是否已安装。
  *
- * `self_ref == NULL` 表示未初始化或绑定缺失（不是"无实例"），所有带副作用
- * 的入口都必须在改动状态、调用应用钩子之前用它显式短路。 */
+ * `self_ref == NULL` 表示未初始化或绑定缺失（不是"无实例"）。
+ *
+ * 这是 DS 的**唯一**初始化门控：每个会产生结果、改动状态机、写镜像元数据
+ * 或调用应用钩子的入口，都在做别的事情之前先用它判断。缺失绑定必须表现为
+ * 明确的拒绝（返回负码，或在 void 入口上什么都不做），不能把"没有绑定"
+ * 折叠成"空参数集成功"——那会让 `Data_Storage_Size`/校验和看起来有效。 */
 static bool ds_has_binding(const iolink_ds_ctx_t* ctx)
 {
     return (ctx != NULL) && (ctx->self_ref != NULL);
@@ -300,6 +304,10 @@ static int ds_serialize_entries(iolink_ds_ctx_t* ctx, uint8_t* out, size_t cap,
             /* 直接把值读入输出缓冲尾部，再补记录头：无额外镜像副本。 */
             const iolink_result_t read_res =
                 ds_params_get(ctx, index, subindex, &out[pos + DS_RECORD_HEADER], value_cap);
+            if (!iolink_result_succeeded(read_res) &&
+                (read_res.code != IOLINK_RESULT_NOT_HANDLED)) {
+                return -1; /* 真正的读错误：中止序列化，不写入截断的记录 */
+            }
             size_t n = iolink_result_succeeded(read_res) ? (size_t) read_res.len : 0U;
             if (n > value_cap) {
                 n = value_cap;
@@ -318,6 +326,10 @@ static int ds_serialize_entries(iolink_ds_ctx_t* ctx, uint8_t* out, size_t cap,
                 chunk_cap = sizeof(chunk);
             }
             const iolink_result_t read_res = ds_params_get(ctx, index, subindex, chunk, chunk_cap);
+            if (!iolink_result_succeeded(read_res) &&
+                (read_res.code != IOLINK_RESULT_NOT_HANDLED)) {
+                return -1; /* 真正的读错误：中止序列化，不写入截断的记录 */
+            }
             size_t n = iolink_result_succeeded(read_res) ? (size_t) read_res.len : 0U;
             if (n > chunk_cap) {
                 n = chunk_cap;
@@ -337,6 +349,9 @@ int iolink_ds_serialize(iolink_ds_ctx_t* ctx, uint8_t* IOLINK_NULLABLE out, size
 {
     uint32_t checksum = 0U;
 
+    if (!ds_has_binding(ctx)) {
+        return -1;
+    }
     const int n = ds_serialize_entries(ctx, out, cap, IOLINK_OD_STORAGE_DS, &checksum);
     if (n < 0) {
         return n;
@@ -693,6 +708,9 @@ static int ds_cmd_upload_end(iolink_ds_ctx_t* ctx)
 /** @brief 0x03 DownloadStart：重置暂存镜像并进入 Downloading。 */
 static int ds_cmd_download_start(iolink_ds_ctx_t* ctx)
 {
+    if (!ds_has_binding(ctx)) {
+        return -1;
+    }
     /* 0147/0328：新下载会重新启动活动下载并中止活动上传
        （上传没有可丢弃的暂存镜像）。 */
     ds_discard_staged_len(ctx);
@@ -766,6 +784,9 @@ static int ds_cmd_break(iolink_ds_ctx_t* ctx)
 int iolink_ds_handle_param_command(iolink_ds_ctx_t* ctx, uint8_t cmd, uint16_t access_locks)
 {
     if (ctx == NULL) {
+        return -1;
+    }
+    if (!ds_has_binding(ctx)) {
         return -1;
     }
 
