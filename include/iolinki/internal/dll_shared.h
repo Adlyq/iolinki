@@ -26,6 +26,31 @@ IOLINK_ASSUME_NONNULL_BEGIN
  * ISR 独占的字段在 dll_isr.h 中，主上下文独占的字段在 dll_main.h 中。
  */
 
+/**
+ * @brief 需要延迟执行的动作（等若干 MasterCycle）。
+ *
+ * 这类动作都会改写线上可见的状态，而请求可能来自 `on_change` —— 那时 ISDU
+ * 应答还在传输途中。等几个周期让主站先拿到应答，再执行动作。
+ *
+ * @note Back-to-box 不在这个枚举里（它与既有字段绑定），见
+ *       `iolink_dll_main_t::deferred` 的说明。
+ */
+typedef enum
+{
+    IOLINK_DEFERRED_NONE = 0U,                     /**< 无待执行动作 */
+    IOLINK_DEFERRED_RESET_VALUES = 1U,             /**< 复位参数值 */
+    IOLINK_DEFERRED_RESET_AND_REQUEST_UPLOAD = 2U, /**< 复位并请求主站备份 */
+    IOLINK_DEFERRED_RESET_FULL = 3U                /**< 复位、清标志、复位诊断 */
+} iolink_deferred_action_t;
+
+/**
+ * @brief 延迟动作要等多少个被服务的 MasterCycle 才执行。
+ *
+ * 与 Back-to-box 同为 3：主站在拿到应答后至少还能正常完成几个周期，设备不会
+ * 在应答还在路上时改变自己报告的内容。
+ */
+#define IOLINK_DEFERRED_CYCLES 3U
+
 /** @brief 计划槽位的状态切片：ISR 只扫描当前状态的连续切片。 */
 typedef enum
 {

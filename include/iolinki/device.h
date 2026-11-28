@@ -398,6 +398,98 @@ bool iolink_device_master_lost(const iolink_device_ctx_t* ctx);
 uint32_t iolink_device_service_lag(const iolink_device_ctx_t* ctx);
 
 /**
+ * @brief 应用侧复位请求的动作选择。
+ *
+ * 与主站通过 SystemCommand 0x82/0x83 触发复位不同，本接口由**应用自己**调用
+ * （本地按钮长按、上位机工具、`on_change` 里发现参数需要整体回退等），因此
+ * 不经过 ISDU。
+ *
+ * @note 复位**不会立即执行**：它被登记为一个延迟动作，在累计
+ *       @ref IOLINK_DEFERRED_CYCLES 个被服务的 MasterCycle 之后才生效。这与
+ *       Back-to-box 的做法一致，也是必需的——请求可能来自 `on_change`，那时
+ *       ISDU 应答还在传输途中，立刻改写会让主站读到半旧半新的参数集。
+ * @note 推论：**链路没有主站时动作会一直待执行**。设备上电就要回到默认值的
+ *       场景必须在初始化时直接写参数（或调用 `iolink_ds_factory_reset()`），
+ *       不要指望本接口——那时还没有 MasterCycle 可计数。
+ */
+typedef enum
+{
+    /**
+     * @brief 只复位参数值，不触碰 DS 上传标志与诊断。
+     *
+     * 用于"恢复到出厂默认值，但不需要主站重新下载"的场景（例如设备在
+     * 出厂测试后清空试产参数）。
+     */
+    IOLINK_APP_RESET_VALUES = 0,
+
+    /**
+     * @brief 复位参数值并请求主站上传（置位 DS_UPLOAD_FLAG）。
+     *
+     * 用于"本地改了参数，需要主站把当前参数集备份起来"的场景（teach-in、
+     * 本地示教按钮）。`IOLINK_LOCK_DS` 生效时只置位标志、不发布
+     * DS_UPLOAD_REQ 事件（Table 100），解锁后由设备泵补发。
+     *
+     * @note 需要 Data Storage 引擎；`IOLINK_FEATURE_DATA_STORAGE=0` 的构建里
+     *       标志不存在，登记会失败（-1）而不是静默成功。
+     */
+    IOLINK_APP_RESET_AND_REQUEST_UPLOAD = 1,
+
+    /**
+     * @brief 复位参数值、清除 DS_UPLOAD_FLAG，并复位诊断与错误计数。
+     *
+     * 语义上贴近 SystemCommand 0x83 的库侧动作，但**不会**停止通信
+     * （0x83 的 Back-to-box 会进入 `COMM_DISABLED`）。
+     *
+     * @note 同上：清除 DS_UPLOAD_FLAG 的部分需要 Data Storage 引擎，因此
+     *       `IOLINK_FEATURE_DATA_STORAGE=0` 时登记失败；需要"只复位诊断"的
+     *       裁剪构建请改用 `IOLINK_APP_RESET_VALUES` 加自己的诊断复位。
+     */
+    IOLINK_APP_RESET_FULL = 2
+} iolink_app_reset_action_t;
+
+/**
+ * @brief 由应用主动请求把设备恢复到默认值（延迟执行）。
+ *
+ * 动作范围由 @p action 决定（见 @c iolink_app_reset_action_t ）。调用只做
+ * **登记**：真正的复位在累计 @c IOLINK_DEFERRED_CYCLES 个被服务的
+ * MasterCycle 之后由 `iolink_device_process()` 执行，因此可以在
+ * `on_change`、`on_reset` 等回调里安全调用——那时 ISDU 应答还在传输途中。
+ *
+ * 执行时动作顺序固定：
+ *
+ *  1. 丢弃在途的 DS 块传输；
+ *  2. 复位 DS 集合中库知道默认值的表项（`iolink_ds_factory_reset()`）；
+ *  3. 调用应用 OD 表的 `reset` 钩子，复位 `HANDLER` 后端、内建处理器与
+ *     `VOLATILE` 表项；
+ *  4. 按 @p action 处理 DS_UPLOAD_FLAG 与诊断。
+ *
+ * 重复请求会覆盖前一个待执行动作（只保留最后一次），并**重新计时**——新的那次
+ * 请求有它自己的应答刚刚（或即将）上线，攒不满自己的窗口就会让主站读到新动作的
+ * 结果。已经有一个待执行的 Back-to-box 时本请求仍会被登记：Back-to-box 的判定在
+ * 帧消费之前、本动作在主泵末尾，两者不冲突；但 Back-to-box 停信之后本动作不会再
+ * 被执行（主泵不再服务周期）。
+ *
+ * @param ctx    设备上下文
+ * @param action 复位动作
+ * @return 0 表示已登记；-1 表示参数非法（@p action 越界，或在
+ *         `IOLINK_FEATURE_DATA_STORAGE=0` 的构建里请求了只能由 DS 引擎完成
+ *         的动作）
+ *
+ * @note 登记是纯内存写，不阻塞、不重入，可以在任何主上下文回调里调用。
+ * @note 本接口**不额外唤醒主泵**：延迟计数的推进点就是"服务了一个 MasterCycle"，
+ *       而那一定伴随一次主泵运行（ISR 交接 `i_isr_cycle_served` 或主上下文自己
+ *       处理的帧），执行点就在同一次运行的末尾。若在这里报"有活"，没有主站时
+ *       主泵会每个调度周期空转一次而计数永远不前进。
+ * @note 执行结果（某个表项复位失败）无处上报：调用方已返回。失败会记录到
+ *       日志，并让设备停在"部分复位"状态——需要严格报告失败的场景请改用
+ *       主站路径（0x82/0x83）或直接调用 `iolink_ds_factory_reset()`。
+ * @note 不写 NVM：落盘仍由各表项的 `on_change` 钩子通知应用完成。
+ * @note 不停止通信：需要 0x83 的 Back-to-box 行为时用
+ *       `iolink_dll_request_back_to_box()`。
+ */
+int iolink_device_request_defaults(iolink_device_ctx_t* ctx, iolink_app_reset_action_t action);
+
+/**
  * @brief 获取当前 PHY 通信模式。
  * @param ctx 设备上下文。
  * @return 当前物理层模式。

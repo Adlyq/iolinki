@@ -208,6 +208,23 @@ static void test_reset_requests_report_now(void** state)
     assert_int_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_NOW);
 }
 
+/**
+ * @brief 待执行的延迟动作**不**单独报"有活"。
+ *
+ * 它的计数只由服务过的 MasterCycle 推进，而那些周期本身已经通过
+ * `i_isr_cycle_served`（判据 5）唤醒主泵。若这里也报 NOW，没有主站时主泵会
+ * 每毫秒自旋一次，而计数永远不会前进——动作既不会执行，又烧掉全部 CPU。
+ * 与 Back-to-box 的既有做法一致。
+ */
+static void test_pending_deferred_action_does_not_report_now(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+    test_set_deferred(test_dll(&dev), IOLINK_DEFERRED_RESET_VALUES);
+    assert_int_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_FOREVER);
+}
+
 /* =========================================================================
  * 判据 3：ISDU 读传输层复位
  * ========================================================================= */
@@ -580,6 +597,7 @@ int main(void)
         cmocka_unit_test(test_empty_mailbox_and_no_deadline_is_forever),
         cmocka_unit_test(test_each_one_shot_reports_now),
         cmocka_unit_test(test_reset_requests_report_now),
+        cmocka_unit_test(test_pending_deferred_action_does_not_report_now),
         cmocka_unit_test(test_isdu_read_reset_reports_now),
         cmocka_unit_test(test_unconsumed_consume_seq_reports_now),
         cmocka_unit_test(test_new_pd_out_generation_reports_now),

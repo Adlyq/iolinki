@@ -705,18 +705,18 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
                                         uint8_t subindex, const uint8_t* data, size_t len);
 
 /**
- * @brief 调应用表的复位钩子（SystemCommand 0x82/0x83）。
+ * @brief 调用应用 OD 表的复位钩子（SystemCommand 0x82/0x83 与设备层复位共用）。
  *
- * 库先复位它能自己处理的表项（STORAGE + `IOLINK_OD_STORAGE_DS`，用
- * `scalar_default` / `block_default`），然后调用
- * @ref iolink_od_app_t::reset 让应用复位其余表项（HANDLER 后端、内建处理器、
- * VOLATILE 参数）。
+ * OD 只负责"应用表自己那部分"：`HANDLER` 后端、内建处理器表项与
+ * `IOLINK_OD_STORAGE_VOLATILE` 参数。DS 集合中库知道默认值的 `STORAGE` 表项
+ * 由 `iolink_ds_factory_reset()` 处理，调用方按顺序组合两者——这样每个模块
+ * 只碰自己拥有的类型，DS 被裁剪时也不会在 OD 侧留下条件编译。
  *
- * @param app  应用表（可为 NULL；NULL 或 `reset == NULL` 时直接成功）
+ * @param app  应用表（可为 NULL）
  * @param self 应用实例指针，原样传给钩子
  * @return 钩子的结果；`app` 为 NULL 或没有钩子时返回成功
- * @note 只有这个钩子能报告复位失败：返回非零使 0x82/0x83 回否定应答，并且
- *       后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知都不执行。
+ * @note 只有这个钩子能报告复位失败。调用方负责把返回值转成自己的失败形式
+ *       （ISDU 否定应答，或设备层接口的返回码）。
  */
 iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
                                     iolink_app_t* IOLINK_NULLABLE self);

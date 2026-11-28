@@ -275,7 +275,12 @@ static void isdu_ds_abort_active(iolink_isdu_ctx_t* ctx)
 #endif
 }
 
-/** @brief 恢复出厂设置；返回第一个失败的编码/写入结果（见 DS API）。 */
+/** @brief 恢复出厂设置；返回第一个失败的编码/写入结果（见 DS API）。
+ *
+ * 两段复位各在自己的 TU 里：DS 集合归 `data_storage.c`，应用表归 `od.c`。
+ * 这里只做编排——先复位库知道默认值的 DS 表项，再让应用复位它自己那部分。
+ * 库侧失败时不调用应用钩子：它无法撤销库已写入的部分复位。
+ */
 static int isdu_ds_factory_reset(iolink_isdu_ctx_t* ctx)
 {
     int first_error = 0;
@@ -283,12 +288,7 @@ static int isdu_ds_factory_reset(iolink_isdu_ctx_t* ctx)
     if (ctx->ds_ctx != NULL) {
         first_error = iolink_ds_factory_reset(ctx->ds_ctx);
     }
-#else
-    (void) ctx;
 #endif
-
-    /* 库只能复位它知道出厂值的表项（STORAGE + DS）。HANDLER 后端、内建处理器
-     * 与 VOLATILE 表项由应用负责，这是唯一能报告失败的位置。 */
     if (first_error == 0) {
         const iolink_result_t applied = iolink_od_reset_app(ctx->od, ctx->od_self);
         if (!iolink_result_succeeded(applied)) {

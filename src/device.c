@@ -641,6 +641,84 @@ static void device_apply_isr_pd_out(iolink_device_ctx_t* ctx)
     (void) memcpy(ctx->dll.main.pd_out, snapshot, taken);
 }
 
+/** @brief 按动作处理 DS 上传标志与诊断（复位本身已由调用者完成）。
+ *
+ * 与复位分开，是因为两件事的失败语义不同：库侧复位失败时参数已经部分改变，
+ * 而下面的标志描述的是"参数集是否与主站的备份一致"——它仍然需要按动作更新，
+ * 否则主站会拿着一份已被改写的参数集继续认为"已同步"。
+ *
+ * 每个枚举项都显式列出，`default` 只是兜底（gcc 的 `-Wswitch-default` 要求
+ * 有它，`-Wswitch-enum` 要求枚举项全部出现）。新增动作时忘了处理会落到
+ * `default` 的"什么都不做"，因此新增动作必须同步改这里。
+ */
+static void device_apply_reset_action(iolink_dll_main_t* dll, iolink_deferred_action_t action)
+{
+    switch (action) {
+        case IOLINK_DEFERRED_RESET_VALUES:
+            return;
+        case IOLINK_DEFERRED_RESET_AND_REQUEST_UPLOAD:
+#if IOLINK_FEATURE_DATA_STORAGE
+            iolink_ds_request_upload(&dll->ds);
+#else
+            (void) dll; /* 该动作在裁剪构建里登记阶段就被拒绝，不可达 */
+#endif
+            return;
+        case IOLINK_DEFERRED_RESET_FULL:
+#if IOLINK_FEATURE_DATA_STORAGE
+            iolink_ds_clear_upload(&dll->ds);
+#else
+            (void) dll;
+#endif
+            iolink_dll_reset_diagnostics(dll);
+            return;
+        case IOLINK_DEFERRED_NONE:
+        default:
+            return;
+    }
+}
+
+/** @brief 到达延迟周期后执行登记的复位动作（主泵末尾调用）。
+ *
+ * 借助 `dll_count_served_cycle()` 推进的计数，与 Back-to-box 走同一个节拍：
+ * 请求可能来自 `on_change`，那时 ISDU 应答还在传输途中。 */
+static void device_run_deferred(iolink_device_ctx_t* ctx)
+{
+    iolink_dll_main_t* dll = &ctx->dll.main;
+
+    if (dll->deferred == IOLINK_DEFERRED_NONE) {
+        return;
+    }
+    if (dll->deferred_cycles < IOLINK_DEFERRED_CYCLES) {
+        return;
+    }
+    const iolink_deferred_action_t action = dll->deferred;
+    /* 先清标志：复位过程会调用应用 `on_change`，那里可能再次请求复位，
+     * 清掉之后新的请求才不会被本次执行吞掉。 */
+    dll->deferred = IOLINK_DEFERRED_NONE;
+    dll->deferred_cycles = 0U;
+
+    /* 两段复位各在自己的 TU 里：DS 集合归 `data_storage.c`，应用表归 `od.c`。
+     * 这里只编排顺序——先库知道的默认值，再应用自己那部分。库侧失败时不调用
+     * 应用钩子：它无法撤销库已写入的部分复位。 */
+    int rc = 0;
+#if IOLINK_FEATURE_DATA_STORAGE
+    rc = iolink_ds_factory_reset(&dll->ds);
+#endif
+    if (rc == 0) {
+        const iolink_result_t applied =
+            iolink_od_reset_app(ctx->config->od, ctx->config->app->self);
+        if (!iolink_result_succeeded(applied)) {
+            rc = (applied.code > 0) ? (int) applied.code : -1;
+        }
+    }
+    if (rc != 0) {
+        /* 调用方早已返回，失败只能记录。设备此时处于"部分复位"状态。 */
+        IOLINK_LOG_ERROR(&dll->shared.c_log, "deferred reset failed: rc=%d", rc);
+    }
+
+    device_apply_reset_action(dll, action);
+}
+
 uint32_t iolink_device_process(iolink_device_ctx_t* ctx)
 {
     if (!device_service_window_ready(ctx)) {
@@ -659,6 +737,10 @@ uint32_t iolink_device_process(iolink_device_ctx_t* ctx)
     device_notify_master_lost(ctx);
     device_dispatch_resets(ctx);
     device_run_app_callbacks(ctx);
+
+    /* 延迟动作放在最后：此时本轮邮箱已消费、应用回调已跑完，复位不会
+     * 与正在处理的那一帧交错。 */
+    device_run_deferred(ctx);
 
     /* 判据与延迟值同源：同一个聚合入口先看"有活"再看"最小截止时间"。
      * 两者分开写会出现"返回非零但实际有活"的睡死缺陷。 */
@@ -761,6 +843,53 @@ uint32_t iolink_device_service_lag(const iolink_device_ctx_t* ctx)
 {
     /* 32 位无符号差值：两边都是自由计数，主泵每轮把 consumed 追到当前值。 */
     return ctx->dll.main.shared.i_isr_cycles_total - ctx->dll.main.isr_cycles_consumed;
+}
+
+int iolink_device_request_defaults(iolink_device_ctx_t* ctx, iolink_app_reset_action_t action)
+{
+    if (ctx == NULL) {
+        return -1;
+    }
+    if ((action != IOLINK_APP_RESET_VALUES) && (action != IOLINK_APP_RESET_AND_REQUEST_UPLOAD) &&
+        (action != IOLINK_APP_RESET_FULL)) {
+        /* 枚举外的值：显式失败，不回落到某个默认动作（复位是有副作用的操作，
+         * 猜错方向比失败更糟）。 */
+        return -1;
+    }
+
+    iolink_dll_main_t* dll = &ctx->dll.main;
+
+#if !IOLINK_FEATURE_DATA_STORAGE
+    /* 这两个动作的核心是 DS_UPLOAD_FLAG；构建里没有 DS 引擎时它不存在，
+     * 不能报"已登记"然后什么都不做。 */
+    if (action != IOLINK_APP_RESET_VALUES) {
+        return -1;
+    }
+#endif
+
+    /* 只登记：真正执行要等累计够周期。请求可能来自 `on_change`，那时 ISDU
+     * 应答还在传输途中，立刻改写会让主站读到半旧半新的参数集。
+     *
+     * 重复请求覆盖前一个动作，并**重新计时**：覆盖意味着新的那次请求有它自己的
+     * 应答刚刚（或即将）上线，攒不满自己的窗口就会让主站读到新动作的结果。 */
+    dll->deferred_cycles = 0U;
+    /* 公共动作与内部动作一一对应。每个枚举项都显式列出，`default` 只是兜底；
+     * 新增动作必须同步改这里和 `device_apply_reset_action()`。 */
+    switch (action) {
+        case IOLINK_APP_RESET_VALUES:
+            dll->deferred = IOLINK_DEFERRED_RESET_VALUES;
+            break;
+        case IOLINK_APP_RESET_AND_REQUEST_UPLOAD:
+            dll->deferred = IOLINK_DEFERRED_RESET_AND_REQUEST_UPLOAD;
+            break;
+        case IOLINK_APP_RESET_FULL:
+            dll->deferred = IOLINK_DEFERRED_RESET_FULL;
+            break;
+        default:
+            /* 上面的范围检查已排除；这里保守地不登记。 */
+            return -1;
+    }
+    return 0;
 }
 
 iolink_dll_state_t iolink_device_get_state(const iolink_device_ctx_t* ctx)

@@ -169,6 +169,10 @@ iolink_test(NAME test_pump_request SOURCES test_pump_request.c
 iolink_test(NAME test_pump_schedule SOURCES test_pump_schedule.c
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../src
         CMOCKA NO_HELPERS)
+# 应用侧复位请求：只登记、攒够周期才执行（与 Back-to-box 同一节拍）。
+iolink_test(NAME test_device_reset SOURCES test_device_reset.c
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../src
+        CMOCKA NO_HELPERS)
 iolink_test(NAME test_dll_statemachine SOURCES test_dll_statemachine.c
         CMOCKA NO_HELPERS)
 iolink_test(NAME test_dll_statemachine_gen SOURCES test_dll_statemachine_gen.c

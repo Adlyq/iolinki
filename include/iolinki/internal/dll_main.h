@@ -48,6 +48,23 @@ struct iolink_dll_main
     volatile uint8_t back_to_box_cycles; /**< 自请求 Back-to-box 以来已服务的
                                              MasterCycle 数（只由主上下文推进） */
 
+    /**
+     * @brief 延迟动作：需要等若干个 MasterCycle 才执行的操作。
+     *
+     * 请求可能来自 `on_change` 这类"ISDU 应答还在传输途中"的位置，立刻执行会
+     * 让主站读到半旧半新的参数集。与 Back-to-box 共用
+     * `dll_count_served_cycle()` 这个推进点；周期攒够后由设备层的
+     * `device_run_deferred()` 在主泵末尾取出并执行。
+     *
+     * @note Back-to-box 有自己的 `back_to_box_pending`/`back_to_box_cycles`
+     *       是因为它的判定点（`dll_frame_drop_if_stopped()`，在帧消费之前）与
+     *       这里（主泵末尾）不同，合并会让两者互相干扰。
+     * @{
+     */
+    iolink_deferred_action_t deferred; /**< 待执行动作；NONE 表示没有 */
+    uint8_t deferred_cycles;           /**< 自请求以来已服务的 MasterCycle 数 */
+    /** @} */
+
     uint8_t isdu_pub_gen; /**< ISDU 应答代数（每份新应答翻转） */
 
     uint8_t isdu_pub_state; /**< 上次看到的 ISDU 状态（检测新应答边沿） */

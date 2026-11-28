@@ -803,6 +803,39 @@ static const iolink_od_app_t g_app_od = {
 `on_reset` 则是提交后的通知，不能否决也不能报错。`reset` 为 NULL 表示应用没有需要
 额外复位的表项。
 
+**复位职责按模块划分，两段各自在自己的翻译单元里完成**：DS 集合中库知道默认值的
+`STORAGE` 表项由 `iolink_ds_factory_reset()`（`data_storage.c`）复位，应用表由
+`iolink_od_reset_app()`（`od.c`）调用 `reset` 钩子。调用方（ISDU 命令分发与设备层
+复位接口）只负责按顺序编排这两步，因此 `IOLINK_FEATURE_DATA_STORAGE=0` 时 OD 一侧
+没有任何条件编译，只需省掉第一步。
+
+### 4.7 应用侧复位
+
+主站路径（0x82/0x83）之外，应用也可以主动请求复位。`iolink_device_request_defaults()`
+只**登记**动作，真正执行要等累计 `IOLINK_DEFERRED_CYCLES`（3）个被服务的
+MasterCycle——这与 Back-to-box 同一套节拍，因为请求可能来自 `on_change`，那时 ISDU
+应答还在传输途中，立刻改写会让主站读到半旧半新的参数集。
+
+```c
+/* 本地示教按钮：参数回到默认值，并请主站把当前参数集备份起来。 */
+(void) iolink_device_request_defaults(&ctx, IOLINK_APP_RESET_AND_REQUEST_UPLOAD);
+```
+
+因为计数只在服务过的 MasterCycle 上推进，**链路没有主站时动作会一直待执行**。
+"上电就该回到默认值"属于初始化逻辑，必须在 `iolink_device_init()` 前后直接写参数
+（或用 `iolink_ds_factory_reset()`），不要走本接口。
+
+动作范围见 `iolink_app_reset_action_t`：只复位值 / 复位并请求上传 / 复位并清标志与
+诊断（后两者需要 Data Storage 引擎，`IOLINK_FEATURE_DATA_STORAGE=0` 时登记返回 `-1`
+而不是静默成功）。重复请求覆盖前一个（同时只能有一组默认值）并重新计时。执行结果无处上报
+（调用方已返回），失败会记日志并让设备停在"部分复位"状态；需要严格报告失败时走主站
+路径或用 `iolink_ds_factory_reset()`。本接口不写 NVM，也不停止通信。
+
+待执行动作**不额外唤醒主泵**（`pump_has_work()` 不为它报 `IOLINK_PUMP_NOW`）。
+计数只在"服务了一个 MasterCycle"时推进，而那一定伴随一次主泵运行（ISR 交接
+`i_isr_cycle_served`，或主上下文自己处理的帧），执行点就在同一次运行的末尾。
+反过来在本接口里报"有活"会让没有主站时每个调度周期空转一次，而计数永远不前进。
+
 ## 5. 事件
 
 ### 5.1 事件引擎
@@ -1255,6 +1288,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/device.h` | `iolink_device_get_state()` | 获取当前 DLL 状态。 |
 | `include/iolinki/device.h` | `iolink_device_master_lost()` | 主站是否已静默达到配置的周期数。 |
 | `include/iolinki/device.h` | `iolink_device_service_lag()` | 主泵被饿住了多少个 MasterCycle。 |
+| `include/iolinki/device.h` | `iolink_device_request_defaults()` | 由应用主动请求把设备恢复到默认值（延迟执行）。 |
 | `include/iolinki/device.h` | `iolink_device_get_phy_mode()` | 获取当前 PHY 通信模式。 |
 | `include/iolinki/device.h` | `iolink_device_get_baudrate()` | 获取当前通信波特率。 |
 | `include/iolinki/device.h` | `iolink_device_get_dll_stats()` | 复制 DLL 统计计数器。 |
@@ -1349,7 +1383,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_read_value()` | 通过表项读取一个值。 |
 | `include/iolinki/od.h` | `iolink_od_write_value()` | 通过表项写入一个值。 |
 | `include/iolinki/od.h` | `iolink_od_restore_value()` | 恢复一个值，不执行 validate/on_change/持久化。 |
-| `include/iolinki/od.h` | `iolink_od_reset_app()` | 调应用表的复位钩子（SystemCommand 0x82/0x83）。 |
+| `include/iolinki/od.h` | `iolink_od_reset_app()` | 调用应用 OD 表的复位钩子（SystemCommand 0x82/0x83 与设备层复位共用）。 |
 | `include/iolinki/phy_generic.h` | `iolink_phy_generic_get()` | 获取通用 PHY API（模板）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_init()` | 初始化：把 vtable 的 `self` 绑定到这个 ctx，回调里的 `self` 因此恒为该值，不会是 NULL（传 NULL 属调用方错误）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_get()` |  |

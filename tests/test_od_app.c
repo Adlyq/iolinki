@@ -1084,47 +1084,55 @@ static iolink_result_t od_reset_hook(iolink_app_t* IOLINK_NULLABLE self, const i
 }
 
 /**
- * @brief 没有钩子时复位视为成功，且不会解引用任何应用状态。
+ * @brief 没有钩子时 0x82 仍然成功（库只复位 DS 集合）。
  *
- * 库只复位 STORAGE + DS 表项；应用没有额外表项要处理时不必提供钩子。
+ * 应用没有额外表项要处理时不必提供钩子；复位不应因此失败。
  */
-static void test_od_reset_app_without_hook_succeeds(void** state)
+static void test_od_reset_without_hook_succeeds(void** state)
 {
     (void) state;
+    iolink_isdu_ctx_t ctx;
     iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = NULL};
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(&app, NULL)));
+    uint8_t buf[8] = {0U};
 
-    /* NULL 表同样安全：调用方不必为"没有应用表"特判。 */
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(NULL, NULL)));
+    test_env_init(&g_od_env, NULL);
+    iolink_isdu_init(&ctx);
+    ctx.od = &app;
+    ctx.od_self = NULL;
+    ctx.device_info = test_env_info(&g_od_env);
+
+    const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
+    assert_int_equal(od_write(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U, buf, sizeof(buf)), 0);
 }
 
 /**
- * @brief 钩子收到 `self` 与表本身，返回值原样交给调用方。
+ * @brief 钩子收到 `self` 与表本身（通过真实的 0x82 分发）。
  *
- * 返回非零是唯一能报告复位失败的路径：协议层据此回否定应答。
+ * 返回非零是唯一能报告复位失败的路径；这里只验证成功时 `self`/`app` 的传递，
+ * 失败路径由下一条用例覆盖。
  */
-static void test_od_reset_app_forwards_self_and_result(void** state)
+static void test_od_reset_hook_receives_self_and_table(void** state)
 {
     (void) state;
-    int app_state = 0;
+    iolink_isdu_ctx_t ctx;
     iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = od_reset_hook};
+    uint8_t buf[8] = {0U};
+    int app_state = 0;
 
     (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
     g_reset_probe.result = iolink_result_ok(0U);
 
-    const iolink_result_t ok = iolink_od_reset_app(&app, (iolink_app_t*) &app_state);
-    assert_true(iolink_result_succeeded(ok));
+    test_env_init(&g_od_env, NULL);
+    iolink_isdu_init(&ctx);
+    ctx.od = &app;
+    ctx.od_self = (iolink_app_t*) &app_state;
+    ctx.device_info = test_env_info(&g_od_env);
+
+    const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
+    assert_int_equal(od_write(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U, buf, sizeof(buf)), 0);
     assert_int_equal(g_reset_probe.calls, 1U);
     assert_ptr_equal(g_reset_probe.last_self, (iolink_app_t*) &app_state);
     assert_ptr_equal(g_reset_probe.last_app, &app);
-
-    /* 失败结果逐字转发：正值是 ISDU ErrorCode，负值是内部错误。 */
-    g_reset_probe.result = iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
-    const iolink_result_t failed = iolink_od_reset_app(&app, NULL);
-    assert_false(iolink_result_succeeded(failed));
-    assert_int_equal(failed.code, IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
-    assert_int_equal(g_reset_probe.calls, 2U);
-    assert_null(g_reset_probe.last_self);
 }
 
 /**
@@ -1199,9 +1207,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_device_specific_fallback, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_truncated_requests_never_execute, od_setup,
                                         od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_app_without_hook_succeeds, od_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_app_forwards_self_and_result, od_setup,
+        cmocka_unit_test_setup_teardown(test_od_reset_without_hook_succeeds, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_hook_receives_self_and_table, od_setup,
                                         od_teardown),
         cmocka_unit_test_setup_teardown(test_od_reset_hook_failure_rejects_factory_reset, od_setup,
                                         od_teardown),

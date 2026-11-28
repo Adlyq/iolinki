@@ -643,7 +643,7 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
         return iolink_result_ok(0U);
     }
     if (app->reset == NULL) {
-        /* 没有额外需要复位的表项：库已经处理完 DS 集合。 */
+        /* 应用没有需要额外复位的表项；库侧集合由调用方各自处理。 */
         return iolink_result_ok(0U);
     }
     return app->reset(self, app);

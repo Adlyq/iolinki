@@ -782,6 +782,25 @@ static inline void test_isr_stack_tick(iolink_dll_main_t* dll)
 }
 
 /**
+ * @brief 模拟"ISR 服务了一个 MasterCycle"，并让主泵消费它。
+ *
+ * `i_isr_cycle_served` 是 ISR 与主上下文之间的唯一交接点，`dll_count_served_cycle()`
+ * 由主泵在消费该标志时调用。用例通过这两步走真实路径，而不是直接依赖内部
+ * 计数函数的原型（那种做法会与 `src/dll_internal.h` 漂移）。
+ */
+static inline void test_count_served_cycle(iolink_dll_main_t* dll)
+{
+    test_set_isr_cycle_served(dll, 1U);
+    iolink_dll_process(dll);
+}
+
+/** @brief 直接登记一个待执行的延迟动作（白盒：构造调度判据的前置状态）。 */
+static inline void test_set_deferred(iolink_dll_main_t* dll, iolink_deferred_action_t action)
+{
+    dll->deferred = action;
+}
+
+/**
  * @brief 读走"本次 ISR 进入产生了主上下文工作"标志。
  *
  * 这是设备层 `iolink_device_process_isr()` 的返回值在 DLL 层的观测点：

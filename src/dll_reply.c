@@ -430,10 +430,14 @@ void dll_mark_master_activity_ts(iolink_dll_main_t* ctx)
     ctx->master_lost = false;
 }
 
-/** @brief 服务了一个 MasterCycle：推进 Back-to-box 计数（10.7.5）。
+/** @brief 服务了一个 MasterCycle：推进 Back-to-box 与延迟复位的计数。
  *
  * 只由主上下文调用：主上下文自己处理的帧直接调用；ISR 完全消费的帧经
- * `shared.i_isr_cycle_served` 交接后由主泵调用。 */
+ * `shared.i_isr_cycle_served` 交接后由主泵调用。
+ *
+ * 两个待处理动作共用这一个推进点，因为它们有同一个原因：动作会改写线上
+ * 可见的状态，而请求可能来自 `on_change` 这类"应答还在路上"的位置，需要
+ * 等主站拿到应答并再跑几个周期才能安全执行。 */
 void dll_count_served_cycle(iolink_dll_main_t* ctx)
 {
     /* 10.7.5：统计 Back-to-box 之后服务的帧数，以便设备在停止前
@@ -441,5 +445,10 @@ void dll_count_served_cycle(iolink_dll_main_t* ctx)
        dll_process_complete_frame，它执行实际停止）。 */
     if (ctx->back_to_box_pending) {
         ctx->back_to_box_cycles++;
+    }
+    /* 应用侧复位同样延迟：`on_change` 里请求的复位必须等当前 ISDU 应答
+     * 送出、主站再跑若干周期后才执行。饱和避免长期待处理时回绕。 */
+    if ((ctx->deferred != IOLINK_DEFERRED_NONE) && (ctx->deferred_cycles < 0xFFU)) {
+        ctx->deferred_cycles++;
     }
 }

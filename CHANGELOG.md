@@ -54,6 +54,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   master sees a consistent "reset did not complete" state. `on_reset` remains a
   post-commit notification that cannot reject. `NULL` means the application has
   nothing extra to reset.
+- `iolink_device_request_defaults()` lets the application ask for a reset itself
+  (local teach-in button, host tooling, an `on_change` hook that decides the
+  whole parameter set must fall back). It only **books** the action: the reset
+  runs after `IOLINK_DEFERRED_CYCLES` (3) served MasterCycles, the same cadence
+  Back-to-box uses, because the request may come from `on_change` while an ISDU
+  response is still on the wire and rewriting parameters then would let the
+  master read a half-old, half-new set. Repeated requests overwrite the pending
+  action. `iolink_app_reset_action_t` selects values-only,
+  values-plus-upload-request, or values-plus-flag-and-diagnosis; the last two
+  need the Data Storage engine and fail with `-1` when it is compiled out.
+  Booking does not wake the pump on its own -- the counter only advances on a
+  served MasterCycle, which already runs the pump -- so a pending action waits
+  indefinitely on a link with no master. Start-up defaulting therefore stays in
+  the application's init path, not here.
+- Reset responsibilities stay in their own translation units:
+  `iolink_ds_factory_reset()` (data_storage.c) handles the DS set and
+  `iolink_od_reset_app()` (od.c) invokes the application hook. Callers only
+  sequence the two, so building with `IOLINK_FEATURE_DATA_STORAGE=0` leaves no
+  conditional compilation on the OD side.
+
 ### Changed (critical section takes a token)
 - **Breaking:** `iolink_critical_enter()` returns `iolink_critical_state_t`
   (`uintptr_t`) and `iolink_critical_exit()` takes it back, replacing the
@@ -155,14 +175,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is moved back to `upload_held`.
 - SystemCommand 0x80-0x83 discard an active block transfer before the response
   (Table 101).
-- `iolink_ds_factory_reset()` aborts unconditionally instead of only while
-  downloading, so an in-progress upload and an uncommitted staging buffer are
-  both discarded (Table 101: "Block Parameter transfer = Discard"), and it
-  recomputes `current_checksum` so `0x0003 Parameter_Checksum` reflects the
-  reset parameter set immediately. The recompute uses
-  `ds_serialize_entries()` with a NULL output rather than
-  `iolink_ds_refresh()`, which would serialize into the staging buffer and
-  raise `image_len` on storage the reset just cleared.
 - `iolink_ds_factory_reset()` restores only `IOLINK_OD_BACKEND_STORAGE`
   entries; `IOLINK_OD_BACKEND_HANDLER` entries keep their runtime value and are
   restored by the application from

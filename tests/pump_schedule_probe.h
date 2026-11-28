@@ -52,4 +52,10 @@ static inline uint32_t pump_probe_spin_guard(iolink_device_ctx_t* ctx, uint32_t 
     return device_pump_spin_guard(ctx, delay_ms);
 }
 
+/** @brief 是否有待执行的延迟动作（复位等）。 */
+static inline bool pump_probe_has_deferred(const iolink_dll_main_t* dll)
+{
+    return dll->deferred != IOLINK_DEFERRED_NONE;
+}
+
 #endif /* TEST_PUMP_SCHEDULE_PROBE_H_ */
