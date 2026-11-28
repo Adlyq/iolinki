@@ -825,9 +825,10 @@ static const iolink_od_app_t g_app_od = {
 
 跳过两类表项：`IOLINK_OD_WRITE_TRIGGER`（该语义是"值不保存、动作由 `on_change`
 实现"，复位时写默认值会让工厂复位凭空执行一次动作）与不可写（`IOLINK_OD_ACCESS_RO`）
-表项。复位**跳过应用自己的 `validate` 钩子**，但 datatype codec 的长度与范围检查仍然
-生效（与 DS 侧同一口径），因此默认值越界的表项会让复位失败——`IOLINK_FEATURE_VALIDATE`
-开启时这种表在初始化自检阶段就会被 `OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝。
+表项。`iolink_od_reset_app()` 这一趟**跳过**应用自己的 `validate` 钩子（与上面 DS 段的
+口径不同），但 datatype codec 的长度与范围检查仍然生效，因此默认值越界的表项会让复位
+失败——`IOLINK_FEATURE_VALIDATE` 开启时这种表在初始化自检阶段就会被
+`OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝。
 
 调用方（ISDU 命令分发与设备层复位接口）只负责按顺序编排：先
 `iolink_ds_factory_reset()`，再 `iolink_od_reset_app()`。`IOLINK_FEATURE_DATA_STORAGE=0`

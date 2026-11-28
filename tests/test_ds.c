@@ -678,10 +678,12 @@ static void test_ds_factory_reset_rebuilds_size_and_checksum(void** state)
     assert_true(ds.image_len > 0U);
 
     /* 与上传镜像同源的绑定缓冲路径必须给出同一个校验和与同一个大小。
-     * 若尾部退回"只统计"的序列化，48 字节参数会被截断，这两条断言都会红。 */
+     * 若尾部退回"只统计"的序列化，48 字节参数会被截断，这两条断言都会红。
+     * 大小先取下来再重建：`build_image()` 会改写 `image_len`，之后再比就是自比。 */
+    const size_t size_after_reset = ds.image_len;
     const int built = iolink_ds_build_image(&ds);
     assert_true(built > 0);
-    assert_int_equal(ds.image_len, (size_t) built);
+    assert_int_equal(size_after_reset, (size_t) built);
     assert_int_equal(iolink_ds_checksum(&ds), after_reset);
 }
 
@@ -904,7 +906,7 @@ static void test_ds_discard_keeps_reported_size_without_buffer(void** state)
 }
 
 /* 表项的 block_len 限制存入镜像的值。 */
-/* 每记录 4 字节头：52 条 U8 表项就会越过 IOLINK_DS_IMAGE_MAX（256）。 */
+/* 每条 U8 记录占 5 字节（4 字节头 + 1 字节值）：52 条 = 260 > IOLINK_DS_IMAGE_MAX。 */
 #define TOO_MANY_COUNT 52U
 static uint8_t g_too_many_values[TOO_MANY_COUNT];
 static iolink_od_entry_t g_too_many_entries[TOO_MANY_COUNT];
