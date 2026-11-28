@@ -139,6 +139,35 @@ static void test_dll_init_accepts_null_instance_target(void** state)
     assert_null(*test_clock_const(test_dll_main_const(&dll))->self_ref);
 }
 
+static iolink_app_t* s_aliased_self_ref = (iolink_app_t*) (uintptr_t) 0x1234U;
+
+static void test_dll_init_accepts_internal_clock_alias(void** state)
+{
+    (void) state;
+    iolink_dll_ctx_t dll;
+    const iolink_clock_t clock = {.time_us = dll_init_counting_time_us,
+                                  .self_ref = &s_aliased_self_ref};
+
+    (void) memset(&dll, 0, sizeof(dll));
+    g_dll_init_time_calls = 0U;
+    assert_int_equal(iolink_dll_init(test_dll_main(&dll), &dll.isr, &s_dll_init_phy, &clock),
+                     IOLINK_DLL_INIT_OK);
+    assert_int_equal(g_dll_init_time_calls, 1U);
+
+    /* 调用方把 DLL 自己共享区里的 c_clock 描述符当作 clock 实参传入。 */
+    iolink_clock_t* const alias = test_clock(test_dll_main(&dll));
+    alias->time_us = dll_init_counting_time_us;
+    alias->self_ref = &s_aliased_self_ref;
+    g_dll_init_time_calls = 0U;
+    assert_int_equal(iolink_dll_init(test_dll_main(&dll), &dll.isr, &s_dll_init_phy, alias),
+                     IOLINK_DLL_INIT_OK);
+    assert_int_equal(g_dll_init_time_calls, 1U);
+    assert_ptr_equal(test_clock_const(test_dll_main_const(&dll))->time_us,
+                     dll_init_counting_time_us);
+    assert_ptr_equal(test_clock_const(test_dll_main_const(&dll))->self_ref, &s_aliased_self_ref);
+    assert_ptr_not_equal(test_clock_const(test_dll_main_const(&dll))->self_ref, NULL);
+}
+
 /* 用于固定测试配置的独立 Direct Parameter page 1 向量（Interface Spec B.1）。
  * 这些是字面量，不调用生产代码中的 DPP1 构建器，因此用例
  * 不能把被测代码当作自己的参考基准。
@@ -2019,6 +2048,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_dll_init_rejects_missing_clock_cell, test_setup,
                                         test_teardown),
         cmocka_unit_test_setup_teardown(test_dll_init_accepts_null_instance_target, test_setup,
+                                        test_teardown),
+        cmocka_unit_test_setup_teardown(test_dll_init_accepts_internal_clock_alias, test_setup,
                                         test_teardown),
 #if IOLINK_ISR_RX_MODE == IOLINK_ISR_RX_BYTE
         cmocka_unit_test_setup_teardown(test_dll_receive_error_discards_partial_frame, test_setup,

@@ -423,7 +423,12 @@ int iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_
     if ((ctx == NULL) || (phy == NULL) || (isr == NULL) || (clock == NULL)) {
         return IOLINK_DLL_INIT_ERR_NULL;
     }
-    if ((clock->time_us == NULL) || (clock->self_ref == NULL)) {
+    /* 描述符在任何清零/改写之前取一份值拷贝。调用方可以把 `clock` 指向本
+     * 上下文自身的 `c_clock`（例如 `&dll.main.shared.c_clock`）：清零之后
+     * 再读 `*clock` 只能得到全零，校验通过的值会变成"全 NULL 时钟"。因此
+     * 校验与安装都用这份拷贝，别名输入也保留调用方在校验时给出的值。 */
+    const iolink_clock_t clock_copy = *clock;
+    if ((clock_copy.time_us == NULL) || (clock_copy.self_ref == NULL)) {
         return IOLINK_DLL_INIT_ERR_CLOCK;
     }
     if ((!iolink_ctx_zero(ctx, sizeof(iolink_dll_main_t))) || (!dll_isr_reset(isr))) {
@@ -431,7 +436,7 @@ int iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_
     }
     /* 清零后立即安装时钟：此后所有采样都使用这一份绑定，不再有
      * "清零后仍读到旧/未绑定时钟"的窗口。 */
-    ctx->shared.c_clock = *clock;
+    ctx->shared.c_clock = clock_copy;
     ctx->shared.c_isr = isr;
     dll_set_state(ctx, IOLINK_DLL_STATE_STARTUP);
     ctx->last_notified_state = IOLINK_DLL_STATE_STARTUP;
@@ -471,9 +476,12 @@ int iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_
        使误从数据 ISR 调用的写入口被拒绝，而不是与主泵竞争。 */
     ctx->shared.b_events.isr_active = &ctx->shared.i_in_isr;
 #endif
-    iolink_isdu_init(&ctx->shared.b_isdu, clock->self_ref);
+    /* 清零后不能读 `*clock`：调用方可能把 `clock` 指向本上下文刚被清零
+     * 的 c_clock。`clock_copy` 保存了校验通过时的实例引用。 */
+    iolink_app_t* IOLINK_NULLABLE const * self_ref = clock_copy.self_ref;
+    iolink_isdu_init(&ctx->shared.b_isdu, self_ref);
 #if IOLINK_FEATURE_DATA_STORAGE
-    iolink_ds_init(&ctx->ds, clock->self_ref);
+    iolink_ds_init(&ctx->ds, self_ref);
 #endif
 #if IOLINK_FEATURE_EVENTS
     ctx->shared.b_isdu.event_ctx = &ctx->shared.b_events;
