@@ -278,14 +278,24 @@ static void isdu_ds_abort_active(iolink_isdu_ctx_t* ctx)
 /** @brief 恢复出厂设置；返回第一个失败的编码/写入结果（见 DS API）。 */
 static int isdu_ds_factory_reset(iolink_isdu_ctx_t* ctx)
 {
+    int first_error = 0;
 #if IOLINK_FEATURE_DATA_STORAGE
     if (ctx->ds_ctx != NULL) {
-        return iolink_ds_factory_reset(ctx->ds_ctx);
+        first_error = iolink_ds_factory_reset(ctx->ds_ctx);
     }
 #else
     (void) ctx;
 #endif
-    return 0;
+
+    /* 库只能复位它知道出厂值的表项（STORAGE + DS）。HANDLER 后端、内建处理器
+     * 与 VOLATILE 表项由应用负责，这是唯一能报告失败的位置。 */
+    if (first_error == 0) {
+        const iolink_result_t applied = iolink_od_reset_app(ctx->od, ctx->od_self);
+        if (!iolink_result_succeeded(applied)) {
+            first_error = (applied.code > 0) ? (int) applied.code : -1;
+        }
+    }
+    return first_error;
 }
 
 /** @brief Table 101 "Default"：把 DeviceAccessLocks 恢复为交付值。

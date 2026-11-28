@@ -1062,6 +1062,125 @@ static void test_od_storage_backend_edges(void** state)
                      IOLINK_RESULT_INVALID);
 }
 
+/* --- 应用表复位钩子（SystemCommand 0x82 / 0x83） ------------------------- */
+
+/** @brief 记录钩子收到的参数，并可选择返回一个错误。 */
+typedef struct
+{
+    unsigned calls;
+    iolink_app_t* last_self;
+    const iolink_od_app_t* last_app;
+    iolink_result_t result;
+} od_reset_probe_t;
+
+static od_reset_probe_t g_reset_probe;
+
+static iolink_result_t od_reset_hook(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_app_t* app)
+{
+    g_reset_probe.calls++;
+    g_reset_probe.last_self = self;
+    g_reset_probe.last_app = app;
+    return g_reset_probe.result;
+}
+
+/**
+ * @brief 没有钩子时复位视为成功，且不会解引用任何应用状态。
+ *
+ * 库只复位 STORAGE + DS 表项；应用没有额外表项要处理时不必提供钩子。
+ */
+static void test_od_reset_app_without_hook_succeeds(void** state)
+{
+    (void) state;
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = NULL};
+    assert_true(iolink_result_succeeded(iolink_od_reset_app(&app, NULL)));
+
+    /* NULL 表同样安全：调用方不必为"没有应用表"特判。 */
+    assert_true(iolink_result_succeeded(iolink_od_reset_app(NULL, NULL)));
+}
+
+/**
+ * @brief 钩子收到 `self` 与表本身，返回值原样交给调用方。
+ *
+ * 返回非零是唯一能报告复位失败的路径：协议层据此回否定应答。
+ */
+static void test_od_reset_app_forwards_self_and_result(void** state)
+{
+    (void) state;
+    int app_state = 0;
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = od_reset_hook};
+
+    (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
+    g_reset_probe.result = iolink_result_ok(0U);
+
+    const iolink_result_t ok = iolink_od_reset_app(&app, (iolink_app_t*) &app_state);
+    assert_true(iolink_result_succeeded(ok));
+    assert_int_equal(g_reset_probe.calls, 1U);
+    assert_ptr_equal(g_reset_probe.last_self, (iolink_app_t*) &app_state);
+    assert_ptr_equal(g_reset_probe.last_app, &app);
+
+    /* 失败结果逐字转发：正值是 ISDU ErrorCode，负值是内部错误。 */
+    g_reset_probe.result = iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
+    const iolink_result_t failed = iolink_od_reset_app(&app, NULL);
+    assert_false(iolink_result_succeeded(failed));
+    assert_int_equal(failed.code, IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
+    assert_int_equal(g_reset_probe.calls, 2U);
+    assert_null(g_reset_probe.last_self);
+}
+
+/**
+ * @brief 0x82 会把应用钩子的失败报告成否定应答。
+ *
+ * 这条用例走真实的 ISDU 命令分发，确认钩子确实被接进了复位流程，而不是
+ * 只在本模块里可调用。
+ */
+static void test_od_reset_hook_failure_rejects_factory_reset(void** state)
+{
+    (void) state;
+    iolink_isdu_ctx_t ctx;
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = od_reset_hook};
+    uint8_t buf[8] = {0U};
+
+    (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
+    g_reset_probe.result = iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
+
+    test_env_init(&g_od_env, NULL);
+    iolink_isdu_init(&ctx);
+    /* 用本用例自己的表（带钩子），不用环境里那张。 */
+    ctx.od = &app;
+    ctx.od_self = NULL;
+    ctx.device_info = test_env_info(&g_od_env);
+
+    const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
+    /* 否定应答是 2 字节：0x80 + ErrorCode（没有中间的 0x81）。 */
+    assert_int_equal(od_write(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U, buf, sizeof(buf)), 2);
+    assert_int_equal(buf[0], 0x80U);
+    assert_int_equal(buf[1], IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
+    assert_int_equal(g_reset_probe.calls, 1U);
+}
+
+/** @brief 钩子成功时 0x82 回肯定应答，且只调用一次。 */
+static void test_od_reset_hook_success_accepts_factory_reset(void** state)
+{
+    (void) state;
+    iolink_isdu_ctx_t ctx;
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = od_reset_hook};
+    uint8_t buf[8] = {0U};
+
+    (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
+    g_reset_probe.result = iolink_result_ok(0U);
+
+    test_env_init(&g_od_env, NULL);
+    iolink_isdu_init(&ctx);
+    ctx.od = &app;
+    ctx.od_self = NULL;
+    ctx.device_info = test_env_info(&g_od_env);
+
+    const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
+    /* 无载荷的成功应答是 0 字节（不是 1 字节的 0x00）。 */
+    assert_int_equal(od_write(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U, buf, sizeof(buf)), 0);
+    assert_int_equal(g_reset_probe.calls, 1U);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1079,6 +1198,14 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_index_domain_routing, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_device_specific_fallback, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_truncated_requests_never_execute, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_app_without_hook_succeeds, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_app_forwards_self_and_result, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_hook_failure_rejects_factory_reset, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_hook_success_accepts_factory_reset, od_setup,
                                         od_teardown),
     };
 

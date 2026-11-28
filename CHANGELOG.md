@@ -42,6 +42,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IOLINK_PUMP_FOREVER`).
 - `iolink_dll_stats_t` gains `pump_spins`.
 
+### Added (application OD reset hook)
+- `iolink_od_app_t` gains `reset` (`iolink_od_reset_fn`), called once by
+  SystemCommand 0x82 (RestoreFactorySettings) and 0x83 (BackToBox) after the
+  library has reset what it can. The library only knows the defaults of
+  `IOLINK_OD_STORAGE_DS` entries with a STORAGE backend; `HANDLER` backends,
+  built-in handler entries and `IOLINK_OD_STORAGE_VOLATILE` parameters are the
+  application's, and this is the only place that can **report** a reset
+  failure: a non-zero result answers `0x35` and suppresses the subsequent
+  `DS_UPLOAD_FLAG` clear, diagnosis reset and `on_reset` notification, so the
+  master sees a consistent "reset did not complete" state. `on_reset` remains a
+  post-commit notification that cannot reject. `NULL` means the application has
+  nothing extra to reset. `iolink_od_reset_app()` exposes the same call for
+  integrators that drive the OD layer directly.
+
 ### Changed (critical section takes a token)
 - **Breaking:** `iolink_critical_enter()` returns `iolink_critical_state_t`
   (`uintptr_t`) and `iolink_critical_exit()` takes it back, replacing the

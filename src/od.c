@@ -636,6 +636,19 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
     return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
 }
 
+iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
+                                    iolink_app_t* IOLINK_NULLABLE self)
+{
+    if (app == NULL) {
+        return iolink_result_ok(0U);
+    }
+    if (app->reset == NULL) {
+        /* 没有额外需要复位的表项：库已经处理完 DS 集合。 */
+        return iolink_result_ok(0U);
+    }
+    return app->reset(self, app);
+}
+
 /* -------------------------------------------------------------------------
  * 应用表自检：宏只能查常量交叉关系，指针关系在这里一次走表检查
  * ------------------------------------------------------------------------- */

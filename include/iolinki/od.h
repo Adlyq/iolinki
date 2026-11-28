@@ -123,6 +123,9 @@ typedef enum
 struct iolink_od_entry;
 typedef struct iolink_od_entry iolink_od_entry_t;
 
+struct iolink_od_app;
+typedef struct iolink_od_app iolink_od_app_t;
+
 /**
  * @brief 写值校验钩子：范围/交叉约束/长度例外。
  *
@@ -186,6 +189,28 @@ typedef iolink_result_t (*iolink_od_read_fn)(iolink_app_t* IOLINK_NULLABLE self,
 typedef iolink_result_t (*iolink_od_write_fn)(iolink_app_t* IOLINK_NULLABLE self,
                                               const iolink_od_entry_t* entry, uint8_t subindex,
                                               const uint8_t* data, size_t len);
+
+/**
+ * @brief 应用表复位钩子（SystemCommand 0x82 / 0x83）。
+ *
+ * 库先复位它知道的默认值（STORAGE 后端且带 `IOLINK_OD_STORAGE_DS` 的表项），
+ * 然后调用本钩子让应用复位其余表项：HANDLER 后端、内建处理器，以及
+ * `IOLINK_OD_STORAGE_VOLATILE` 参数——这三类的出厂值只有应用知道。
+ *
+ * 它是**唯一能报告复位失败**的位置：返回非零会让协议层回否定应答
+ * （`0x35` FUNCTION_TEMP_UNAVAIL），且 0x82/0x83 后续的
+ * `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知都不再执行，主站因此
+ * 看到一个一致的"复位未完成"状态。`on_reset` 是提交后的通知，无法否决。
+ *
+ * @param self 应用实例指针（`iolink_device_app_t::self`，可为 NULL）
+ * @param app  本表（即包含本钩子的那个 `iolink_od_app_t`）
+ * @return 负值为内部错误，正值直接作为 ISDU ErrorCode 回给主站；
+ *         成功用 `iolink_result_ok(0U)`
+ *
+ * @note 回调在主上下文的 ISDU 服务过程中运行，不得阻塞或重入 `iolink_*`。
+ */
+typedef iolink_result_t (*iolink_od_reset_fn)(iolink_app_t* IOLINK_NULLABLE self,
+                                              const iolink_od_app_t* app);
 
 /**
  * @brief 应用表项的值后端。
@@ -515,11 +540,18 @@ struct iolink_od_entry
  * 收到的上下文来自设备实例（`iolink_od_ctx_t::self`），因此同一张
  * 表可以被多个实例共享。
  */
-typedef struct
+struct iolink_od_app
 {
     const iolink_od_entry_t* IOLINK_NULLABLE entries; /**< 应用表项数组（空表可为 NULL）。 */
     size_t count;                                     /**< 表项数量。 */
-} iolink_od_app_t;
+
+    /**
+     * @brief 把应用表项恢复到出厂默认值（可选，见 @c iolink_od_reset_fn ）。
+     *
+     * NULL 表示应用没有需要额外复位的表项（库只做 DS 集合的复位）。
+     */
+    iolink_od_reset_fn IOLINK_NULLABLE reset;
+};
 
 /**
  * @brief 值访问上下文：应用表 + 实例上下文。
@@ -671,6 +703,23 @@ iolink_result_t iolink_od_write_value(iolink_od_ctx_t* ctx, const iolink_od_entr
  */
 iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
                                         uint8_t subindex, const uint8_t* data, size_t len);
+
+/**
+ * @brief 调应用表的复位钩子（SystemCommand 0x82/0x83）。
+ *
+ * 库先复位它能自己处理的表项（STORAGE + `IOLINK_OD_STORAGE_DS`，用
+ * `scalar_default` / `block_default`），然后调用
+ * @ref iolink_od_app_t::reset 让应用复位其余表项（HANDLER 后端、内建处理器、
+ * VOLATILE 参数）。
+ *
+ * @param app  应用表（可为 NULL；NULL 或 `reset == NULL` 时直接成功）
+ * @param self 应用实例指针，原样传给钩子
+ * @return 钩子的结果；`app` 为 NULL 或没有钩子时返回成功
+ * @note 只有这个钩子能报告复位失败：返回非零使 0x82/0x83 回否定应答，并且
+ *       后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知都不执行。
+ */
+iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
+                                    iolink_app_t* IOLINK_NULLABLE self);
 
 /** @} */ /* end of iolinki_od */
 

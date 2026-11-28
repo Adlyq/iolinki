@@ -772,6 +772,37 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 
 完整示例见 `examples/switching_sensor/switching_sensor_od.c`。
 
+**出厂复位（0x82 / 0x83）**：库先复位它知道默认值的表项——`STORAGE` 后端且带
+`IOLINK_OD_STORAGE_DS` 的条目（标量用 `scalar_default`、字节串用 `block_default`），
+然后调用 `iolink_od_app_t::reset` 一次，让应用复位其余三类：`HANDLER` 后端、
+内建处理器表项，以及 `IOLINK_OD_STORAGE_VOLATILE` 参数——只有应用知道它们的出厂值。
+
+```c
+static iolink_result_t app_od_reset(iolink_app_t* self, const iolink_od_app_t* app)
+{
+    iolink_od_ctx_t ctx = {.app = app, .self = self};
+    /* 逐个复位计算型/易失表项；库已经处理过 DS 集合，不必重复。 */
+    for (size_t i = 0U; i < app->count; i++) {
+        const iolink_od_entry_t* e = &app->entries[i];
+        if (e->storage != IOLINK_OD_STORAGE_VOLATILE) {
+            continue;
+        }
+        /* 用 scalar_default / block_default 写回（见 iolink_od_default）。 */
+        ...
+    }
+    return iolink_result_ok(0U);
+}
+
+static const iolink_od_app_t g_app_od = {
+    .entries = g_entries, .count = ..., .reset = app_od_reset,
+};
+```
+
+这个钩子是**唯一能报告复位失败**的位置：返回非零使 0x82/0x83 回否定应答
+（`0x35`），并且后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知都不执行。
+`on_reset` 则是提交后的通知，不能否决也不能报错。`reset` 为 NULL 表示应用没有需要
+额外复位的表项。
+
 ## 5. 事件
 
 ### 5.1 事件引擎
@@ -1318,6 +1349,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_read_value()` | 通过表项读取一个值。 |
 | `include/iolinki/od.h` | `iolink_od_write_value()` | 通过表项写入一个值。 |
 | `include/iolinki/od.h` | `iolink_od_restore_value()` | 恢复一个值，不执行 validate/on_change/持久化。 |
+| `include/iolinki/od.h` | `iolink_od_reset_app()` | 调应用表的复位钩子（SystemCommand 0x82/0x83）。 |
 | `include/iolinki/phy_generic.h` | `iolink_phy_generic_get()` | 获取通用 PHY API（模板）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_init()` | 初始化：把 vtable 的 `self` 绑定到这个 ctx，回调里的 `self` 因此恒为该值，不会是 NULL（传 NULL 属调用方错误）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_get()` |  |
