@@ -59,7 +59,7 @@ typedef enum
  * @brief 日志输出回调。
  *
  * @param self  应用上下文（`iolink_device_app_t::self`，或直接 DLL 用户的
- *               `iolink_log_sink_t::self`）。
+ *               `iolink_log_sink_t::self_ref` 指向的实例单元）。
  * @param level 该条日志的级别，已通过 sink 的运行时阈值。
  * @param format printf 风格格式串；在 GCC/Clang 下由编译器校验。
  *
