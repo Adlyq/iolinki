@@ -705,18 +705,34 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
                                         uint8_t subindex, const uint8_t* data, size_t len);
 
 /**
- * @brief 调用应用 OD 表的复位钩子（SystemCommand 0x82/0x83 与设备层复位共用）。
+ * @brief 把应用表能自己复位的表项写回默认值，再调用应用钩子。
  *
- * OD 只负责"应用表自己那部分"：`HANDLER` 后端、内建处理器表项与
- * `IOLINK_OD_STORAGE_VOLATILE` 参数。DS 集合中库知道默认值的 `STORAGE` 表项
- * 由 `iolink_ds_factory_reset()` 处理，调用方按顺序组合两者——这样每个模块
- * 只碰自己拥有的类型，DS 被裁剪时也不会在 OD 侧留下条件编译。
+ * SystemCommand 0x82/0x83 与设备层复位共用。库能处理的是
+ * `STORAGE` 后端、`handler == IOLINK_OD_HANDLER_NONE`、且**不在 DS 集合**里的
+ * 表项——即 `IOLINK_OD_STORAGE_VOLATILE` 参数：它们的默认值就写在表项里
+ * （标量 `scalar_default`，字节串 `block_default`），但不参与主站的 DS 备份，
+ * 因此没有别的路径会复位它们。标量按 codec 编码后写入；字节串用
+ * `block_default`，没有显式默认值时长度置 0（空串）。
  *
- * @param app  应用表（可为 NULL）
- * @param self 应用实例指针，原样传给钩子
- * @return 钩子的结果；`app` 为 NULL 或没有钩子时返回成功
- * @note 只有这个钩子能报告复位失败。调用方负责把返回值转成自己的失败形式
- *       （ISDU 否定应答，或设备层接口的返回码）。
+ * 复位走统一写路径，所以每条的 `on_change` 都会触发（应用靠它落盘），但
+ * **不**经过 `validate`、也不判 `range_min`/`range_max`：默认值是构造期常量，
+ * 不是主站送来的待审输入。
+ *
+ * 跳过 `IOLINK_OD_STORAGE_DS` 表项是有意的分工：那部分由
+ * `iolink_ds_factory_reset()` 负责（它还要收敛暂存镜像与校验和）。两边都处理
+ * 会让同一条表项被写两次、`on_change` 触发两次。调用方按先 DS、后本函数的
+ * 顺序组合即可。
+ *
+ * `HANDLER` 后端（计算型对象）与内建处理器表项不归库：默认值只存在于应用的
+ * 实现里，交给 `app->reset`。逐项继续——某个表项失败不回滚已生效的，也不阻止
+ * 其后的表项；返回第一个错误。
+ *
+ * @param app  应用表（可为 NULL；为 NULL 时直接成功）
+ * @param self 应用实例指针，原样传给写钩子与 `app->reset`
+ * @return 0 全部成功；否则是第一个失败的编码/写入/钩子错误码（正值是 ISDU
+ *         ErrorCode，负值是内部错误）
+ * @note 只有 `app->reset` 能报告"库不知道默认值的那部分"的失败。调用方负责把
+ *       返回值转成自己的失败形式（ISDU 否定应答，或设备层接口的返回码）。
  */
 iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
                                     iolink_app_t* IOLINK_NULLABLE self);

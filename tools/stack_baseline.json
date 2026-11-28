@@ -49,6 +49,7 @@
     "src/dll_frame.c:dll_time_us",
     "src/dll_isr.c:dll_isr_touch_activity",
     "src/events.c:events_now_ms",
+    "src/od.c:od_storage_write",
     "src/phy_l6362a.c:cq",
     "src/phy_l6362a.c:enable",
     "src/phy_l6362a.c:initialize",

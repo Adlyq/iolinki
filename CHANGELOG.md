@@ -70,9 +70,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the application's init path, not here.
 - Reset responsibilities stay in their own translation units:
   `iolink_ds_factory_reset()` (data_storage.c) handles the DS set and
-  `iolink_od_reset_app()` (od.c) invokes the application hook. Callers only
-  sequence the two, so building with `IOLINK_FEATURE_DATA_STORAGE=0` leaves no
-  conditional compilation on the OD side.
+  `iolink_od_reset_app()` (od.c) handles the rest. Callers only sequence the
+  two, so building with `IOLINK_FEATURE_DATA_STORAGE=0` leaves no conditional
+  compilation on the OD side.
+- `iolink_od_reset_app()` no longer just forwards to the hook: it writes
+  `IOLINK_OD_STORAGE_VOLATILE` entries back to their own defaults first -- the
+  scalar `scalar_default`; an octet string gets its length set to 0, because
+  `block_len` is a capacity, not the length of the default content. Those
+  entries go through the normal write path so each `on_change` fires once, but
+  skip `validate` and the range check: a default is a compile-time constant,
+  not an untrusted input. `IOLINK_OD_STORAGE_DS` entries are deliberately
+  skipped -- `iolink_ds_factory_reset()` owns them, and both handling the same
+  entry would write it twice and fire `on_change` twice -- and `HANDLER`
+  backends plus built-in handler entries stay with the hook, which is the only
+  place their defaults exist.
 
 ### Changed (critical section takes a token)
 - **Breaking:** `iolink_critical_enter()` returns `iolink_critical_state_t`

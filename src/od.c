@@ -636,17 +636,85 @@ iolink_result_t iolink_od_restore_value(iolink_od_ctx_t* ctx, const iolink_od_en
     return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
 }
 
+/**
+ * @brief 把一条 STORAGE 表项写回它的出厂默认值（不经 validate、不判范围）。
+ *
+ * 复位不是"主站写一个值"：默认值来自表项自己声明的 `scalar_default`，是构造时
+ * 就确定的常量，不需要再过 `validate`（它存在的意义是审查主站送来的值）也不
+ * 需要判 `range_min` / `range_max`。走的仍是同一条写入路径，因此 `on_change`
+ * 照常触发——应用靠它知道"该落盘了"。
+ *
+ * `OctetString` 只把长度置 0（空串），**不**写 `block_default`：表项里的
+ * `block_len` 是容量上限而不是默认值长度，库无从知道"默认内容有多长"；需要
+ * 恢复具体默认字节的应用在 `reset` 钩子里做。
+ */
+static iolink_result_t od_reset_entry_to_default(const iolink_od_ctx_t* ctx,
+                                                 const iolink_od_entry_t* entry)
+{
+    if (entry->u.storage.value == NULL) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+
+    if (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
+        /* 空串：长度置 0，缓冲区内容保持原样（OD 的约定是"长度即有效字节数"，
+         * 不给调用方一个必须清零的缓冲区）。 */
+        return od_storage_write(entry, ctx->self, NULL, 0U);
+    }
+
+    uint8_t wire[4] = {0U};
+    const iolink_result_t encoded =
+        iolink_od_encode(entry, entry->scalar_default, wire, sizeof(wire));
+    if (!iolink_result_succeeded(encoded)) {
+        return encoded;
+    }
+    return od_storage_write(entry, ctx->self, wire, encoded.len);
+}
+
 iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
                                     iolink_app_t* IOLINK_NULLABLE self)
 {
     if (app == NULL) {
         return iolink_result_ok(0U);
     }
-    if (app->reset == NULL) {
-        /* 应用没有需要额外复位的表项；库侧集合由调用方各自处理。 */
-        return iolink_result_ok(0U);
+
+    const iolink_od_ctx_t ctx = {.app = app, .self = self};
+    iolink_result_t first_error = iolink_result_ok(0U);
+
+    /* 库能复位的是 STORAGE 后端且**不属于 DS 集合**的表项——也就是
+     * `IOLINK_OD_STORAGE_VOLATILE` 参数：它们的默认值写在表项里，但主站无法
+     * 通过 DS 备份/恢复它们。DS 集合（`IOLINK_OD_STORAGE_DS`）由
+     * `iolink_ds_factory_reset()` 负责，此处跳过——否则同一条表项会被写两次、
+     * `on_change` 触发两次。
+     *
+     * `HANDLER` 后端（计算型对象）与内建处理器表项不归库：默认值只存在于
+     * 应用的实现里，交给 `reset` 钩子。
+     *
+     * 逐项继续：某个表项失败不回滚已生效的，也不阻止其余表项复位；返回第一个
+     * 错误（与 `iolink_ds_factory_reset()` 同一取舍）。 */
+    for (size_t i = 0U; i < app->count; i++) {
+        const iolink_od_entry_t* entry = &app->entries[i];
+        if ((entry->storage & IOLINK_OD_STORAGE_DS) != 0U) {
+            continue;
+        }
+        if ((entry->backend != (uint8_t) IOLINK_OD_BACKEND_STORAGE) ||
+            (entry->handler != (uint8_t) IOLINK_OD_HANDLER_NONE)) {
+            continue;
+        }
+        const iolink_result_t written = od_reset_entry_to_default(&ctx, entry);
+        if (!iolink_result_succeeded(written) && (first_error.code == 0)) {
+            first_error = written;
+        }
     }
-    return app->reset(self, app);
+
+    if (app->reset == NULL) {
+        /* 没有需要钩子复位的表项。 */
+        return first_error;
+    }
+    const iolink_result_t hooked = app->reset(self, app);
+    if (!iolink_result_succeeded(hooked) && (first_error.code == 0)) {
+        first_error = hooked;
+    }
+    return first_error;
 }
 
 /* -------------------------------------------------------------------------

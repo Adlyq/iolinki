@@ -459,8 +459,8 @@ typedef enum
  *
  *  1. 丢弃在途的 DS 块传输；
  *  2. 复位 DS 集合中库知道默认值的表项（`iolink_ds_factory_reset()`）；
- *  3. 调用应用 OD 表的 `reset` 钩子，复位 `HANDLER` 后端、内建处理器与
- *     `VOLATILE` 表项；
+ *  3. 复位应用表里库能自己决定的 `VOLATILE` 表项，再调用应用 OD 表的
+ *     `reset` 钩子处理 `HANDLER` 后端与内建处理器（默认值只存在于应用里）；
  *  4. 按 @p action 处理 DS_UPLOAD_FLAG 与诊断。
  *
  * 重复请求会覆盖前一个待执行动作（只保留最后一次），并**重新计时**——新的那次

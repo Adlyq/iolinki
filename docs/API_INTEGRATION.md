@@ -772,24 +772,25 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 
 完整示例见 `examples/switching_sensor/switching_sensor_od.c`。
 
-**出厂复位（0x82 / 0x83）**：库先复位它知道默认值的表项——`STORAGE` 后端且带
-`IOLINK_OD_STORAGE_DS` 的条目（标量用 `scalar_default`、字节串用 `block_default`），
-然后调用 `iolink_od_app_t::reset` 一次，让应用复位其余三类：`HANDLER` 后端、
-内建处理器表项，以及 `IOLINK_OD_STORAGE_VOLATILE` 参数——只有应用知道它们的出厂值。
+**出厂复位（0x82 / 0x83）**的结果分三段，各自由知道默认值的那一层完成：
+
+| 表项 | 谁复位 | 用什么默认值 |
+| --- | --- | --- |
+| `STORAGE` + `IOLINK_OD_STORAGE_DS` | `iolink_ds_factory_reset()`（`data_storage.c`） | 标量 `scalar_default`，字节串 `block_default` |
+| `STORAGE` + `IOLINK_OD_STORAGE_VOLATILE` | `iolink_od_reset_app()`（`od.c`） | 标量 `scalar_default`；字节串只把长度置 0 |
+| `HANDLER` 后端、内建处理器表项 | `iolink_od_app_t::reset`（应用） | 只存在于应用实现里 |
+
+前两段都走统一写路径，因此每条被复位表项的 `on_change` 会触发一次（应用靠它落盘），
+但**不**经过 `validate`、也不判 `range_min`/`range_max`：默认值是构造期常量，不是
+主站送来的待审输入。字节串不恢复具体内容，因为表项里的 `block_len` 是容量上限而不是
+默认值长度，库无从知道默认内容多长；需要默认字节的应用在 `reset` 钩子里写。
 
 ```c
 static iolink_result_t app_od_reset(iolink_app_t* self, const iolink_od_app_t* app)
 {
-    iolink_od_ctx_t ctx = {.app = app, .self = self};
-    /* 逐个复位计算型/易失表项；库已经处理过 DS 集合，不必重复。 */
-    for (size_t i = 0U; i < app->count; i++) {
-        const iolink_od_entry_t* e = &app->entries[i];
-        if (e->storage != IOLINK_OD_STORAGE_VOLATILE) {
-            continue;
-        }
-        /* 用 scalar_default / block_default 写回（见 iolink_od_default）。 */
-        ...
-    }
+    /* 只剩 HANDLER 后端与内建处理器表项：库不知道它们的默认值。
+     * VOLATILE 标量/字节串已由 iolink_od_reset_app() 处理。 */
+    ...
     return iolink_result_ok(0U);
 }
 
@@ -798,16 +799,14 @@ static const iolink_od_app_t g_app_od = {
 };
 ```
 
-这个钩子是**唯一能报告复位失败**的位置：返回非零使 0x82/0x83 回否定应答
-（`0x35`），并且后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知都不执行。
-`on_reset` 则是提交后的通知，不能否决也不能报错。`reset` 为 NULL 表示应用没有需要
-额外复位的表项。
+`reset` 钩子是**唯一能报告"库不知道默认值的那部分"失败**的位置：返回非零使 0x82/0x83
+回否定应答（`0x35`），并且后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知
+都不执行。库侧某条表项失败同样使命令失败。`on_reset` 则是提交后的通知，不能否决也
+不能报错。`reset` 为 NULL 表示应用没有需要额外复位的表项。
 
-**复位职责按模块划分，两段各自在自己的翻译单元里完成**：DS 集合中库知道默认值的
-`STORAGE` 表项由 `iolink_ds_factory_reset()`（`data_storage.c`）复位，应用表由
-`iolink_od_reset_app()`（`od.c`）调用 `reset` 钩子。调用方（ISDU 命令分发与设备层
-复位接口）只负责按顺序编排这两步，因此 `IOLINK_FEATURE_DATA_STORAGE=0` 时 OD 一侧
-没有任何条件编译，只需省掉第一步。
+调用方（ISDU 命令分发与设备层复位接口）只负责按顺序编排：先
+`iolink_ds_factory_reset()`，再 `iolink_od_reset_app()`。`IOLINK_FEATURE_DATA_STORAGE=0`
+时省掉第一步，OD 一侧没有任何条件编译。
 
 ### 4.7 应用侧复位
 
@@ -1383,7 +1382,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_read_value()` | 通过表项读取一个值。 |
 | `include/iolinki/od.h` | `iolink_od_write_value()` | 通过表项写入一个值。 |
 | `include/iolinki/od.h` | `iolink_od_restore_value()` | 恢复一个值，不执行 validate/on_change/持久化。 |
-| `include/iolinki/od.h` | `iolink_od_reset_app()` | 调用应用 OD 表的复位钩子（SystemCommand 0x82/0x83 与设备层复位共用）。 |
+| `include/iolinki/od.h` | `iolink_od_reset_app()` | 把应用表能自己复位的表项写回默认值，再调用应用钩子。 |
 | `include/iolinki/phy_generic.h` | `iolink_phy_generic_get()` | 获取通用 PHY API（模板）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_init()` | 初始化：把 vtable 的 `self` 绑定到这个 ctx，回调里的 `self` 因此恒为该值，不会是 NULL（传 NULL 属调用方错误）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_get()` |  |
