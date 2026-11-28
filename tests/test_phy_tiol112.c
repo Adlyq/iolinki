@@ -111,7 +111,9 @@ static void test_driver_rejects_incomplete_port(void** state)
     const iolink_tiol112_io_t io = {0};
     assert_int_equal(iolink_phy_tiol112_init(&driver, &io), -1);
     assert_int_equal(iolink_phy_tiol112_init(TEST_NULL(iolink_tiol112_ctx_t*), &io), -1);
-    assert_int_equal(iolink_phy_tiol112_fault(NULL), -1);
+    /* `fault` 的 ctx 参数是公共契约里的必需输入；实现里的 NULL 分支只是调用方
+     * 出错时的兜底，不属于契约。这里用 TEST_NULL 显式注入违规值来覆盖它。 */
+    assert_int_equal(iolink_phy_tiol112_fault(TEST_NULL(const iolink_tiol112_ctx_t*)), -1);
 }
 
 /* --- 应用实例传递：板级 vtable 适配器 -------------------------------------
