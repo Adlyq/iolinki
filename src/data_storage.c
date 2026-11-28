@@ -372,10 +372,13 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
     if (ctx == NULL) {
         return -1;
     }
-    if (iolink_ds_downloading(ctx)) {
-        /* 下载暂存与参数镜像共用缓冲；复位优先，丢弃未提交的下载。 */
-        (void) iolink_ds_abort(ctx);
-    }
+    /* 复位优先于任何在途传输：`iolink_ds_abort()` 回到 IDLE、丢弃暂存下载
+     * 并清 `image_len`。与旧实现只在 `downloading` 时 abort 不同，这里无条件
+     * 执行——复位命令本身已由调用方声明 "Block Parameter transfer = Discard"，
+     * 上传侧的标志由调用方按命令语义另行处理（0x82/0x83 会清
+     * DS_UPLOAD_FLAG）。 */
+    (void) iolink_ds_abort(ctx);
+
     iolink_od_ctx_t od;
     od.app = ctx->od_app;
     od.self = ctx->self;
@@ -425,6 +428,15 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
             first_error = (written.code > 0) ? (int) written.code : -1;
         }
     }
+    /* 参数已变：刷新本地校验和，使 `0x0003 Parameter_Checksum` 立刻反映
+     * 复位后的参数集。
+     *
+     * 这里**不能**用 `iolink_ds_refresh()`：它在有暂存镜像时会把序列化结果
+     * 写进那个缓冲并抬高 `image_len`，而该缓冲同时是下载暂存——复位刚把
+     * 暂存丢弃，再填进去会让"暂存已清空"的状态失真。只更新校验和即可。 */
+    uint32_t checksum = 0U;
+    (void) ds_serialize_entries(ctx, NULL, 0U, IOLINK_OD_STORAGE_DS, &checksum);
+    ctx->current_checksum = checksum;
     return first_error;
 }
 

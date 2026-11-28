@@ -53,9 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DS_UPLOAD_FLAG` clear, diagnosis reset and `on_reset` notification, so the
   master sees a consistent "reset did not complete" state. `on_reset` remains a
   post-commit notification that cannot reject. `NULL` means the application has
-  nothing extra to reset. `iolink_od_reset_app()` exposes the same call for
-  integrators that drive the OD layer directly.
-
+  nothing extra to reset.
 ### Changed (critical section takes a token)
 - **Breaking:** `iolink_critical_enter()` returns `iolink_critical_state_t`
   (`uintptr_t`) and `iolink_critical_exit()` takes it back, replacing the
@@ -157,6 +155,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is moved back to `upload_held`.
 - SystemCommand 0x80-0x83 discard an active block transfer before the response
   (Table 101).
+- `iolink_ds_factory_reset()` aborts unconditionally instead of only while
+  downloading, so an in-progress upload and an uncommitted staging buffer are
+  both discarded (Table 101: "Block Parameter transfer = Discard"), and it
+  recomputes `current_checksum` so `0x0003 Parameter_Checksum` reflects the
+  reset parameter set immediately. The recompute uses
+  `ds_serialize_entries()` with a NULL output rather than
+  `iolink_ds_refresh()`, which would serialize into the staging buffer and
+  raise `image_len` on storage the reset just cleared.
 - `iolink_ds_factory_reset()` restores only `IOLINK_OD_BACKEND_STORAGE`
   entries; `IOLINK_OD_BACKEND_HANDLER` entries keep their runtime value and are
   restored by the application from

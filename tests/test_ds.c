@@ -534,6 +534,21 @@ static const iolink_od_app_t k_factory_continue_app = {
     .count = sizeof(k_factory_continue_entries) / sizeof(k_factory_continue_entries[0]),
 };
 
+/* 默认值合法的 DS 标量：复位必然成功，用来观察"复位后校验和是否刷新"。 */
+#define FACTORY_PLAIN_IDX 0x0062U
+static uint8_t g_factory_plain_value;
+
+static const iolink_od_entry_t k_factory_plain_entries[] = {
+    IOLINK_OD_SCALAR_STORAGE(FACTORY_PLAIN_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, 7U,
+                             "PlainReset", &g_factory_plain_value),
+};
+
+static const iolink_od_app_t k_factory_plain_app = {
+    .entries = k_factory_plain_entries,
+    .count = sizeof(k_factory_plain_entries) / sizeof(k_factory_plain_entries[0]),
+};
+
 /* HANDLER 表项不归库的工厂复位管理：保持写前值，复位返回 0，由应用的
  * on_reset(IOLINK_RESET_FACTORY/BACK_TO_BOX) 恢复。 */
 static void test_ds_factory_reset_skips_handler_entries(void** state)
@@ -566,6 +581,54 @@ static void test_ds_factory_reset_continues_after_failure(void** state)
     assert_int_equal(iolink_ds_factory_reset(&ds), IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
     assert_int_equal(g_factory_fail_value, 3U);
     assert_int_equal(g_factory_ok_value, 7U);
+}
+
+/**
+ * @brief 复位后本地校验和立刻反映新参数集，且不动下载暂存。
+ *
+ * `0x0003 Parameter_Checksum` 是主站判断"设备参数是否与我的一致"的唯一依据。
+ * 复位改了参数却不刷新校验和，主站就会一直读到复位前的值并据此认为已同步。
+ *
+ * 同时钉住刷新方式：不能用 `iolink_ds_refresh()`——它把序列化结果写进
+ * `image` 并抬高 `image_len`，而那个缓冲同时是下载暂存，复位刚丢弃它。
+ */
+static void test_ds_factory_reset_refreshes_checksum_only(void** state)
+{
+    (void) state;
+    iolink_ds_ctx_t ds;
+    iolink_od_entry_t merged_storage[64];
+    iolink_od_app_t merged;
+    static const uint8_t staged[] = {0xAAU}; /* U8 表项：1 字节 */
+
+    test_env_init(&g_test_env, NULL);
+    test_env_reset_params(&g_test_env);
+    iolink_ds_init(&ds);
+    merged = test_od_with_tags(&k_factory_plain_app, test_params_od(test_env_params(&g_test_env)),
+                               merged_storage, 64U);
+    iolink_ds_bind_sources(&ds, &merged, NULL);
+
+    /* 复位前持有非默认值，并记下"复位前"的校验和。 */
+    g_factory_plain_value = 42U;
+    assert_true(iolink_ds_serialize(&ds, NULL, 0U) >= 0);
+    const uint32_t before = iolink_ds_checksum(&ds);
+
+    /* 下载暂存里有未提交的内容，复位必须丢弃它。 */
+    assert_int_equal(iolink_ds_handle_param_command(&ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0U), 0);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
+    assert_int_equal(iolink_ds_stage_param(&ds, FACTORY_PLAIN_IDX, 0U, staged, sizeof(staged)).code,
+                     0);
+    assert_true(ds.image_len > 0U);
+
+    assert_int_equal(iolink_ds_factory_reset(&ds), 0);
+    assert_int_equal(g_factory_plain_value, 7U);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_IDLE);
+    assert_int_equal(ds.image_len, 0U);
+
+    /* 校验和已更新，且与"按新参数集重新序列化"的结果一致。 */
+    assert_int_not_equal(iolink_ds_checksum(&ds), before);
+    const uint32_t after_reset = iolink_ds_checksum(&ds);
+    assert_true(iolink_ds_serialize(&ds, NULL, 0U) >= 0);
+    assert_int_equal(iolink_ds_checksum(&ds), after_reset);
 }
 
 static void test_ds_vendor_param_set_round_trip(void** state)
@@ -1437,6 +1500,7 @@ int main(void)
         cmocka_unit_test(test_ds_vendor_param_set_round_trip),
         cmocka_unit_test(test_ds_factory_reset_skips_handler_entries),
         cmocka_unit_test(test_ds_factory_reset_continues_after_failure),
+        cmocka_unit_test(test_ds_factory_reset_refreshes_checksum_only),
         cmocka_unit_test(test_ds_entry_block_len_bounds_value),
         cmocka_unit_test(test_ds_download_end_error_classification),
         cmocka_unit_test(test_ds_download_end_without_staging_buffer),
