@@ -51,6 +51,12 @@ typedef struct
 static iolink_isdu_ctx_t g_ctx;
 static uint8_t g_param;
 
+/* 引擎的实例单元引用：静态存储期、初始化后不改写。本目标没有应用实例
+ * （`k_entry` 用 `IOLINK_OD_HANDLER_NONE` + `IOLINK_OD_BACKEND_STORAGE`，
+ * 不调用任何钩子后端的 `self`），因此目标为 NULL 是声明允许的"无实例"
+ * 值，不是缺失绑定：缺失（`NULL` 引用）会被 `iolink_isdu_init()` 拒绝。 */
+static iolink_app_t* IOLINK_NULLABLE g_isdu_self = NULL;
+
 /* One application parameter, so the app-table dispatch is reachable too. */
 static const iolink_od_entry_t k_entry = {
     .index = 0x0040U,
@@ -80,8 +86,8 @@ static void engine_start(void)
 {
     (void) memset(&g_ctx, 0, sizeof(g_ctx));
     g_param = 0U;
-    iolink_isdu_init(&g_ctx);
-    iolink_isdu_bind_od(&g_ctx, &k_app, NULL);
+    iolink_isdu_init(&g_ctx, &g_isdu_self);
+    iolink_isdu_bind_od(&g_ctx, &k_app);
     iolink_isdu_bind_caps(&g_ctx, NULL);
 }
 
