@@ -22,6 +22,7 @@
 #include "iolinki/device.h"
 #include "iolinki/events.h"
 #include "iolinki/isdu.h"
+#include "od_internal.h"
 #include "dll_access.h"
 #include "test_helpers.h"
 #include "test_null.h"

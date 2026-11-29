@@ -25,6 +25,7 @@
 #include "crc_oracle.h"
 #include "iolinki/protocol.h"
 #include "iolinki/port.h"
+#include "od_internal.h"
 
 /* 测试缓冲区 */
 uint8_t g_tx_buf[1024];

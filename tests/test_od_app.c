@@ -27,6 +27,7 @@
 #include "iolinki/isdu.h"
 #include "iolinki/od.h"
 #include "iolinki/protocol.h"
+#include "od_internal.h"
 #include "dll_access.h"
 #include "switching_sensor.h"
 #include "test_helpers.h"

@@ -30,6 +30,7 @@
 
 #include "iolinki/od.h"
 #include "iolinki/protocol.h"
+#include "od_internal.h"
 
 #define FUZZ_MAX_VALUE 12U
 #define FUZZ_MAX_OUT IOLINK_OD_MAX_SIZE
