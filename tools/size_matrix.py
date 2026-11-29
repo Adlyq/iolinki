@@ -38,8 +38,9 @@ Usage:
     ./tools/size_matrix.py --check    # rebuild and report against the baseline
     ./tools/size_matrix.py --table    # human-readable table (CD artefact)
     ./tools/size_matrix.py --check --selftest
-                                      # inject forged text/.rodata entries and
-                                      # require the check to flag them
+                                      # forge over-budget and duplicate-key
+                                      # baselines and require --check to flag
+                                      # them while accepting a real shrink
 
 Environment:
     IOLINKI_SIZE_TOOLCHAIN  target toolchain: `atfe` (default) or `gcc`
@@ -454,9 +455,10 @@ def check(
     Returns ``(over_budget, inconsistent)``. ``over_budget`` counts rows above
     their text/.rodata tolerance and is informational: a growing image is
     reported, never rejected. ``inconsistent`` counts findings that make the
-    measurement untrusted (a baseline row the matrix no longer produces, or the
-    reverse) or break a correctness invariant (a non-zero ``.data`` means an
-    initialised global); those still fail ``--check``.
+    measurement untrusted (a baseline row the matrix no longer produces, the
+    reverse, or two rows for one key) or break a correctness invariant (a
+    non-zero ``.data`` means an initialised global); those still fail
+    ``--check``.
     """
     # 不同 GCC 版本的寄存器分配、内联与字符串合并策略不同，同一份源码的
     # .text 会整体偏移约 1-1.5%，.rodata 约 6-7%（实测 15.3.1 vs 14.2.1）。
@@ -475,10 +477,22 @@ def check(
             f"{CROSS_TOOLCHAIN_RODATA_PERMILLE / 10:.1f}%",
             file=sys.stderr,
         )
-    base = {key(r): r for r in baseline}
     over_budget = 0
     inconsistent = 0
     current_keys = {key(r) for r in current}
+    # One baseline row per key. A duplicate would silently make the later row
+    # win, so a conflicting baseline would still pass: report it instead.
+    base: dict[str, dict[str, str]] = {}
+    for row in baseline:
+        row_key = key(row)
+        if row_key in base:
+            print(
+                f"FAIL {row_key}: duplicate baseline entry (one row per measurement)",
+                file=sys.stderr,
+            )
+            inconsistent += 1
+            continue
+        base[row_key] = row
     for row in baseline:
         if key(row) not in current_keys:
             print(
@@ -552,51 +566,76 @@ def check(
     return over_budget, inconsistent
 
 
-def selftest(current: list[dict[str, str]], baseline: list[dict[str, str]]) -> int:
-    forged = [dict(r) for r in baseline]
-    # Forge the baseline *downwards* so the real measurement looks like a
-    # +1024 B regression (text and .rodata). Forging it upwards makes the
-    # current value look smaller, and a smaller image always passes.
-    forged[0]["text"] = str(int(forged[0]["text"]) - 1024)
-    forged[0]["text_tol"] = "64"
-    old = baseline[0]["text"]
-    baseline[0] = forged[0]
-    try:
-        over_budget, _ = check(current, baseline, "")
-    finally:
-        baseline[0]["text"] = old
-    if over_budget == 0:
-        print(
-            "selftest: FAIL (a forged +1024 B entry was not reported as over budget)",
-            file=sys.stderr,
-        )
-        return 1
+def _selftest_baseline(current: list[dict[str, str]]) -> list[dict[str, str]]:
+    """A comparison baseline built from the current measurement.
 
-    # Same proof for .rodata: forge it down so the measured value looks larger.
-    # The forgery must exceed the widest budget the check can apply, i.e. the
-    # cross-toolchain .rodata budget (CROSS_TOOLCHAIN_RODATA_PERMILLE), so the
-    # selftest proves the comparison on a matching toolchain as well as on CI.
-    forged_ro = dict(baseline[0])
-    forged_ro["rodata"] = str(max(0, int(forged_ro["rodata"]) - 512))
-    forged_ro["rodata_tol"] = "16"
-    old_ro = baseline[0]["rodata"]
-    old_tol = baseline[0].get("rodata_tol")
-    baseline[0] = forged_ro
-    try:
-        over_budget, _ = check(current, baseline, "")
-    finally:
-        baseline[0]["rodata"] = old_ro
-        if old_tol is None:
-            baseline[0].pop("rodata_tol", None)
-        else:
-            baseline[0]["rodata_tol"] = old_tol
-    if over_budget == 0:
-        print(
-            "selftest: FAIL (a forged .rodata entry was not reported as over budget)",
-            file=sys.stderr,
+    Deriving the cases from ``current`` instead of the shipped baseline keeps
+    the selftest independent of how far the committed numbers have drifted: a
+    clean copy reports only what a case forges, so a genuine shrink can never
+    trip the proof and a real overrun can never mask a broken branch.
+    """
+    return [dict(r) for r in current]
+
+
+def _selftest_fail(message: str) -> int:
+    print(f"selftest: FAIL ({message})", file=sys.stderr)
+    return 1
+
+
+def selftest(current: list[dict[str, str]]) -> int:
+    if not current:
+        return _selftest_fail("no measurements to forge")
+    measured_key = key(current[0])
+
+    # A baseline entry below the measurement must be reported as over budget
+    # (and nothing else: the copy matches the measurement on every other row).
+    rows = _selftest_baseline(current)
+    for row in rows:
+        if key(row) == measured_key:
+            row["text"] = str(max(0, int(row["text"]) - 1024))
+            row["text_tol"] = "64"
+            break
+    over_budget, inconsistent = check(current, rows, "")
+    if over_budget == 0 or inconsistent != 0:
+        return _selftest_fail(
+            "a forged +1024 B text entry was not reported as over budget"
         )
-        return 1
-    print("selftest: PASS (forged +1024 B text and .rodata entries reported as over budget)")
+
+    # Same proof for .rodata.
+    rows = _selftest_baseline(current)
+    for row in rows:
+        if key(row) == measured_key:
+            row["rodata"] = str(max(0, int(row["rodata"]) - 512))
+            row["rodata_tol"] = "16"
+            break
+    over_budget, inconsistent = check(current, rows, "")
+    if over_budget == 0 or inconsistent != 0:
+        return _selftest_fail(
+            "a forged .rodata entry was not reported as over budget"
+        )
+
+    # A legitimate reduction (baseline above the measurement) is not a finding.
+    rows = _selftest_baseline(current)
+    for row in rows:
+        if key(row) == measured_key:
+            row["text"] = str(int(row["text"]) + 1024)
+            break
+    over_budget, inconsistent = check(current, rows, "")
+    if over_budget != 0 or inconsistent != 0:
+        return _selftest_fail("a legitimate -1024 B reduction was reported as a finding")
+
+    # Two rows for one key must be rejected as a structural error, not silently
+    # resolved in favour of the later row.
+    rows = _selftest_baseline(current)
+    rows.append(dict(rows[0]))
+    over_budget, inconsistent = check(current, rows, "")
+    if over_budget != 0 or inconsistent != 1:
+        return _selftest_fail("a duplicated baseline key was accepted")
+
+    print(
+        "selftest: PASS (forged over-budget text/.rodata flagged, "
+        "real shrink accepted, duplicate key rejected)"
+    )
     return 0
 
 
@@ -640,7 +679,7 @@ def main() -> int:
         if not baseline:
             print("selftest: no baseline; run --update", file=sys.stderr)
             return 1
-        if selftest(current, baseline) != 0:
+        if selftest(current) != 0:
             status = 1
     return status
 
