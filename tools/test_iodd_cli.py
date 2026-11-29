@@ -636,6 +636,30 @@ int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t l
         self.assertEqual(lib.shim_threshold(), 5432)
         self.assertNotEqual(lib.shim_write(259, 1, teach, 1), 0)
 
+    def test_boolean_xml_uses_the_boolean_schema_shape(self):
+        od = self.write_od(
+            'IOLINK_OD_STORAGE_BOOL(0x0203U, &g_flag, IOLINK_OD_ACCESS_RW, '
+            'IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, '
+            '"Enabled", NULL, NULL)')
+        self.generate(od=[od])
+        variable = ET.parse(self.xml).getroot().find('.//i:Variable[@index="515"]', NS)
+        self.assertIsNotNone(variable)
+        datatype = variable.find('i:Datatype', NS)
+        self.assertEqual(datatype.attrib,
+                         {'{http://www.w3.org/2001/XMLSchema-instance}type': 'BooleanT'})
+        self.assertEqual(list(datatype), [])
+        self.assertIsNotNone(variable.find('i:Name', NS))
+        self.run_cli('validate', self.xml)
+
+    @unittest.skipUnless(os.environ.get('IODD_SCHEMA'), 'set IODD_SCHEMA to an externally obtained official IODD1.1.xsd')
+    def test_boolean_variable_validates_against_official_schema(self):
+        od = self.write_od(
+            'IOLINK_OD_STORAGE_BOOL(0x0203U, &g_flag, IOLINK_OD_ACCESS_RW, '
+            'IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, '
+            '"Enabled", NULL, NULL)')
+        self.generate(od=[od])
+        self.run_cli('validate', self.xml, '--schema', os.environ['IODD_SCHEMA'])
+
     @unittest.skipUnless(os.environ.get('IODD_SCHEMA'), 'set IODD_SCHEMA to an externally obtained official IODD1.1.xsd')
     def test_examples_validate_against_official_schema(self):
         for name, stem in (('reference_device', 'device'), ('switching_sensor', 'device'),

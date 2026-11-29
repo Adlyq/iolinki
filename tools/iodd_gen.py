@@ -223,12 +223,10 @@ def generate_bytes(config, od_variables):
             dtattrs['fixedLength'] = str(bits // 8)
             if kind == 'StringT':
                 dtattrs['encoding'] = 'UTF-8'
-        else:
+        elif kind != 'BooleanT':
             dtattrs['bitLength'] = str(bits)
         datatype = element(node, 'Datatype', dtattrs)
-        if kind == 'BooleanT':
-            textref(datatype, 'Name', 'T_' + variable['id'], variable['name'])
-        elif 'lowerValue' in variable or 'upperValue' in variable:
+        if kind != 'BooleanT' and ('lowerValue' in variable or 'upperValue' in variable):
             lower = variable.get('lowerValue', 0)
             upper = variable.get('upperValue', (1 << bits) - 1)
             if lower == upper:
