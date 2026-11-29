@@ -56,8 +56,8 @@ baseline with `--update` after an intentional change. Each toolchain has its
 own baseline file, so the shipped numbers are measured with the compiler the
 firmware is built with.
 
-Size is informational, not a gate: `--check` reports every measurement over its
-budget and exits 0. Only a baseline that no longer matches the matrix and an
+Size is informational, not a gate: `--check` summarises every measurement over
+its budget on one line and exits 0. Only a baseline that no longer matches the matrix and an
 initialised global (`.data`) fail, because those make the measurement untrusted
 or break a correctness invariant. `--selftest` still proves that the budget
 comparison flags an overrun.
@@ -479,6 +479,9 @@ def check(
         )
     over_budget = 0
     inconsistent = 0
+    # Collected so the report is one line instead of one line per row: a stale
+    # baseline would otherwise bury every other gate output.
+    over: list[tuple[str, str, int, int]] = []
     current_keys = {key(r) for r in current}
     # One baseline row per key. A duplicate would silently make the later row
     # win, so a conflicting baseline would still pass: report it instead.
@@ -517,11 +520,7 @@ def check(
                 text_tol, int(old["text"]) * CROSS_TOOLCHAIN_TEXT_PERMILLE // 1000
             )
         if delta > text_tol:
-            print(
-                f"WARN {key(row)}: text grew by {delta} B (tolerance {text_tol} B); "
-                "over budget (informational)",
-                file=sys.stderr,
-            )
+            over.append((key(row), "text", delta, text_tol))
             over_budget += 1
         # 旧基线没有 rodata_tol 列：按同一配置 source|on 行的 0.5% 规则推导，
         # 与 write_baseline() 的算法一致（逐行自身推导会差 1 B）。
@@ -534,11 +533,7 @@ def check(
             )
         rdelta = int(row["rodata"]) - int(old["rodata"])
         if rdelta > rodata_tol:
-            print(
-                f"WARN {key(row)}: .rodata grew by {rdelta} B (tolerance {rodata_tol} B); "
-                "over budget (informational)",
-                file=sys.stderr,
-            )
+            over.append((key(row), ".rodata", rdelta, rodata_tol))
             over_budget += 1
         # .bss is dominated by the application-owned device context (the probe
         # declares it as a file-scope object), so only .data is a "no globals"
@@ -551,9 +546,11 @@ def check(
             )
             inconsistent += 1
     if over_budget:
+        worst_key, worst_kind, worst_delta, worst_tol = max(over, key=lambda o: o[2] - o[3])
         print(
             f"size report: {over_budget} measurement(s) over budget "
-            "(informational; an overrun does not fail --check)",
+            f"(informational); worst +{worst_delta} B {worst_kind} at {worst_key} "
+            f"(tolerance {worst_tol} B)",
             file=sys.stderr,
         )
     if inconsistent:
