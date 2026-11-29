@@ -85,6 +85,30 @@ def _run(command, what):
     return result.stdout
 
 
+UTF8_CHARSETS = ('utf-8', 'utf8')
+
+
+def _require_utf8_exec_charset(config):
+    """名称字节按 UTF-8 解码；调用方显式选了别的执行字符集时不能猜。"""
+    charset = None
+    flags = list(config.cflags)
+    for index, flag in enumerate(flags):
+        if flag in ('-fexec-charset', '--exec-charset'):
+            if index + 1 >= len(flags):
+                raise ExtractionError(f'the compilation configuration ends with {flag} but no '
+                                      'character set')
+            charset = flags[index + 1]
+        elif flag.startswith(('-fexec-charset=', '--exec-charset=')):
+            charset = flag.split('=', 1)[1]
+    if charset is None:
+        return
+    if charset.replace('_', '-').lower() not in UTF8_CHARSETS:
+        raise ExtractionError(
+            f'the compilation configuration selects execution character set {charset!r}; IODD '
+            'text is UTF-8, and the extractor decodes name bytes as UTF-8 only rather than '
+            'guessing another encoding')
+
+
 def _decl_file(node):
     """声明位置的文件。
 
@@ -414,6 +438,7 @@ def _names(config, preprocessed, tables, lengths, workdir, source):
 
     只按编译器折叠出的字符取值：字面量、`+` 偏移、const 数组、宏别名与常量
     条件选择都落在同一份预处理结果里；运行期才确定的缓冲无法折叠，显式失败。
+    字节按 UTF-8 解码（IODD 文本契约），非法字节显式失败而不是替换。
     """
     names = {}
     for table_index, table in enumerate(tables):
@@ -434,9 +459,15 @@ def _names(config, preprocessed, tables, lengths, workdir, source):
     for table_index, table in enumerate(tables):
         for element in range(len(table['elements'])):
             length = lengths[(table_index, element)]
-            names[(table_index, element)] = ''.join(
-                chr(values[f'iolinki_iodd_name_{table_index}_{element}_{offset}'])
-                for offset in range(length))
+            raw = bytes(values[f'iolinki_iodd_name_{table_index}_{element}_{offset}']
+                        for offset in range(length))
+            try:
+                names[(table_index, element)] = raw.decode('utf-8')
+            except UnicodeDecodeError as error:
+                where = f"{source}: {tables[table_index]['symbol']}[{element}]"
+                raise ExtractionError(
+                    f'{where}: the entry name is not valid UTF-8 (byte {error.start}: '
+                    f'{error.reason}); IODD text must be UTF-8') from error
     return names
 
 
@@ -513,6 +544,7 @@ def extract(source, config):
     source = Path(source).resolve()
     if not source.is_file():
         raise ExtractionError(f'OD source not found: {source}')
+    _require_utf8_exec_charset(config)
     with tempfile.TemporaryDirectory(prefix='iolinki-iodd-') as temporary:
         workdir = Path(temporary)
         preprocessed = _preprocess(config, source, workdir)

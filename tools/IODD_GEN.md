@@ -152,7 +152,10 @@ Byte strings have no default content and therefore no `defaultValue`.
 Entry names come from the `name` field, not from scanning the entry's source text:
 the compiler folds the field's characters, so a literal, `"xName" + 1`, a `const`
 array (optionally with an offset), a macro alias or a constant conditional yields
-the resulting string. A name whose contents are only known at run time cannot be
+the resulting string. The folded bytes are decoded as UTF-8, which is the IODD text
+contract: invalid UTF-8 is an explicit error, and a compilation configuration that
+selects a non-UTF-8 execution character set is rejected rather than reinterpreted.
+A name whose contents are only known at run time cannot be
 folded and is an explicit error, never a guess. Types and other fields work the
 same way: fixed-width typedefs, objects declared in headers, struct member pointers
 (`&state.counter`), macro aliases for indices and `#if`-selected entries are

@@ -379,6 +379,31 @@ class OdIoddExtractionRules(unittest.TestCase):
         with self.assertRaisesRegex(iodd_extract.ExtractionError, 'the entry name is NULL'):
             self.extract_entries(bare_scalar(name='NULL'))
 
+    def test_entry_names_decode_as_utf8(self):
+        variables = self.extract_entries(
+            bare_scalar(index='0x0100U', name='"温度"'),
+            bare_scalar(index='0x0101U', name='"caf\\xc3\\xa9"'),
+            bare_scalar(index='0x0102U', name='"温度" + 3'),
+            bare_scalar(index='0x0103U', name='"na\\xc3\\xafve"'))
+        self.assertEqual([v['name'] for v in variables],
+                         ['温度', 'café', '度', 'naïve'])
+
+    def test_entry_names_reject_invalid_utf8(self):
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'not valid UTF-8'):
+            self.extract_entries(bare_scalar(name='"bad\\xff"'))
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'invalid start byte'):
+            self.extract_entries(bare_scalar(name='"温度" + 1'))
+
+    def test_non_utf8_execution_charset_is_rejected(self):
+        for flags in (['-fexec-charset=ISO-8859-1'], ['-fexec-charset', 'latin1']):
+            with self.subTest(flags=flags):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError,
+                                            'execution character set'):
+                    self.extract_entries(bare_scalar(), cflags=flags)
+        self.assertEqual([v['name'] for v in
+                          self.extract_entries(bare_scalar(), cflags=['-fexec-charset=UTF-8'])],
+                         ['T'])
+
     def test_extraction_uses_the_caller_preprocessing_configuration(self):
         source = (
             '#include "iolinki/od.h"\n'
