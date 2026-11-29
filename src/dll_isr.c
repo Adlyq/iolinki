@@ -379,7 +379,7 @@ static void dll_isr_touch_activity(iolink_dll_shared_t* ctx)
     /* 毫秒与微秒视图必须来自同一个瞬间：两次采样会让主泵的
      * 经过时间减法看到比 now_ms 更新的字节时间戳。 */
     const uint64_t now_us = dll_time_us(ctx);
-    ctx->b_last_activity_ms = (uint32_t) (now_us / 1000U);
+    ctx->b_last_activity_ms = dll_us_to_ms(now_us);
     ctx->b_last_byte_us = (uint32_t) now_us;
 }
 

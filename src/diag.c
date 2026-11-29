@@ -19,6 +19,7 @@
 
 #include "iolinki/diag.h"
 
+#include "dll_shared_internal.h"
 #include "events_internal.h"
 #include "iolinki/events.h"
 #include "iolinki/port.h"
@@ -94,7 +95,7 @@ static uint32_t diag_now_ms(const iolink_events_ctx_t* events)
         (events->clock->self_ref == NULL)) {
         return 0U;
     }
-    return (uint32_t) (events->clock->time_us(*events->clock->self_ref) / 1000U);
+    return dll_us_to_ms(events->clock->time_us(*events->clock->self_ref));
 }
 
 /** @brief 按 EventCode 查找已分配的条件槽位（任意状态）。 */

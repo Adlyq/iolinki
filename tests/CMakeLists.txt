@@ -160,6 +160,11 @@ iolink_test(NAME test_switching_sensor
         CMOCKA NO_HELPERS)
 iolink_test(NAME test_deadline_rollover SOURCES test_deadline_rollover.c
         CMOCKA NO_HELPERS)
+# 微秒/毫秒换算的唯一实现：与 64 位参考运算逐值比对，含 32 位回绕边界
+# （替掉 libgcc 的 64 位除乘 helper 后，换算结果必须逐位不变）。
+iolink_test(NAME test_time_convert SOURCES test_time_convert.c
+        INCLUDES ${CMAKE_SOURCE_DIR}/src
+        CMOCKA NO_HELPERS)
 iolink_test(NAME test_timer_table SOURCES test_timer_table.c
         CMOCKA NO_HELPERS)
 # 可选 FreeRTOS 端口的毫秒→tick 换算与临界区 token 往返（用最小 FreeRTOS 桩，

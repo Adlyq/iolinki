@@ -425,7 +425,7 @@ void dll_mark_master_activity_ts(iolink_dll_main_t* ctx)
     const uint64_t now_us = dll_time_us(&ctx->shared);
     ctx->master_last_activity_us = (uint32_t) now_us;
     /* 毫秒投影只供设备层初始化种子与 ISR 观测读取；丢失判定用 us 差值。 */
-    ctx->master_last_activity_ms = (uint32_t) (now_us / 1000U);
+    ctx->master_last_activity_ms = dll_us_to_ms(now_us);
     ctx->master_lost_count = 0U;
     ctx->master_lost = false;
 }

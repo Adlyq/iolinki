@@ -55,9 +55,55 @@ static inline uint64_t dll_time_us(const iolink_dll_shared_t* shared)
     return shared->c_clock.time_us(*shared->c_clock.self_ref);
 }
 
+/**
+ * @brief 微秒 -> 毫秒投影：@c us/1000 的精确商取低 32 位。
+ *
+ * 唯一实现（`dll.c`）。本库的毫秒戳全部是 32 位并按无符号差值比较
+ * （跨 49 天毫秒回绕仍成立），因此调用方要的正是"真商 mod 2^32"。
+ *
+ * @par 等价性
+ * 设 @c us = H·2^32 + L。@c H == 0 时直接 32 位除法，与 64 位除法同值。
+ * 否则按 16 位基长除法逐段求商：余数 @c rem < 1000，段值
+ * @c cur = rem·2^16 + chunk < 1000·2^16 + 2^16 < 2^26，在 uint32 内精确；
+ * 商的累加 @c q = (q << 16) + cur/1000 只用到移位（即乘 2^16）与加法，
+ * 二者在模 2^32 环上都是同态，所以逐段累加得到的正是真商 mod 2^32。
+ * 单段商最大约 65600（> 0xFFFF），进位由普通加法承载，不做 16 位截断。
+ *
+ * @par 有效域
+ * 整个 uint64 输入域精确：返回值与 `(uint32_t) (us / 1000U)` 逐位相同。
+ * 未经截断使用的绝对毫秒值只在 @c us/1000 < 2^32（≈136 年）时成立，
+ * 与库内 32 位毫秒戳的既有上限一致。
+ */
+uint32_t dll_us_to_ms(uint64_t us);
+
+/**
+ * @brief 毫秒 -> 微秒。
+ *
+ * 唯一实现（`dll.c`）。1000 不是 2 的幂，直接写 `ms * 1000U` 会让 32 位
+ * 毫秒数进入 64 位乘法（libgcc `__aeabi_lmul` / `__muldi3`）；把乘数拆成
+ * 高低 16 位两段相乘再拼回 64 位，只用 32 位乘法即可：
+ * `ms = H·2^16 + L`，`ms·1000 = (H·1000)·2^16 + L·1000`，两段乘积都
+ * < 2^26，在 uint32 内精确，拼接无进位丢失。
+ *
+ * 对全部 uint32 输入精确（结果 < 2^42，64 位域内无溢出）。
+ */
+uint64_t dll_ms_to_us(uint32_t ms);
+
+/**
+ * @brief 绝对截止时间：@p now_ms 加 @p delta_ms 后换算成微秒。
+ *
+ * 两项各自换算后在 64 位域相加，而不是先把毫秒相加再换算：32 位毫秒
+ * 回绕边界上（@c now_ms + delta 越过 2^32）结果与原来在 64 位域里算的
+ * `(now_ms + delta) * 1000` 逐位相同。有效域同 @ref dll_ms_to_us。
+ */
+static inline uint64_t dll_abs_deadline_us(uint32_t now_ms, uint32_t delta_ms)
+{
+    return dll_ms_to_us(now_ms) + dll_ms_to_us(delta_ms);
+}
+
 static inline uint32_t dll_time_ms(const iolink_dll_shared_t* shared)
 {
-    return (uint32_t) (dll_time_us(shared) / 1000U);
+    return dll_us_to_ms(dll_time_us(shared));
 }
 /** @} */
 

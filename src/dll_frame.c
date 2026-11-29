@@ -302,19 +302,9 @@ void dll_handle_fallback_command(iolink_dll_main_t* ctx)
      * 不支持 FALLBACK 转换：应答该 Type-0 写而不改变
      * DL 模式。 */
     if (dll_phy_has_wakeup(&ctx->shared)) {
-        uint32_t t_fbd_ms = IOLINK_T_FBD_MAX_MS;
-        const uint32_t cycle_us = dll_master_cycle_us(ctx);
-        if (cycle_us > 0U) {
-            t_fbd_ms = (IOLINK_T_FBD_MASTER_CYCLES * cycle_us + 999U) / 1000U;
-            if (t_fbd_ms > IOLINK_T_FBD_MAX_MS) {
-                t_fbd_ms = IOLINK_T_FBD_MAX_MS;
-            }
-        }
+        const uint32_t t_fbd_ms = dll_arm_t_fbd(ctx);
         IOLINK_LOG_WARN(&ctx->shared.c_log, "fallback command: SIO in %lu ms",
                         (unsigned long) t_fbd_ms);
-        /* 绝对截止时间仍按毫秒基准换算，与原比较（now_ms >= deadline_ms）逐拍一致。 */
-        dll_timer_arm(ctx, IOLINK_TIMER_T_FBD,
-                      (uint64_t) (dll_time_us(&ctx->shared) / 1000U + t_fbd_ms) * 1000U);
         dll_set_state(ctx, IOLINK_DLL_STATE_FALLBACK);
     }
 

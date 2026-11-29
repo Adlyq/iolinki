@@ -55,18 +55,21 @@ static void pump_merge_us(uint64_t* best_us, uint64_t candidate_us)
  * 上界饱和到 `IOLINK_PUMP_FOREVER / 2`：`FOREVER - 1` 只差 1 ms，调用方几乎
  * 无法与"永久阻塞"区分；取一半仍远大于任何真实截止时间，同时保留可辨识的
  * 区分度。
+ *
+ * 取整本身用 @ref dll_us_to_ms ：ceil(x/1000) = floor((x-1)/1000) + 1（x >= 1），
+ * 与原来的 `(x + 999) / 1000` 逐值相同，但不必进入 64 位除法。
  */
 static uint32_t pump_us_to_ms_ceil(uint64_t delay_us)
 {
-    const uint64_t ms = (delay_us + 999U) / 1000U;
     const uint64_t ceiling = (uint64_t) (IOLINK_PUMP_FOREVER / 2U);
-    if (ms == 0U) {
-        return 1U;
-    }
-    if (ms >= ceiling) {
+    /* (d + 999) / 1000 >= ceiling  <=>  d >= ceiling * 1000 - 999。 */
+    if (delay_us >= (ceiling * 1000U) - 999U) {
         return (uint32_t) ceiling;
     }
-    return (uint32_t) ms;
+    if (delay_us == 0U) {
+        return 1U;
+    }
+    return dll_us_to_ms(delay_us - 1U) + 1U;
 }
 
 /**
@@ -237,7 +240,7 @@ uint32_t device_pump_delay_ms(iolink_device_ctx_t* ctx)
     if (iolink_isdu_is_idle(&dll->shared.b_isdu)) {
         const uint32_t ev_delay_ms = iolink_events_next_delay_ms(&dll->shared.b_events);
         if (ev_delay_ms != IOLINK_EVENTS_NO_DELAY) {
-            pump_merge_us(&best_us, (uint64_t) ev_delay_ms * 1000U);
+            pump_merge_us(&best_us, dll_ms_to_us(ev_delay_ms));
         }
     }
 #endif
@@ -252,7 +255,7 @@ uint32_t device_pump_delay_ms(iolink_device_ctx_t* ctx)
 
     /* PHY 故障采样上限（显式配置才参与）。 */
     if (dll->shared.c_fault_poll_ms != 0U) {
-        pump_merge_us(&best_us, (uint64_t) dll->shared.c_fault_poll_ms * 1000U);
+        pump_merge_us(&best_us, dll_ms_to_us(dll->shared.c_fault_poll_ms));
     }
 
     if (best_us == UINT64_MAX) {

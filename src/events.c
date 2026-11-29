@@ -19,6 +19,7 @@
 #include "iolinki/port.h"
 #include "iolinki/utils.h"
 #include "iolinki/internal/wiring.h"
+#include "dll_shared_internal.h"
 #include "events_internal.h"
 #include <string.h>
 
@@ -67,7 +68,7 @@ static uint32_t events_now_ms(const iolink_events_ctx_t* ctx)
     if ((ctx->clock == NULL) || (ctx->clock->time_us == NULL) || (ctx->clock->self_ref == NULL)) {
         return 0U;
     }
-    return (uint32_t) (ctx->clock->time_us(*ctx->clock->self_ref) / 1000U);
+    return dll_us_to_ms(ctx->clock->time_us(*ctx->clock->self_ref));
 }
 
 /** @brief 由事件类型和 MODE 生成 EventQualifier（A.6.4，Figure A.24）。

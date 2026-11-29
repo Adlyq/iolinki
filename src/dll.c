@@ -115,6 +115,36 @@
  * 时钟源唯一：全部 deadline 都由 dll_time_us() 换算成绝对微秒。
  * ------------------------------------------------------------------------- */
 
+uint32_t dll_us_to_ms(uint64_t us)
+{
+    const uint32_t lo = (uint32_t) us;
+    if ((us >> 32) == 0U) {
+        return lo / 1000U;
+    }
+    /* 逐 16 位长除法；等价性与有效域见 dll_shared_internal.h。 */
+    uint32_t rem = 0U;
+    uint32_t quotient = 0U;
+    for (uint8_t shift = 48U;; shift = (uint8_t) (shift - 16U)) {
+        const uint32_t chunk = (uint32_t) ((us >> shift) & 0xFFFFU);
+        const uint32_t cur = (rem << 16) | chunk;
+        const uint32_t digit = cur / 1000U;
+        quotient = (quotient << 16) + digit;
+        rem = cur - (digit * 1000U);
+        if (shift == 0U) {
+            break;
+        }
+    }
+    return quotient;
+}
+
+uint64_t dll_ms_to_us(uint32_t ms)
+{
+    /* 高低 16 位两段相乘：各段乘积都 < 2^26，uint32 内精确（见头文件）。 */
+    const uint32_t high = (ms >> 16) * 1000U;
+    const uint32_t low = (ms & 0xFFFFU) * 1000U;
+    return ((uint64_t) high << 16) + (uint64_t) low;
+}
+
 /** @brief 契约表：顺序 = @ref iolink_timer_id_t 顺序 = 同刻到期优先级。 */
 static const iolink_timer_contract_t g_timer_contract[IOLINK_TIMER_COUNT] = {
     {"master_lost", "实现相关（ST Timer B 语义，master_lost_cycles）", IOLINK_TIMER_MASTER_LOST,
@@ -234,6 +264,31 @@ const iolink_timer_contract_t* iolink_dll_timer_contract(uint8_t* IOLINK_NULLABL
         *count = (uint8_t) IOLINK_TIMER_COUNT;
     }
     return g_timer_contract;
+}
+
+/**
+ * @brief 装载 T_FBD 截止时间（Table 47 T8/T9 + Table 43）。
+ *
+ * 唯一实现：帧路径在 FALLBACK MasterCommand 到达时调用，主泵在 ISR 递交
+ * 同一个请求时调用。参考点是调用时刻的毫秒投影：这只会延长 T_FBD
+ * （绝不缩短它），至多一个主循环延迟。
+ *
+ * @return 本次装载的 T_FBD 毫秒数（供日志使用）。
+ */
+uint32_t dll_arm_t_fbd(iolink_dll_main_t* ctx)
+{
+    uint32_t t_fbd_ms = IOLINK_T_FBD_MAX_MS;
+    const uint32_t cycle_us = dll_master_cycle_us(ctx);
+    if (cycle_us > 0U) {
+        t_fbd_ms = (IOLINK_T_FBD_MASTER_CYCLES * cycle_us + 999U) / 1000U;
+        if (t_fbd_ms > IOLINK_T_FBD_MAX_MS) {
+            t_fbd_ms = IOLINK_T_FBD_MAX_MS;
+        }
+    }
+    /* 绝对截止时间仍按毫秒基准换算，与原比较（now_ms >= deadline_ms）逐拍一致。 */
+    dll_timer_arm(ctx, IOLINK_TIMER_T_FBD,
+                  dll_abs_deadline_us(dll_us_to_ms(dll_time_us(&ctx->shared)), t_fbd_ms));
+    return t_fbd_ms;
 }
 
 /* -------------------------------------------------------------------------
@@ -611,17 +666,7 @@ static void dll_apply_isr_deadline_requests(iolink_dll_main_t* ctx)
              * 参考点是本次主上下文轮询，比帧结束晚一轮；
              * 这只会延长 T_FBD（绝不缩短它），
              * 至多一个主循环延迟。 */
-            uint32_t t_fbd_ms = IOLINK_T_FBD_MAX_MS;
-            const uint32_t cycle_us = dll_master_cycle_us(ctx);
-            if (cycle_us > 0U) {
-                t_fbd_ms = (IOLINK_T_FBD_MASTER_CYCLES * cycle_us + 999U) / 1000U;
-                if (t_fbd_ms > IOLINK_T_FBD_MAX_MS) {
-                    t_fbd_ms = IOLINK_T_FBD_MAX_MS;
-                }
-            }
-            /* 绝对截止时间仍按毫秒基准换算，与原比较（now_ms >= deadline_ms）逐拍一致。 */
-            dll_timer_arm(ctx, IOLINK_TIMER_T_FBD,
-                          (uint64_t) (dll_time_us(&ctx->shared) / 1000U + t_fbd_ms) * 1000U);
+            (void) dll_arm_t_fbd(ctx);
         }
     }
     if (ctx->shared.b_fallback_clear_request != 0U) {
@@ -694,7 +739,12 @@ static void dll_timer_sync_master_lost(iolink_dll_main_t* ctx)
          * 精确折算，不再向上取整到毫秒。 */
         const uint64_t now_us = dll_time_us(&ctx->shared);
         const uint32_t elapsed_us = (uint32_t) now_us - ctx->master_last_activity_us;
-        const uint64_t window_us = (uint64_t) ctx->master_lost_cycles * (uint64_t) cycle_us;
+        /* cycle_us（32 位）× master_lost_cycles（≤ 255）：同样拆高低 16 位
+         * 两段相乘，避免 64 位乘法 helper。 */
+        const uint32_t cycles = (uint32_t) ctx->master_lost_cycles;
+        const uint32_t window_hi = (cycle_us >> 16) * cycles;
+        const uint32_t window_lo = (cycle_us & 0xFFFFU) * cycles;
+        const uint64_t window_us = ((uint64_t) window_hi << 16) + (uint64_t) window_lo;
         const uint64_t deadline =
             ((uint64_t) elapsed_us >= window_us) ? now_us : now_us + (window_us - elapsed_us);
         dll_timer_arm(ctx, IOLINK_TIMER_MASTER_LOST, deadline);
@@ -778,9 +828,9 @@ static void dll_timer_sync_idle(iolink_dll_main_t* ctx)
     /* 原条件为 now_ms - last > window（32 位无符号差值）。这里用同一差值
      * 换算绝对微秒截止时间，跨 49 天毫秒回绕仍成立。 */
     const uint64_t now_us = dll_time_us(&ctx->shared);
-    const uint32_t elapsed = (uint32_t) (now_us / 1000U) - b_last_activity_ms;
+    const uint32_t elapsed = dll_us_to_ms(now_us) - b_last_activity_ms;
     const uint64_t deadline =
-        (elapsed > window_ms) ? now_us : now_us + (uint64_t) (window_ms + 1U - elapsed) * 1000U;
+        (elapsed > window_ms) ? now_us : now_us + dll_ms_to_us(window_ms + 1U - elapsed);
     dll_timer_arm(ctx, IOLINK_TIMER_IDLE, deadline);
 }
 
@@ -876,7 +926,7 @@ static bool dll_handle_sio_wakeup(iolink_dll_main_t* ctx)
                （60..300 ms，默认 300 ms）返回 SIO。原条件为
                now_ms > deadline_ms：换算成“下一毫秒的起点”。 */
             dll_timer_arm(ctx, IOLINK_TIMER_T_DSIO,
-                          ((uint64_t) (now_us / 1000U) + IOLINK_T_DSIO_MS + 1U) * 1000U);
+                          dll_abs_deadline_us(dll_us_to_ms(now_us), IOLINK_T_DSIO_MS + 1U));
             iolink_dll_set_sdci_mode(ctx);
             /* 唤醒会开启一个新的通信建立窗口。
                重置不活动计时器，使先前交换后的再次唤醒
