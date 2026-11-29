@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unify OD lookup and DS membership resolution. Reject DS declarations with
   `max_subindex > 0` during table validation because the image does not enumerate
   those elements; explicitly declared independent subindices remain supported.
+- IODD export reads the C table through an explicit Clang configuration:
+  `--od` requires `--cc` and `--target`, `--cflag` takes a single `--cflag=<flag>`
+  token, and `compile_commands.json` is never consulted. Field values come from
+  the compiler, not from source text. HANDLER directions follow the callbacks;
+  a TRIGGER entry that binds a write callback or has no `on_change`, and a
+  HANDLER with no direction, fail explicitly. BOOL exports as `BooleanT`,
+  HANDLER scalars export their default value, and byte strings no longer emit a
+  value range. Overlapping indices across `--od` sources are reported first.
 
 ### Removed (application OD)
 - Remove the old entry constructors and their `_EX` variants, unused public
