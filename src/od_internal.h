@@ -86,6 +86,14 @@ bool od_table_find(uint16_t index, uint8_t subindex, iolink_od_entry_t* IOLINK_N
 bool od_table_at_row(size_t i, const od_table_row_t * IOLINK_NONNULL * IOLINK_NONNULL out);
 const od_table_row_t* IOLINK_NULLABLE od_table_find_row(uint16_t index);
 bool od_index_is_device_specific(uint16_t index);
+/**
+ * @brief 索引是否属于应用可提供的标准数据索引（三个标签 0x0018-0x001A）。
+ *
+ * 普通查表与初始化期自检共用同一判定，避免两处各写一份归属规则。
+ *
+ * @param index ISDU 索引。
+ * @return 该索引的数据归应用时为 true。
+ */
 bool od_index_is_app_owned(uint16_t index);
 /**
  * @brief ISDU/DS 查表结果的二选一视图：应用表项或标准表行。
@@ -278,15 +286,6 @@ static inline bool od_view_subindex_allowed(const od_entry_view_t* IOLINK_NONNUL
     return od_subindex_in_range(0U, view->row->max_subindex, subindex);
 }
 /** @} */
-
-/**
- * @brief 索引是否属于应用可提供的标准数据索引（三个标签 0x0018-0x001A）。
- *
- * 普通查表与初始化期自检共用同一判定，避免两处各写一份归属规则。
- *
- * @param index ISDU 索引。
- * @return 该索引的数据归应用时为 true。
- */
 
 /**
  * @brief 恢复一个值：执行 codec 的长度/范围检查，跳过 validate 与 on_change。
