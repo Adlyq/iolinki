@@ -1260,6 +1260,53 @@ static void test_ds_legacy_sub0_is_runtime_compat(void** state)
     ds_fixture_assert_tag(&f, IOLINK_IDX_APPLICATION_TAG, "APP1");
 }
 
+/* 兼容位打开时的整镜像上传也会遇到非法当前长度：序列化失败必须变成
+ * 0x20 错误应答，而不是 0 长度的"成功"镜像；长度恢复后上传照常。 */
+static void test_ds_legacy_sub0_rejects_inconsistent_length(void** state)
+{
+    (void) state;
+    ds_fixture_t f;
+    iolink_od_entry_t storage[64];
+    static uint8_t block[8];
+    static uint8_t block_len;
+    static const iolink_od_entry_t entries[] = {
+        IOLINK_OD_STORAGE_BYTES(0x0187U, block, sizeof(block), &block_len, IOLINK_OD_ACCESS_RW,
+                                IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 4U, "LegacyLenBound",
+                                NULL, NULL),
+    };
+    iolink_od_app_t app = {.entries = entries, .count = 1U};
+
+    ds_fixture_init(&f);
+    ds_fixture_set_tags(&f, "APP1", "FLOW", "TANK");
+    const iolink_od_app_t merged = test_od_with_tags(&app, test_params_od(&f.params), storage, 64U);
+    iolink_ds_bind_sources(&f.ds, &merged);
+
+    block_len = 2U;
+    assert_true(iolink_ds_build_image(&f.ds) > 0);
+    const iolink_caps_t legacy = IOLINK_CAP_SYSTEM_COMMAND | IOLINK_CAP_DS_LEGACY_SUB0;
+
+    uint8_t image[256] = {0U};
+    const int image_len = ds_fixture_read_sub0_with_caps(&f, &legacy, image, sizeof(image));
+    assert_int_equal(image_len, (int) f.ds.image_len);
+
+    /* 当前长度超过 block_len（4）：读 sub0 返回 0x20，而不是 0 长度成功。 */
+    block_len = 5U;
+    uint8_t err[4] = {0U};
+    assert_int_equal(ds_fixture_read_sub0_with_caps(&f, &legacy, err, sizeof(err)), 2);
+    assert_int_equal(err[0], 0x80U);
+    assert_int_equal(err[1], IOLINK_ISDU_ERROR_SERVICE_TEMP_NOT_AVAIL);
+
+    /* 长度恢复合法：整镜像上传重新成功，记录内容与当前值一致。 */
+    block_len = 3U;
+    (void) memset(image, 0, sizeof(image));
+    const int fixed = ds_fixture_read_sub0_with_caps(&f, &legacy, image, sizeof(image));
+    assert_int_equal(fixed, (int) f.ds.image_len);
+    const uint8_t* value = NULL;
+    size_t value_len = 0U;
+    assert_true(ds_image_find(image, (size_t) fixed, 0x0187U, 0U, &value, &value_len));
+    assert_int_equal(value_len, 3U);
+}
+
 /* 0077：通过 Data Storage Index（Index_List）完成完整上传，校验
  * 大小、校验和与序列化记录。 */
 static void test_ds_0077_full_upload_via_index_list(void** state)
@@ -1731,6 +1778,7 @@ int main(void)
         cmocka_unit_test(test_ds_download_recovery),
         cmocka_unit_test(test_ds_apply_precheck_rejects_before_write),
         cmocka_unit_test(test_ds_legacy_sub0_is_runtime_compat),
+        cmocka_unit_test(test_ds_legacy_sub0_rejects_inconsistent_length),
         cmocka_unit_test(test_upload_start_restart_refreshes_current_set),
         cmocka_unit_test(test_ds_0077_full_upload_via_index_list),
         cmocka_unit_test(test_ds_0078_upload_set2_after_store),
