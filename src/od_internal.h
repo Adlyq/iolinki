@@ -76,13 +76,12 @@ typedef enum
  * @return 结果模型；成功时 `len` 为实际输出字节数。
  */
 iolink_result_t od_value_read(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                              uint8_t subindex, uint8_t* out, size_t cap,
-                              od_value_access_t access);
+                              uint8_t subindex, uint8_t* out, size_t cap, od_value_access_t access);
 
 /** @brief 外部访问的读入口；等价于以 ::OD_VALUE_ACCESS_EXTERNAL 调用核心。 */
 static inline iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx,
-                                                   const iolink_od_entry_t* entry,
-                                                   uint8_t subindex, uint8_t* out, size_t cap)
+                                                   const iolink_od_entry_t* entry, uint8_t subindex,
+                                                   uint8_t* out, size_t cap)
 {
     return od_value_read(ctx, entry, subindex, out, cap, OD_VALUE_ACCESS_EXTERNAL);
 }
@@ -112,8 +111,7 @@ iolink_result_t od_value_write(const iolink_od_ctx_t* ctx, const iolink_od_entry
 static inline iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx,
                                                     const iolink_od_entry_t* entry,
                                                     uint8_t subindex,
-                                                    const uint8_t* IOLINK_NULLABLE data,
-                                                    size_t len)
+                                                    const uint8_t* IOLINK_NULLABLE data, size_t len)
 {
     return od_value_write(ctx, entry, subindex, data, len, OD_VALUE_ACCESS_EXTERNAL);
 }

@@ -458,8 +458,8 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
             }
             continue;
         }
-        const iolink_result_t written = od_value_write(&od, entry, entry->subindex, wire,
-                                                       encoded.len, OD_VALUE_ACCESS_DS);
+        const iolink_result_t written =
+            od_value_write(&od, entry, entry->subindex, wire, encoded.len, OD_VALUE_ACCESS_DS);
         if (!iolink_result_succeeded(written) && (first_error == 0)) {
             first_error = (written.code > 0) ? (int) written.code : -1;
         }

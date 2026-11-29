@@ -762,8 +762,7 @@ static iolink_result_t od_storage_write(const iolink_od_entry_t* entry,
 }
 
 iolink_result_t od_value_read(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                              uint8_t subindex, uint8_t* out, size_t cap,
-                              od_value_access_t access)
+                              uint8_t subindex, uint8_t* out, size_t cap, od_value_access_t access)
 {
     /* 必需绑定缺失在触碰任何应用变量/钩子之前显式失败。目标为 NULL 是
      * 声明允许的无实例值，不是缺失。 */
