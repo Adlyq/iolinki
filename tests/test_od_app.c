@@ -1192,6 +1192,93 @@ static void test_od_storage_backend_edges(void** state)
                      IOLINK_RESULT_INVALID);
 }
 
+/* --- 五构造器的字段契约 ------------------------------------------------ */
+
+static uint8_t g_field_u8 = 0x11U;
+static uint16_t g_field_u16 = 0x2222U;
+static uint32_t g_field_u32 = 0x33333333U;
+static uint8_t g_field_bool = 1U;
+static uint8_t g_field_bytes[6];
+static uint8_t g_field_bytes_len;
+
+/** @brief 五个构造器展开后落到表项字段的实际值（编译脚本只验证接受/拒绝）。 */
+static void test_od_constructor_fields(void** state)
+{
+    (void) state;
+    static const iolink_od_entry_t entries[] = {
+        IOLINK_OD_STORAGE_SCALAR(0x0300U, &g_field_u8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+                                 IOLINK_OD_STORAGE_VOLATILE, 1U, 200U, 7U, "FieldU8",
+                                 accepting_write_validate, counting_change),
+        IOLINK_OD_STORAGE_SCALAR(0x0301U, &g_field_u16, IOLINK_OD_ACCESS_RW,
+                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 9U,
+                                 "FieldU16", NULL, NULL),
+        IOLINK_OD_STORAGE_SCALAR(0x0302U, &g_field_u32, IOLINK_OD_ACCESS_RO,
+                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
+                                 0xFFFFFFFFU, 0U, "FieldU32", NULL, NULL),
+        IOLINK_OD_STORAGE_BOOL(0x0303U, &g_field_bool, IOLINK_OD_ACCESS_RW,
+                               IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
+                               "FieldBool", NULL, counting_change),
+        IOLINK_OD_STORAGE_BYTES(0x0304U, g_field_bytes, sizeof(g_field_bytes), &g_field_bytes_len,
+                                IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+                                IOLINK_OD_STORAGE_VOLATILE, 5U, "FieldBytes", NULL, NULL),
+        IOLINK_OD_HANDLER_SCALAR(0x0305U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_LOCK_PARAM,
+                                 IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 3U,
+                                 "FieldHandler", single_read, single_write,
+                                 accepting_write_validate, counting_change),
+    };
+
+    /* STORAGE 标量：datatype 由所指对象宽度推导，存储指针与范围随实参落地。 */
+    assert_int_equal(entries[0].datatype, IOLINK_OD_DT_U8);
+    assert_int_equal(entries[0].backend, IOLINK_OD_BACKEND_STORAGE);
+    assert_ptr_equal(entries[0].u.storage.value, &g_field_u8);
+    assert_null(entries[0].u.storage.str_len);
+    assert_int_equal(entries[0].block_len, 0U);
+    assert_int_equal(entries[0].capacity, 0U);
+    assert_int_equal(entries[0].range_min, 1U);
+    assert_int_equal(entries[0].range_max, 200U);
+    assert_int_equal(entries[0].scalar_default, 7U);
+    assert_ptr_equal(entries[0].validate, accepting_write_validate);
+    assert_ptr_equal(entries[0].on_change, counting_change);
+    assert_string_equal(entries[0].name, "FieldU8");
+
+    assert_int_equal(entries[1].datatype, IOLINK_OD_DT_U16);
+    assert_ptr_equal(entries[1].u.storage.value, &g_field_u16);
+    assert_int_equal(entries[1].range_max, 0xFFFFU);
+    assert_int_equal(entries[1].storage, IOLINK_OD_STORAGE_DS);
+    assert_int_equal(entries[1].write_semantics, IOLINK_OD_WRITE_VOLATILE);
+    assert_null(entries[1].validate);
+    assert_null(entries[1].on_change);
+
+    assert_int_equal(entries[2].datatype, IOLINK_OD_DT_U32);
+    assert_ptr_equal(entries[2].u.storage.value, &g_field_u32);
+    assert_int_equal(entries[2].access, IOLINK_OD_ACCESS_RO);
+    assert_int_equal(entries[2].range_max, 0xFFFFFFFFU);
+
+    /* BOOL 是显式构造器：datatype 固定 BooleanT，值域上限 1。 */
+    assert_int_equal(entries[3].datatype, IOLINK_OD_DT_BOOL);
+    assert_ptr_equal(entries[3].u.storage.value, &g_field_bool);
+    assert_int_equal(entries[3].range_max, 1U);
+    assert_ptr_equal(entries[3].on_change, counting_change);
+
+    /* STORAGE 字节串：capacity 与 block_len 是两个独立字段，缓冲与长度指针原样保存。 */
+    assert_int_equal(entries[4].datatype, IOLINK_OD_DT_OCTET_STRING);
+    assert_ptr_equal(entries[4].u.storage.value, g_field_bytes);
+    assert_ptr_equal(entries[4].u.storage.str_len, &g_field_bytes_len);
+    assert_int_equal(entries[4].capacity, sizeof(g_field_bytes));
+    assert_int_equal(entries[4].block_len, 5U);
+
+    /* HANDLER 标量：datatype 显式，access 只承载锁策略，方向由回调推导。 */
+    assert_int_equal(entries[5].datatype, IOLINK_OD_DT_U16);
+    assert_int_equal(entries[5].backend, IOLINK_OD_BACKEND_HANDLER);
+    assert_int_equal(entries[5].access, IOLINK_OD_ACCESS_LOCK_PARAM);
+    assert_int_equal(od_entry_access(&entries[5]),
+                     IOLINK_OD_ACCESS_LOCK_PARAM | IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE);
+    assert_ptr_equal(entries[5].u.handler.read, single_read);
+    assert_ptr_equal(entries[5].u.handler.write, single_write);
+    assert_ptr_equal(entries[5].validate, accepting_write_validate);
+    assert_ptr_equal(entries[5].on_change, counting_change);
+}
+
 /* --- 应用表复位钩子（SystemCommand 0x82 / 0x83） ------------------------- */
 
 /** @brief 记录钩子收到的参数，并可选择返回一个错误。 */
@@ -1657,6 +1744,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_write_hook_semantics, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_restore_value_paths, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_storage_backend_edges, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_constructor_fields, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_index_domain_routing, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_device_specific_fallback, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_truncated_requests_never_execute, od_setup,
