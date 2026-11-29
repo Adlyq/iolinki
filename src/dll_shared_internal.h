@@ -94,7 +94,7 @@ uint64_t dll_ms_to_us(uint32_t ms);
  *
  * 两项各自换算后在 64 位域相加，而不是先把毫秒相加再换算：32 位毫秒
  * 回绕边界上（@c now_ms + delta 越过 2^32）结果与原来在 64 位域里算的
- * `(now_ms + delta) * 1000` 逐位相同。有效域同 @ref dll_ms_to_us。
+ * `(now_ms + delta) * 1000` 逐位相同。有效域同 @ref dll_ms_to_us 。
  */
 static inline uint64_t dll_abs_deadline_us(uint32_t now_ms, uint32_t delta_ms)
 {
