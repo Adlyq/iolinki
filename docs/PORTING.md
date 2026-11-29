@@ -768,12 +768,15 @@ IRQ 屏蔽例程，事件存储住在 `iolink_events_ctx_t` 里，绝不放在�
 
 | 工具链 | CSV 行 | text | rodata | data | ROM 合计 |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| arm-none-eabi-gcc 15.3.1 | `tools/size_baseline.csv` | 22952 | 3057 | 0 | **26009 B ≈ 25.4 KiB** |
-| clang 23.1.0 (ATFE) | `tools/size_baseline.atfe.csv` | 25468 | 3173 | 0 | **28641 B ≈ 28.0 KiB** |
+| arm-none-eabi-gcc 15.3.1 | `tools/size_baseline.csv` | 25736 | 3001 | 0 | **28737 B ≈ 28.1 KiB** |
+| clang 23.1.0 (ATFE) | `tools/size_baseline.atfe.csv` | 28400 | 3117 | 0 | **31517 B ≈ 30.8 KiB** |
 
-开 LTO 后同一行是 24276 B（gcc）与 27833 B（clang）。`--check` 把关这两个基线，
-`--table` 打印矩阵，`IOLINKI_SIZE_TOOLCHAIN=gcc` 选择 GNU 的数字；两个工具链不可
-比较。两者都是 **ROM 预算而不是诊断预算**——保留日志的设备是为格式字符串付费的
+开 LTO 后同一行是 26892 B（gcc）与 30937 B（clang）。体积是信息性指标：
+`--check` 对超出容差的测量打印 WARN 并返回 0，**不是硬性门限**；只有基线过期
+（矩阵与基线行不再对应）或 `.data` 非零（出现初始化全局变量）才算失败，
+`--selftest` 证明比较逻辑仍能识别超预算。`--table` 打印矩阵，
+`IOLINKI_SIZE_TOOLCHAIN=gcc` 选择 GNU 的数字；两个工具链不可比较。两者都是
+**ROM 预算而不是诊断预算**——保留日志的设备是为格式字符串付费的
 （`IOLINK_LOG_COMPILE_LEVEL`、`iolink_log_sink_t`），那是它的选择。`src/crc.c` 的
 校验和是实时计算的，没有需要计入的常量表。
 

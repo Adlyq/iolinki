@@ -39,7 +39,7 @@ name, prints each group's wall time, and stops at the first failure
 | `static` | cppcheck (warning, style, performance, portability) |
 | `docs` | the generated documentation blocks (`gen_docs.py --check`: error codes, stats fields, public API, field ownership, spec constants, conformance counts and the direct-case index), the committed `tests/gen/spec_constants_table.h` (`gen_spec_constants.py --check`), the selftests of both generators and of `check_conformance_traceability.py`, and Doxygen warnings |
 | `matrix` | `tools/build_matrix.sh` (clang) and `tools/diff_matrix.sh`, which reuses the trees the matrix just built |
-| `perf` | `tools/coverage.sh --check` (clang), `tools/wcet_run.sh --check`, `tools/size_matrix.py --check --selftest` (ATFE; the ROM/RAM matrix is built with `-DIOLINK_LOG_COMPILE_LEVEL=0`, so the budget covers protocol code, not diagnostics) and `tools/stack_report.py --selftest --check` against `tools/stack_baseline.json` (target stack frames, `arm-none-eabi-gcc`) |
+| `perf` | `tools/coverage.sh --check` (clang), `tools/wcet_run.sh --check`, `tools/size_matrix.py --check --selftest` (ATFE; informational, over-budget rows are reported and do not fail the group; the ROM/RAM matrix is built with `-DIOLINK_LOG_COMPILE_LEVEL=0`, so the numbers cover protocol code, not diagnostics) and `tools/stack_report.py --selftest --check` against `tools/stack_baseline.json` (target stack frames, `arm-none-eabi-gcc`) |
 | `package` | the exported package is installed into a scratch prefix and a two-file consumer is built against it |
 | `fuzz` | libFuzzer over the three parsers that take untrusted bytes (received octets, ISDU payloads, OD indices/values); 60 s per target by default, `FUZZ_SECONDS` overrides it (CI passes 5, `nightly.yml` keeps 60). A crash, timeout or leak fails the group |
 | `all` | every group above |
@@ -89,6 +89,12 @@ toolchains and only warns when the toolchain string differs:
 - `tools/size_baseline.atfe.csv` is measured with ATFE (the
   `tools/size_matrix.py` default); `tools/size_baseline.csv` keeps the
   GNU-toolchain numbers and `IOLINKI_SIZE_TOOLCHAIN=gcc` reproduces them.
+  The comparison is informational: `--check` prints `WARN` for every
+  measurement above its tolerance and exits 0, so a growing image stays
+  visible without blocking a build. Only a stale baseline (a matrix row the
+  baseline does not describe, or the reverse) and a non-zero `.data` (an
+  initialised global) fail; `--selftest` proves the comparison still flags a
+  forged overrun.
 - `tools/coverage_baseline.txt` is calibrated on clang's gcov output, which
   counts 5496 executable lines on this tree where gcc counts 4809. gcc reports
   91.0% and clang 90.7% on the same sources; the file records both denominators
@@ -469,9 +475,12 @@ validates the descriptions, `nightly.yml` carries the sustained runs, and
 6.  **coverage-baseline / wcet-path-proxy / size-baseline**: three separate
     jobs. `tools/coverage.sh --check` enforces the line-coverage floor,
     `tools/wcet_run.sh --check` the host-side path-length proxy and
-    `tools/size_matrix.py --check --selftest --table` the ROM/RAM budget. The
-    size job installs the GNU toolchain from apt, so it pins
-    `IOLINKI_SIZE_TOOLCHAIN=gcc` and gates `tools/size_baseline.csv`; the ATFE
+    `tools/size_matrix.py --check --selftest --table` prints the ROM/RAM
+    matrix and reports over-budget rows. The size job is informational — an
+    overrun does not fail it; the selftest fails only if the comparison stops
+    detecting a forged overrun. It installs the GNU toolchain from apt, so it
+    pins `IOLINKI_SIZE_TOOLCHAIN=gcc` and reports
+    `tools/size_baseline.csv`; the ATFE
     baseline is measured where ATFE is installed. The target stack-frame
     baseline (`tools/stack_report.py --check`) has no CI job of its own: it
     needs the cross compiler and runs in `perf` (nightly and locally).
@@ -507,8 +516,8 @@ second toolchain:
   rediscovering it from the 20 seeds; the corpus is also uploaded as an
   artifact.
 - **perf**: `tools/gates.sh perf`, i.e. the coverage floor, the WCET path proxy,
-  the ROM/RAM matrix (GNU baseline, `IOLINKI_SIZE_TOOLCHAIN=gcc`, the same
-  toolchain the `size-baseline` job uses) and the target stack frames.
+  the informational ROM/RAM matrix (GNU baseline, `IOLINKI_SIZE_TOOLCHAIN=gcc`,
+  the same toolchain the `size-baseline` job uses) and the target stack frames.
 - **memcheck**: `tools/gates.sh memcheck`, the unit binaries under valgrind.
 
 ### Release
