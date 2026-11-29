@@ -423,6 +423,14 @@ def extract(source, config):
                     mask |= access['READ']
                 action = values[prefix + '_u_handler_write_null']
                 if write_semantics == 'TRIGGER':
+                    if not action:
+                        raise ExtractionError(
+                            f'{where}: a TRIGGER entry declares a write callback; the action is '
+                            'on_change, so that write backend would never run')
+                    if values[prefix + '_on_change_null']:
+                        raise ExtractionError(
+                            f'{where}: a TRIGGER entry has no on_change action, so it could never '
+                            'be triggered (the write direction is derived from on_change)')
                     action = values[prefix + '_on_change_null']
                 if not action:
                     mask |= access['WRITE']

@@ -162,12 +162,13 @@ def load_od_variables(sources):
     for path, config in sources or []:
         for variable in parse_od_source(path, config):
             variables.append(variable)
-    ids = [v['id'] for v in variables]
-    if len(ids) != len(set(ids)):
-        raise ValueError('duplicate OD variable ids across sources')
+    # 变量 id 由索引派生，因此先报索引重叠：那是调用方真正重复的声明。
     indexes = [v['index'] for v in variables]
     if len(indexes) != len(set(indexes)):
         raise ValueError('duplicate OD variable indexes across sources')
+    ids = [v['id'] for v in variables]
+    if len(ids) != len(set(ids)):
+        raise ValueError('duplicate OD variable ids across sources')
     return variables
 
 
