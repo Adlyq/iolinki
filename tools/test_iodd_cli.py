@@ -16,6 +16,7 @@ CLI = ROOT / 'tools/iodd_cli.py'
 NS = {'i': 'http://www.io-link.com/IODD/2010/10'}
 
 sys.path.insert(0, str(ROOT / 'tools'))
+import iodd_extract  # noqa: E402
 import iodd_gen  # noqa: E402
 
 # 参数只能来自 C 对象字典表；提供 OD 源的示例在此登记。
@@ -24,11 +25,32 @@ OD_SOURCES = {
     'conformance_device': ROOT / 'examples/conformance_device/conformance_device_od.c',
 }
 
+# 导出编译配置由调用方显式给出，工具不猜；测试用的编译器与目标同样显式。
+CC = os.environ.get('IODD_CC', 'clang')
+TARGET = os.environ.get('IODD_TARGET', 'arm-none-eabi')
 
-def scalar(index, datatype='IOLINK_OD_DT_U16', low='0U', high='0xFFFFU', default='0U'):
-    return (f'IOLINK_OD_SCALAR_STORAGE({index}, {datatype}, IOLINK_OD_ACCESS_RW, '
-            f'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, '
-            f'{low}, {high}, {default}, "T", NULL)')
+
+def od_flags(*include_dirs, defines=()):
+    """`--cflag` 的完整 flag 形式：include 用 `-I<dir>`，define 用 `-DNAME`。"""
+    flags = ['--cc', CC, '--target', TARGET]
+    for directory in include_dirs:
+        flags += ['--cflag', '-I' + str(directory)]
+    for define in defines:
+        flags += ['--cflag', '-D' + define]
+    return flags
+
+
+def storage_scalar(index, ptr='g_value', datatype=None, access='IOLINK_OD_ACCESS_RW',
+                   semantics='IOLINK_OD_WRITE_VOLATILE', storage='IOLINK_OD_STORAGE_VOLATILE',
+                   low='0U', high='0xFFFFU', default='0U', name='T', validate='NULL',
+                   change='NULL'):
+    """STORAGE 标量的 datatype 由 `sizeof(*ptr)` 推导，因此这里不传 datatype。"""
+    assert datatype is None, 'storage scalars derive the datatype from the object width'
+    return (f'IOLINK_OD_STORAGE_SCALAR({index}, &{ptr}, {access}, {semantics}, {storage}, '
+            f'{low}, {high}, {default}, "{name}", {validate}, {change})')
+
+
+SCALAR_OBJECTS = 'static uint16_t g_value;\nstatic uint32_t g_word;\nstatic uint8_t g_flag;\n'
 
 
 class IoddCLI(unittest.TestCase):
@@ -40,13 +62,14 @@ class IoddCLI(unittest.TestCase):
         self.od = OD_SOURCES['switching_sensor']
 
     def run_cli(self, *args, success=True):
-        result = subprocess.run([sys.executable, str(CLI), *map(str, args)], capture_output=True, text=True)
+        result = subprocess.run([sys.executable, str(CLI), *map(str, args)], capture_output=True,
+                                text=True)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
 
-    def write_od(self, entries, name='od.c'):
+    def write_od(self, entries, name='od.c', extra=''):
         path = Path(self.tmp.name) / name
-        path.write_text('#include "iolinki/od.h"\n'
+        path.write_text(f'#include "iolinki/od.h"\n{SCALAR_OBJECTS}{extra}'
                         f'static const iolink_od_entry_t t[] = {{{entries}}};\n')
         return path
 
@@ -55,12 +78,22 @@ class IoddCLI(unittest.TestCase):
         path.write_text(json.dumps(self.config if config is None else config))
         sources = [self.od] if od == 'default' else list(od or [])
         args = ['generate', path, '-o', self.xml]
+        if sources:
+            includes = [ROOT / 'include'] + [Path(s).parent for s in sources]
+            args += od_flags(*dict.fromkeys(includes))
         for source in sources:
             args += ['--od', source]
         return self.run_cli(*args, success=ok)
 
-    def generate_od(self, entries, config=None, ok=True):
-        return self.generate(config, od=[self.write_od(entries)], ok=ok)
+    def generate_od(self, entries, config=None, ok=True, extra=''):
+        return self.generate(config, od=[self.write_od(entries, extra=extra)], ok=ok)
+
+    def od_variables(self, source, *include_dirs, defines=()):
+        config = iodd_extract.BuildConfig(CC, TARGET,
+                                          ['-I' + str(ROOT / 'include')] +
+                                          ['-I' + str(d) for d in include_dirs] +
+                                          ['-D' + d for d in defines])
+        return iodd_extract.extract(source, config)
 
     def test_generation_inspection_and_tamper_detection(self):
         self.generate()
@@ -75,7 +108,7 @@ class IoddCLI(unittest.TestCase):
         self.run_cli('validate', self.xml, success=False)
 
     def test_duplicate_index_and_overlapping_process_bits_rejected(self):
-        entry = scalar('0x0100U')
+        entry = storage_scalar('0x0100U')
         self.generate_od(f'{entry}, {entry}', ok=False)
         self.assertFalse(self.xml.exists())
         cfg = copy.deepcopy(self.config)
@@ -118,7 +151,7 @@ class IoddCLI(unittest.TestCase):
     def test_generator_keeps_output_on_invalid_input(self):
         self.generate()
         original = self.xml.read_bytes()
-        bad = self.write_od(scalar('0x0100U', low='100U', high='10U'))
+        bad = self.write_od(storage_scalar('0x0100U', low='100U', high='10U'))
         self.run_cli('generate', Path(self.tmp.name) / 'config.json', '-o', self.xml, '--od', bad,
                      success=False)
         self.assertEqual(self.xml.read_bytes(), original)
@@ -170,7 +203,7 @@ class IoddCLI(unittest.TestCase):
         # 0x0012/0x0013/0x0018 由 IODD 生成器作为标准识别变量单独声明；应用
         # OD 现在也提供 0x0018-0x001A 标签，生成器接受但不重复输出。
         for index in ('18U', '19U', '24U'):
-            self.generate_od(scalar(index))
+            self.generate_od(storage_scalar(index))
 
     def test_generated_business_rule_requirements(self):
         for name, value in [('reference_device', '0x00'), ('switching_sensor', '0x13,0x88')]:
@@ -230,16 +263,30 @@ class IoddCLI(unittest.TestCase):
             self.assertEqual(self.xml.read_bytes(), (base / (stem + '.xml')).read_bytes(), name)
 
     def test_invalid_od_entries_rejected(self):
+        handler_uint16 = ('IOLINK_OD_HANDLER_SCALAR(0x0100U, IOLINK_OD_DT_U8, 0U, '
+                          'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "T", '
+                          'iodd_read, iodd_write, NULL, NULL)')
         cases = {
-            'range': scalar('0x0100U', low='100U', high='10U'),
-            'default': scalar('0x0100U', low='0U', high='0xFFFFU', default='70000U'),
-            'type': scalar('0x0100U', datatype='IOLINK_OD_DT_UNKNOWN'),
-            'width': ('IOLINK_OD_BYTES_STORAGE(0x0100U, IOLINK_OD_ACCESS_RW, '
-                      'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, "T", NULL, NULL)'),
+            # 常量越界由头文件断言在编译期拒绝；提取必须把编译失败如实报出。
+            'range': (storage_scalar('0x0100U', low='100U', high='10U'),
+                      'compile-time constant'),
+            'default': (storage_scalar('0x0100U', default='70000U'),
+                        'compile-time constant'),
+            # 可写字节串必须给出协议长度上限。
+            'bytes-block': ('IOLINK_OD_STORAGE_BYTES(0x0100U, g_tag, sizeof(g_tag), &g_tag_len, '
+                            'IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE, '
+                            'IOLINK_OD_STORAGE_VOLATILE, 0U, "T", NULL, NULL)',
+                            'compile-time constant'),
+            # 无方向 HANDLER 能编译，但不可能被读写，导出必须显式失败。
+            'handler-direction': (handler_uint16.replace('iodd_read, iodd_write,', 'NULL, NULL,'),
+                                  'no access direction'),
+            # 索引落在保留区。
+            'reserved-index': (storage_scalar('0x0004U'), 'compile-time constant'),
         }
-        for label, entry in cases.items():
+        for label, (entry, reason) in cases.items():
             with self.subTest(label):
-                self.generate_od(entry, ok=False)
+                result = self.generate_od(entry, ok=False)
+                self.assertIn(reason, result.stderr, label)
                 self.assertFalse(self.xml.exists(), label)
         cfg = copy.deepcopy(self.config)
         cfg['processData'][0]['in']['fields'][0]['datatype'] = 'UnknownT'
