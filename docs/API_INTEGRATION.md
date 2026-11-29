@@ -710,14 +710,16 @@ bool iolink_caps_built(const iolink_build_caps_t* caps, uint32_t mask);
 内由 `iolink_caps_resolve()` 一次性解析，因此运行期不需要再逐项判断
 `phy->xxx != NULL`。能力位**只在初始化时定义**：没有运行期覆盖接口，需要不同开关时在
 `iolink_stack_config_t` 的 `compat_flags` / `flags` 里给出并重新初始化——应答计划表
-以能力位为输入，初始化后不再重编译。四个 DeviceAccessLocks 位是例外：本库实现了
-全部四个，`isdu_locks_implemented()` 恒为全部四位，没有配置项可以裁剪。
+以能力位为输入，初始化后不再重编译。四个 DeviceAccessLocks 位没有实例级裁剪入口
+（本库实现了全部四个）；整组锁由编译期开关整体裁剪，见
+[feature-trimming.md](feature-trimming.md#compile-time-switches-retained)。
 
 实例位：`IOLINK_CAP_RX`、`_TX`、`_WAKEUP`、`_SIO_CQ`、`_TX_BUSY`、`_REQUEST_SERVICE`、
 `_PHY_FAULTS`（由 PHY vtable 探测）、`_PD_IN_CALLBACK`、`_SYSTEM_COMMAND`、`_EVENTS`、
 `_COMPAT_V10_OP`、`_COMPAT_T0_READ`、`_DS_LEGACY_SUB0`、`_REQUIRE_ISR_TX`，以及四个
 DeviceAccessLocks 位 `_LOCK_PARAM`、`_LOCK_DS`、`_LOCK_LOCAL_PARAM`、`_LOCK_LOCAL_UI`
-（合称 `IOLINK_CAP_LOCKS_ALL`）。`iolink_device_init()` 用 `IOLINK_DEVICE_INIT_ERR_PHY`
+（合称 `IOLINK_CAP_LOCKS_ALL`；`IOLINK_FEATURE_ACCESS_LOCKS=0` 时一位也不置位，
+见 [feature-trimming.md](feature-trimming.md#compile-time-switches-retained)）。`iolink_device_init()` 用 `IOLINK_DEVICE_INIT_ERR_PHY`
 拒绝三种不一致组合：`IOLINK_CAP_REQUIRE_ISR_TX` 但 PHY 没有 `request_service()`；
 `ISR`/`SMP` 档下 PHY 具备 TX 能力却没有 `request_service()`（主泵无法唤醒发送方）；
 TX FRAME 构建在 `IOLINK_PHY_FEATURE_TX_BUSY=1` 下没有 `tx_busy()`。

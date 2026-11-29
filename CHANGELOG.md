@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (compile-time ISDU trimming)
+- Four build options trim ISDU-side functionality and are registered in
+  `CMakeLists.txt` / `include/iolinki/config.h`; all default to 1, so an
+  unchanged build is byte-identical in behaviour.
+  `IOLINK_FEATURE_SYSTEM_COMMAND=0` removes the SystemCommand switch body
+  (`0x01`-`0x06`, `0x80`-`0x83`), leaving an entry that answers `FUNC_NOTAVAIL`
+  without side effects; the per-instance `IOLINK_STACK_FLAG_NO_SYSTEM_COMMAND`
+  path is unchanged at 1. `IOLINK_FEATURE_ACCESS_LOCKS=0` removes index `0x000C`
+  and every lock check (locks read 0), stops advertising `IOLINK_CAP_LOCK_*`,
+  rejects `IOLINK_OD_ACCESS_LOCK_PARAM` in OD constructors at compile time,
+  and rejects a non-zero `device_info.access_locks` at init with
+  `IOLINK_DEVICE_INIT_ERR_DEVICE_INFO_UNSUPPORTED` under
+  `IOLINK_FEATURE_VALIDATE`; it is non-conformant. `IOLINK_FEATURE_ERROR_COUNT=0`
+  removes the optional ErrorCount (`0x0020`) and the vendor error statistics
+  (`0x0040`) so both answer `IDX_NOTAVAIL`; the DLL keeps counting and
+  `iolink_dll_get_stats()` stays callable. `IOLINK_FEATURE_SIO=0` removes SIO
+  entry, wake-up detection and the FALLBACK timing path (non-conformant: no
+  wake-up answer, no return to SIO) while keeping the FALLBACK Type-0 reply.
+  See `docs/feature-trimming.md`.
+
 ### Changed (application OD and local access, version 6.0.0)
 - Replace the application entry constructors with `IOLINK_OD_STORAGE_SCALAR`,
   `IOLINK_OD_STORAGE_BOOL`, `IOLINK_OD_STORAGE_BYTES`,

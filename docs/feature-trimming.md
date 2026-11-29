@@ -23,8 +23,11 @@ source of "why did my build not behave as configured" reports.
    initialisation**: there is no runtime override, because the reply-plan table
    is compiled from them and never rebuilt. Ask for different switches through
    `iolink_stack_config_t` (`compat_flags`, `flags`) and re-initialise.
-   The four DeviceAccessLocks bits are not configurable: the library implements
-   all four, so `isdu_locks_implemented()` is always the full mask.
+   The four DeviceAccessLocks bits have no per-instance trim entry: the library
+   implements all four, and the 0x000C write path validates the reserved bits
+   against the constant `IOLINK_ACCESS_LOCKS_IMPLEMENTED`. They are removed
+   wholesale by the compile-time `IOLINK_FEATURE_ACCESS_LOCKS=0` (see below),
+   which advertises none of them.
    Hardware bits (RX/TX, wake-up, SIO C/Q, `request_service`) come from the
    vtable only. A capability the image was not built with is masked out
    (the bit reads 0) instead of failing init; the reachable init checks are
@@ -43,7 +46,10 @@ source of "why did my build not behave as configured" reports.
 | `IOLINK_ISR_RX_MODE` / `IOLINK_ISR_TX_MODE` | BYTE/BYTE | FRAME transports: different PHY vtable and ISR buffering |
 | `IOLINK_PHY_FEATURE_TX_BUSY` | 0 | TX-FRAME line-state hook (two vs three PD-in slots, so the main pump still has a slot to fill) |
 | `IOLINK_PHY_FEATURE_ISR_TX_ONLY` | 0 | 只提供 `IOLINK_STACK_FLAG_REQUIRE_ISR_TX` 的构建期默认值；实际作用点是该运行期位 |
-| `IOLINK_FEATURE_SYSTEM_COMMAND` | 1 | 只提供 `IOLINK_CAP_SYSTEM_COMMAND` 的构建期默认值；实例可用 `iolink_stack_config_t::flags` 关闭 |
+| `IOLINK_FEATURE_SYSTEM_COMMAND` | 1 | 0 removes the whole command switch (`0x01`-`0x06`, `0x80`-`0x83`) and its helpers (`isdu_system_reset`, `isdu_system_ds`, the reset/DS-upload helpers); index `0x0002` then answers `FUNC_NOTAVAIL` for every value without side effects. The build-profile bit `IOLINK_CAP_SYSTEM_COMMAND` and its per-instance `IOLINK_STACK_FLAG_NO_SYSTEM_COMMAND` override still exist at 1, so the runtime rejection path is unchanged |
+| `IOLINK_FEATURE_ACCESS_LOCKS` | 1 | 0 removes index `0x000C` (table entry, reader/writer, reset-time lock restore) and every lock check reads 0, so no Parameter/DS/local lock can fire. `IOLINK_CAP_LOCK_*` is not advertised and an OD entry declaring `IOLINK_OD_ACCESS_LOCK_PARAM` fails to compile. **Non-conformant** (Table B.8 lists `0x000C`); Data Storage locks do not exist in that build. A non-zero `device_info.access_locks` is rejected at init with `IOLINK_DEVICE_INIT_ERR_DEVICE_INFO_UNSUPPORTED` when `IOLINK_FEATURE_VALIDATE` is on, instead of becoming a lock the master can neither see nor clear |
+| `IOLINK_FEATURE_ERROR_COUNT` | 1 | 0 removes the optional ErrorCount (`0x0020`) and the vendor error statistics (`0x0040`, the same DLL counters); both answer `IDX_NOTAVAIL`. The DLL keeps counting and `iolink_dll_get_stats()` stays compiled and callable. **Conformant** (the spec marks `0x0020` optional). The probe's −504 B `.text` is not a general saving: most of it is `iolink_dll_get_stats()` losing its only in-image callers and being dropped by `--gc-sections`. With an application that calls `iolink_dll_get_stats()` itself the measured saving is −236 B `.text` / −140 B `.rodata` |
+| `IOLINK_FEATURE_SIO` | 1 | 0 removes SIO entry and wake-up detection, the T_WU/T_DSIO/T_FBD timers, the FALLBACK T_FBD load and the `STATE_FALLBACK` transition. The FALLBACK Type-0 reply is kept. **Non-conformant**: the device cannot answer a wake-up and does not return to SIO |
 | `IOLINK_CONCURRENCY` | ISR | SINGLE / SMP synchronisation primitives |
 | `IOLINK_STATS_MODE` | `IOLINK_STATS_SHARED` | `IOLINK_STATS_SPLIT`: per-context counter sets. `iolink_dll_shared_t` grows by 12 B (three `uint32_t`), while `sizeof(iolink_device_ctx_t)` grows by 8 B because existing padding absorbs the rest (host and Cortex-M0+ layouts; see `tests/test_ctx_sizes.c`) |
 
@@ -82,7 +88,7 @@ individual `IOLINK_FEATURE_*` switches are still compiled by their probes.
 | `IOLINK_CAP_DS_LEGACY_SUB0` | `compat_defaults` | `stack.compat_flags` |
 | event timing | build profile | `stack.event_min_appear_ms` / `_repeat_ms` (0 = build default) |
 | timing enforcement | build profile | `stack.timing_enforce` (`DEFAULT` = build profile) |
-| access locks | manifest | fixed: all four are implemented |
+| access locks | build profile | all four are implemented; `IOLINK_FEATURE_ACCESS_LOCKS=0` removes the subsystem and advertises none |
 
 All of them are resolved once per instance by `iolink_caps_resolve()`; no
 compile-time switch selects a behaviour.
@@ -101,6 +107,10 @@ both default to 0, which means "no periodic wake":
 | --- | --- |
 | `-DIOLINK_FEATURE_DATA_STORAGE=OFF` | Structural removal of DS (link-time contract) |
 | `-DIOLINK_FEATURE_EVENTS=OFF` | Structural removal of the event engine (link-time contract) |
+| `-DIOLINK_FEATURE_SYSTEM_COMMAND=OFF` | Removes the SystemCommand switch body; `0x0002` answers `FUNC_NOTAVAIL` |
+| `-DIOLINK_FEATURE_ACCESS_LOCKS=OFF` | Removes `0x000C` and all lock enforcement (non-conformant) |
+| `-DIOLINK_FEATURE_ERROR_COUNT=OFF` | Removes `0x0020` and `0x0040`; the DLL keeps counting |
+| `-DIOLINK_FEATURE_SIO=OFF` | Removes SIO entry, wake-up detection and the FALLBACK timing path (non-conformant) |
 | `-DIOLINK_ISR_RX_MODE=...` / `-DIOLINK_ISR_TX_MODE=...` | Transport granularity (CMake cache variables; exported to consumers because they change struct layout) |
 | `-DIOLINK_CONCURRENCY=...` | ISR / SINGLE / SMP |
 | `-DIOLINK_STATS_MODE=...` | `IOLINK_STATS_SHARED` / `IOLINK_STATS_SPLIT` |
@@ -143,12 +153,17 @@ the context (see the Memory budget section in docs/PORTING.md).
   contains the three standard tags; an empty `Index_List` is only available by
   omitting `IOLINK_FEATURE_DATA_STORAGE` entirely, which has the same
   non-conformance caveat.
-- `SystemCommand` (index `0x0002`) is conditional (Table B.8, B.2.2) and is now
-  a runtime capability. Disabling it is conformant only when no conveyed
+- `SystemCommand` (index `0x0002`) is conditional (Table B.8, B.2.2) and is both
+  a runtime capability and a compile-time switch. Disabling it — per instance
+  through `stack.flags`, or per image through
+  `IOLINK_FEATURE_SYSTEM_COMMAND=0` — is conformant only when no conveyed
   functionality requires it: block parameterization needs `0x01`-`0x06` (all or
   none), and a non-empty DS `Index_List` requires `0x05`
   (ParamDownloadStore). `Device reset` and `Restore factory settings` are
   optional and `Application reset` is highly recommended (H), not mandatory.
+- `IOLINK_FEATURE_ACCESS_LOCKS=0` and `IOLINK_FEATURE_SIO=0` are non-conformant
+  trims: Table B.8 lists `0x000C`, and a device that neither answers a wake-up
+  nor returns to SIO does not implement the SDCI state machine of 1.1.5.
 - `IOLINK_PHY_FEATURE_*` macros that became runtime bits are no-ops; the PHY
   vtable is the source of truth.
 - Verification: structural configurations are built by

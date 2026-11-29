@@ -116,12 +116,12 @@ document by case ID, test file or test function.
 | 0x0002 | SystemCommand (0x01-0x06, 0x80-0x83; 0x84-0x9F reserved and rejected) | PASS | `test_system_commands`, `test_isdu`, `test_isdu_wire` |
 | 0x0003 | DataStorageIndex — sub 0 concatenated record (read-only); sub 01 DS_Command, 02 State_Property, 03 Size (UInt32), 04 Parameter_Checksum (UInt32), 05 Index_List. The pre-V1.1 whole-image sub 0 exists only under `IOLINK_CAP_DS_LEGACY_SUB0` | PASS | `test_ds`, `test_isdu`, `test_system_commands` |
 | 0x0004-0x000B | Reserved (VendorID/DeviceID are DPP1) | PASS | `test_vendor_device_id_indices_reserved` |
-| 0x000C | DeviceAccessLocks (RecordT; only subindex 0 is accessible, B.2.4) | PASS | `test_ident_indices`, `test_ds`, `test_spec_conformance`, `test_isdu` |
+| 0x000C | DeviceAccessLocks (RecordT; only subindex 0 is accessible, B.2.4). Dropped by `IOLINK_FEATURE_ACCESS_LOCKS=0`, which is a non-conformant build | PASS | `test_ident_indices`, `test_ds`, `test_spec_conformance`, `test_isdu` |
 | 0x000D | ProfileCharacteristic (ArrayT of UIntegerT16, profile-conditional; subindex 0/1) | PASS | `test_ident_indices`, `test_isdu` |
 | 0x0010-0x0017 | Identification strings | PASS | `test_ident_indices`, `test_spec_conformance` |
 | 0x0018-0x001A | Application/Function/Location tags (optional / profile-conditional; enters the DS set only when the application declares it) | PASS | `test_isdu`, `test_system_commands` |
 | 0x001B | ProductURI (conditional) | PASS | `test_product_uri_index` |
-| 0x0020 | ErrorCount (optional) | PASS | `test_error_count_index` |
+| 0x0020 | ErrorCount (optional; build-optional through `IOLINK_FEATURE_ERROR_COUNT=0`) | PASS | `test_error_count_index` |
 | 0x0024 | DeviceStatus (Table B.13: 0..4) | PASS | `test_isdu`, `test_events` |
 | 0x0025 | DetailedDeviceStatus (ArrayT of 3-octet entries, subindex 0..n; Error/Warning only, B.2.22) | PASS | `test_isdu` |
 | 0x0028 | ProcessDataInput (last valid PD-in) | PASS | `test_process_data_input_returns_pd`, `test_isdu` |
