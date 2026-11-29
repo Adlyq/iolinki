@@ -68,6 +68,41 @@ static int read_object(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex,
     return isdu_collect_response(ctx, out, out_len);
 }
 
+/* 设备 API 的 NOT_HANDLED 只表示"缺索引"，wrapper 负责把它迁回 0x11；
+ * 已存在对象上的其它正码必须原样返回，不能被压成同一个码。 */
+static void test_conformance_param_wrapper_error_codes(void** state)
+{
+    (void) state;
+    conformance_device_t app;
+    uint8_t buf[8] = {0U};
+    size_t len = sizeof(buf);
+    const uint16_t missing_index = 0x7FFFU;
+
+    assert_int_equal(
+        conformance_device_init(&app, conformance_profile_get(CONFORMANCE_PROFILE_FULL),
+                                &k_noop_phy, NULL),
+        0);
+
+    /* 不存在的索引：迁移前契约是 IDX_NOT_AVAIL（0x11）。 */
+    assert_int_equal(conformance_device_read_param(&app, missing_index, 0U, buf, &len),
+                     IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+    assert_int_equal(conformance_device_write_param(&app, missing_index, 0U, buf, 1U),
+                     IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+
+    /* 已存在对象的越界子索引：0x12，不是 0x11。 */
+    len = sizeof(buf);
+    const int sub_result =
+        conformance_device_read_param(&app, CONFORMANCE_CONFIG2_INDEX, 1U, buf, &len);
+    assert_int_equal(sub_result, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
+    assert_int_not_equal(sub_result, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+
+    /* 已存在对象的长度错误：0x34，同样不被误映射。 */
+    const int len_result =
+        conformance_device_write_param(&app, CONFORMANCE_CONFIG1_INDEX, 0U, buf, 0U);
+    assert_int_equal(len_result, IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
+    assert_int_not_equal(len_result, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+}
+
 /* 0155/0316/0317/0318：应用层复位观测钩子。 */
 static void test_conformance_reset_observation(void** state)
 {
@@ -433,6 +468,8 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup_teardown(test_conformance_full_profile, test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_conformance_param_wrapper_error_codes, test_setup,
+                                        test_teardown),
         cmocka_unit_test_setup_teardown(test_conformance_0146_illegal_download, test_setup,
                                         test_teardown),
         cmocka_unit_test_setup_teardown(test_conformance_pdout_only_profile, test_setup,
