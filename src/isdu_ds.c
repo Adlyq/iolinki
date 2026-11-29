@@ -262,19 +262,28 @@ static void isdu_handle_system_command_index(iolink_isdu_ctx_t* ctx)
  */
 static bool isdu_entry_allowed(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry)
 {
+    /* 方向必须走 od_entry_access()：应用 HANDLER 表项的 access 只承载锁
+       策略，方向由 callbacks 推导，直接读 entry->access 会把它们全部当成
+       无方向而拒绝。 */
+    const uint8_t access = od_entry_access(entry);
+
     if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_WRITE) {
-        if ((entry->access & IOLINK_OD_ACCESS_WRITE) == 0U) {
+        if ((access & IOLINK_OD_ACCESS_WRITE) == 0U) {
             isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
             return false;
         }
         /* B.2.4：Parameter（写）访问锁保护所有标记了 LOCK_PARAM 的对象。 */
-        if (((entry->access & IOLINK_OD_ACCESS_LOCK_PARAM) != 0U) &&
+        if (((access & IOLINK_OD_ACCESS_LOCK_PARAM) != 0U) &&
             ((isdu_access_locks(ctx) & IOLINK_LOCK_PARAM) != 0U)) {
             isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
             return false;
         }
     }
-    else if ((entry->access & IOLINK_OD_ACCESS_READ) == 0U) {
+    /* 值核心（iolink_od_read_value/iolink_od_write_value）也会检查方向。
+       两处都拒绝同一方向，且都用 0x23 应答：这是刻意的双重保险，不是
+       冗余——ISDU 层还覆盖不经过值核心的内建处理器，值核心则保护非 ISDU
+       的调用者。删除其中任一处都会缩小覆盖面。 */
+    else if ((access & IOLINK_OD_ACCESS_READ) == 0U) {
         isdu_respond_error(ctx, IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
         return false;
     }
