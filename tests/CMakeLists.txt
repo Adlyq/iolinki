@@ -124,6 +124,48 @@ if(Python3_FOUND)
                      --cc ${CMAKE_C_COMPILER})
 endif()
 
+# Fixture over the same sources with extra compile definitions. Feature-trimmed
+# builds need their own library because the full suite (and its helpers) assert
+# the presence of the objects the switch removes.
+function(iolink_trim_fixture name)
+    add_library(${name} STATIC ${IOLINK_SOURCES})
+    target_include_directories(${name} PUBLIC ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(${name} PUBLIC ${ARGN})
+endfunction()
+
+# Minimal profile: every structural feature switch off, SINGLE concurrency and
+# the smallest capacities (tools/matrix_configs.sh host_minimal). The full suite
+# cannot run here, so this row registers exactly one contract test, which pins
+# what a master still sees: init, STARTUP -> OPERATE, app OD read/write, PD
+# exchange, and a spec error for each object the build removed.
+if(NOT IOLINK_FEATURE_DATA_STORAGE AND NOT IOLINK_FEATURE_EVENTS
+   AND NOT IOLINK_FEATURE_VALIDATE AND NOT IOLINK_FEATURE_SYSTEM_COMMAND
+   AND NOT IOLINK_FEATURE_SIO AND NOT IOLINK_FEATURE_ACCESS_LOCKS
+   AND NOT IOLINK_FEATURE_ERROR_COUNT)
+    message(STATUS "Minimal-profile build: registering the minimal-profile contract only")
+    iolink_trim_fixture(iolink_minimal_profile_fixture
+        IOLINK_FEATURE_DATA_STORAGE=0 IOLINK_FEATURE_EVENTS=0
+        IOLINK_FEATURE_VALIDATE=0 IOLINK_FEATURE_SYSTEM_COMMAND=0
+        IOLINK_FEATURE_SIO=0 IOLINK_FEATURE_ACCESS_LOCKS=0
+        IOLINK_FEATURE_ERROR_COUNT=0)
+    # Cancel the row's values before selecting this profile's own: a matrix row
+    # passes the capacities through CMAKE_C_FLAGS, which lands before target
+    # compile options, and a second -D with a different value would be a
+    # -Werror macro-redefined.
+    target_compile_options(iolink_minimal_profile_fixture PUBLIC
+        -UIOLINK_CONCURRENCY -DIOLINK_CONCURRENCY=IOLINK_CONCURRENCY_SINGLE
+        -UIOLINK_ISDU_BUFFER_SIZE -DIOLINK_ISDU_BUFFER_SIZE=64
+        -UIOLINK_PD_IN_MAX_SIZE -DIOLINK_PD_IN_MAX_SIZE=8
+        -UIOLINK_PD_OUT_MAX_SIZE -DIOLINK_PD_OUT_MAX_SIZE=8
+        -UIOLINK_MBX_SLOTS -DIOLINK_MBX_SLOTS=2
+        -UIOLINK_REPLY_PLAN_SLOTS -DIOLINK_REPLY_PLAN_SLOTS=40)
+    iolink_test(NAME test_minimal_profile
+        SOURCES test_minimal_profile.c
+        LIBS iolink_minimal_profile_fixture
+        CMOCKA NO_HELPERS)
+    return()
+endif()
+
 # The full suite exercises the untrimmed stack, but the switches still change
 # what a master observes. Keep one contract test so "compiles" is not mistaken
 # for "behaves".
@@ -383,11 +425,7 @@ iolink_test(NAME test_reentrant_device SOURCES test_reentrant_device.c CMOCKA)
 
 # ISDU 裁剪开关（SystemCommand / DeviceAccessLocks / ErrorCount）：完整套件
 # 断言这些对象存在，所以每个 0 档都要有自己的夹具构建和契约测试。
-function(iolink_trim_fixture name)
-    add_library(${name} STATIC ${IOLINK_SOURCES})
-    target_include_directories(${name} PUBLIC ${CMAKE_SOURCE_DIR}/include)
-    target_compile_definitions(${name} PUBLIC ${ARGN})
-endfunction()
+# （iolink_trim_fixture() 定义在文件上方，最小档夹具也用它。）
 iolink_trim_fixture(iolink_no_system_command_fixture
     IOLINK_FEATURE_SYSTEM_COMMAND=0)
 iolink_test(NAME test_trim_no_system_command
