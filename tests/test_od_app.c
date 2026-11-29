@@ -1041,14 +1041,14 @@ static void test_od_restore_value_paths(void** state)
     assert_int_equal(iolink_od_restore_value(&ctx, &entries[0], 0U, wire, 1U).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
 
-    /* 内建处理器与无效上下文：恢复路径不处理。 */
+    /* WO 的内建表项：普通读被方向检查拒绝，恢复路径不处理内建处理器。 */
     const iolink_od_entry_t* builtin = iolink_od_find(NULL, IOLINK_IDX_SYSTEM_COMMAND, 0U);
     assert_non_null(builtin);
     assert_int_equal(iolink_od_restore_value(&ctx, builtin, 0U, wire, 1U).code,
                      IOLINK_RESULT_NOT_HANDLED);
     assert_int_equal(
         iolink_od_read_value(&ctx, builtin, 0U, string_buffer, sizeof(string_buffer)).code,
-        IOLINK_RESULT_NOT_HANDLED);
+        IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
 
     /* TAG 恢复走标签存储，不经过 hook。 */
     const iolink_od_entry_t* tag =
@@ -1062,7 +1062,7 @@ static void test_od_restore_value_paths(void** state)
     assert_int_equal(g_restore_hooks, 0U);
 }
 
-/* STORAGE 后端的防御分支：空指针、缺失长度、截断、无效 datatype。 */
+/* STORAGE 后端的防御分支：空指针、缺失长度、当前长度超界、无效 datatype。 */
 static void test_od_storage_backend_edges(void** state)
 {
     (void) state;
@@ -1088,6 +1088,7 @@ static void test_od_storage_backend_edges(void** state)
          .backend = IOLINK_OD_BACKEND_STORAGE,
          .u.storage = {.value = block, .str_len = NULL},
          .block_len = sizeof(block),
+         .capacity = sizeof(block),
          .name = "NoLength"},
         {.index = 0x0222U,
          .datatype = IOLINK_OD_DT_OCTET_STRING,
@@ -1098,7 +1099,8 @@ static void test_od_storage_backend_edges(void** state)
          .backend = IOLINK_OD_BACKEND_STORAGE,
          .u.storage = {.value = block, .str_len = &block_len},
          .block_len = sizeof(block),
-         .name = "Clamped"},
+         .capacity = sizeof(block),
+         .name = "CurrentLen"},
         {.index = 0x0223U,
          .datatype = 0xFFU,
          .access = IOLINK_OD_ACCESS_RW,
@@ -1125,16 +1127,63 @@ static void test_od_storage_backend_edges(void** state)
     assert_int_equal(iolink_od_restore_value(&ctx, &entries[1], 0U, wire, 1U).code,
                      IOLINK_RESULT_INVALID);
 
-    /* 长度变量超过 block_len：读取按 block_len 截断，容量不足报 0x33。 */
-    const iolink_result_t clamped = iolink_od_read_value(&ctx, &entries[2], 0U, out, sizeof(out));
-    assert_int_equal(clamped.len, 4U);
-    assert_memory_equal(out, block, 4U);
+    /* 当前长度 8 超过 block_len 与 capacity：读取显式失败，不截断、不写输出、
+     * 不改长度元数据。 */
+    block_len = 8U;
+    (void) memset(out, 0xA5, sizeof(out));
+    assert_int_equal(iolink_od_read_value(&ctx, &entries[2], 0U, out, sizeof(out)).code,
+                     IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    for (size_t i = 0U; i < sizeof(out); i++) {
+        assert_int_equal(out[i], 0xA5U);
+    }
+    assert_int_equal(block_len, 8U);
+
+    /* 长度合法后读边界：容量足够成功，输出不足拒绝。 */
+    block_len = (uint8_t) sizeof(block);
+    const iolink_result_t full = iolink_od_read_value(&ctx, &entries[2], 0U, out, sizeof(out));
+    assert_int_equal(full.code, 0);
+    assert_int_equal(full.len, 4U);
+    assert_memory_equal(out, block, sizeof(block));
     assert_int_equal(iolink_od_read_value(&ctx, &entries[2], 0U, out, 2U).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
-    const uint8_t too_long[5] = {0U};
+
+    /* 输入超过 capacity 或 block_len：写入与恢复都不越过缓冲。 */
+    const uint8_t too_long[5] = {0x11U, 0x22U, 0x33U, 0x44U, 0x55U};
+    const uint8_t block_before[4] = {1U, 2U, 3U, 4U};
     assert_int_equal(
         iolink_od_restore_value(&ctx, &entries[2], 0U, too_long, sizeof(too_long)).code,
         IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    assert_int_equal(iolink_od_write_value(&ctx, &entries[2], 0U, too_long, sizeof(too_long)).code,
+                     IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    assert_memory_equal(block, block_before, sizeof(block_before));
+    assert_int_equal(block_len, (uint8_t) sizeof(block));
+
+    /* 空串：capacity 与 block_len 都非零时写入长度为 0 合法。 */
+    const iolink_result_t empty =
+        iolink_od_write_value(&ctx, &entries[2], 0U, TEST_NULL(const uint8_t*), 0U);
+    assert_int_equal(empty.code, 0);
+    assert_int_equal(block_len, 0U);
+
+    /* len 超过 capacity 但仍不超过 block_len：手工构造的描述同样不被接受，
+     * 且不更新缓冲、不更新长度、不触发 on_change。 */
+    block_len = 0U;
+    (void) memcpy(block, block_before, sizeof(block));
+    iolink_od_entry_t oversized = entries[2];
+    oversized.block_len = 8U;
+    oversized.capacity = sizeof(block);
+    oversized.on_change = counting_change;
+    iolink_od_app_t oversized_app = {.entries = &oversized, .count = 1U};
+    iolink_od_ctx_t oversized_ctx = {.app = &oversized_app, .self_ref = &cell};
+    const uint8_t six[6] = {0xA1U, 0xA2U, 0xA3U, 0xA4U, 0xA5U, 0xA6U};
+
+    g_write_hook_calls = 0;
+    assert_int_equal(iolink_od_write_value(&oversized_ctx, &oversized, 0U, six, sizeof(six)).code,
+                     IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    assert_int_equal(iolink_od_restore_value(&oversized_ctx, &oversized, 0U, six, sizeof(six)).code,
+                     IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    assert_memory_equal(block, block_before, sizeof(block_before));
+    assert_int_equal(block_len, 0U);
+    assert_int_equal(g_write_hook_calls, 0);
 
     /* 无效 datatype：读取与恢复都拒绝。 */
     assert_int_equal(iolink_od_read_value(&ctx, &entries[3], 0U, out, sizeof(out)).code,
