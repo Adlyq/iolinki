@@ -1637,6 +1637,49 @@ static void test_ds_unbound_context_rejects_without_side_effects(void** state)
     ds.state = IOLINK_DS_STATE_DOWNLOAD_REQ;
     iolink_ds_process(&ds);
     assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOAD_REQ);
+
+    /* abort 不得写 state / 暂存长度 / download_invalid。 */
+    ds.state = IOLINK_DS_STATE_DOWNLOADING;
+    ds.image_len = 0xA5A5U;
+    ds.download_invalid = true;
+    assert_true(iolink_ds_abort(&ds) < 0);
+    assert_int_equal(ds.state, IOLINK_DS_STATE_DOWNLOADING);
+    assert_int_equal(ds.image_len, 0xA5A5U);
+    assert_true(ds.download_invalid);
+
+    /* access locks 入口（头文件里的 inline）同样不得写锁/上传事件状态。 */
+    ds.access_locks = 0x1234U;
+    ds.upload_event_pending = true;
+    ds.upload_held = false;
+    iolink_ds_apply_access_locks(&ds, 0xFFFFU);
+    assert_int_equal(ds.access_locks, 0x1234U);
+    assert_true(ds.upload_event_pending);
+    assert_false(ds.upload_held);
+
+    /* 暂存参数不是"未进入下载"而是"未绑定"：返回非成功。 */
+    static const uint8_t staged[2] = {0xAAU, 0x55U};
+    assert_false(iolink_result_succeeded(
+        iolink_ds_stage_param(&ds, IOLINK_IDX_APPLICATION_TAG, 0U, staged, sizeof staged)));
+    assert_int_equal(ds.image_len, 0xA5A5U);
+
+    /* 借用视图不得暴露。 */
+    size_t len = 123U;
+    assert_null(iolink_ds_get_image(&ds, &len));
+    assert_int_equal(len, 0U);
+
+    /* 集合枚举在未绑定时为空。 */
+    assert_int_equal(iolink_ds_param_count(&ds), 0U);
+    assert_null(iolink_ds_param_entry(&ds, 0U));
+
+    /* 复位/建镜像/刷新在写 image_valid 之前就被拒绝。 */
+    ds.image_valid = true;
+    assert_true(iolink_ds_factory_reset(&ds) < 0);
+    assert_true(ds.image_valid);
+    assert_true(iolink_ds_build_image(&ds) < 0);
+    assert_true(ds.image_valid);
+    iolink_ds_refresh(&ds);
+    assert_true(ds.image_valid);
+    assert_int_equal(ds.image_len, 0xA5A5U);
 }
 
 int main(void)

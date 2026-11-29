@@ -361,7 +361,8 @@ int iolink_ds_serialize(iolink_ds_ctx_t* ctx, uint8_t* IOLINK_NULLABLE out, size
 
 int iolink_ds_build_image(iolink_ds_ctx_t* ctx)
 {
-    if (ctx == NULL) {
+    /* 门控必须在最前：未绑定时下面的 `image_valid = false` 本身就是副作用。 */
+    if (!ds_has_binding(ctx)) {
         return -1;
     }
     if (ctx->image != NULL) {
@@ -375,7 +376,8 @@ int iolink_ds_build_image(iolink_ds_ctx_t* ctx)
 
 void iolink_ds_refresh(iolink_ds_ctx_t* ctx)
 {
-    if (ctx == NULL) {
+    /* 门控必须在最前：两条路径都会写 `image_valid`。 */
+    if (!ds_has_binding(ctx)) {
         return;
     }
     if ((ctx->image != NULL) && (ctx->image_size > 0U)) {
@@ -400,7 +402,9 @@ static bool ds_param_known(const iolink_ds_ctx_t* ctx, uint16_t index, uint8_t s
 
 int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
 {
-    if (ctx == NULL) {
+    /* 门控必须在最前：复位会无条件 abort（写 state/暂存/download_invalid）
+     * 并清 `image_valid`，未绑定时这些都不得发生。 */
+    if (!ds_has_binding(ctx)) {
         return -1;
     }
     /* 复位优先于任何在途传输：`iolink_ds_abort()` 回到 IDLE、丢弃暂存下载
@@ -566,7 +570,11 @@ int iolink_ds_apply_image(iolink_ds_ctx_t* ctx, const uint8_t* data, size_t len)
 const uint8_t* IOLINK_NULLABLE iolink_ds_get_image(iolink_ds_ctx_t* ctx,
                                                    size_t* IOLINK_NULLABLE out_len)
 {
-    if (ctx == NULL) {
+    if (!ds_has_binding(ctx)) {
+        /* 未绑定：不暴露借用视图，也不通过 build_image 写元数据。 */
+        if (out_len != NULL) {
+            *out_len = 0U;
+        }
         return NULL;
     }
     if (ctx->image == NULL) {
@@ -657,7 +665,8 @@ void iolink_ds_process(iolink_ds_ctx_t* ctx)
 
 int iolink_ds_abort(iolink_ds_ctx_t* ctx)
 {
-    if (ctx == NULL) {
+    /* 门控必须在写 state/暂存/download_invalid 之前。 */
+    if (!ds_has_binding(ctx)) {
         return -1;
     }
 
@@ -867,6 +876,10 @@ bool iolink_ds_downloading(const iolink_ds_ctx_t* ctx)
 iolink_result_t iolink_ds_stage_param(iolink_ds_ctx_t* ctx, uint16_t index, uint8_t subindex,
                                       const uint8_t* data, size_t len)
 {
+    if (!ds_has_binding(ctx)) {
+        /* 未绑定：`state` 本来就不该是 DOWNLOADING，拒绝不产生副作用。 */
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
     if (!iolink_ds_downloading(ctx)) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
@@ -954,7 +967,8 @@ uint32_t iolink_ds_checksum(const iolink_ds_ctx_t* ctx)
 
 size_t iolink_ds_param_count(const iolink_ds_ctx_t* ctx)
 {
-    if (ctx == NULL) {
+    if (!ds_has_binding(ctx)) {
+        /* 未绑定：没有可枚举的参数集。 */
         return 0U;
     }
     return ds_entry_count(ctx, IOLINK_OD_STORAGE_DS);
@@ -962,7 +976,10 @@ size_t iolink_ds_param_count(const iolink_ds_ctx_t* ctx)
 
 const iolink_od_entry_t* IOLINK_NULLABLE iolink_ds_param_entry(const iolink_ds_ctx_t* ctx, size_t i)
 {
-    if ((ctx == NULL) || (i >= ds_entry_count(ctx, IOLINK_OD_STORAGE_DS))) {
+    if (!ds_has_binding(ctx)) {
+        return NULL;
+    }
+    if (i >= ds_entry_count(ctx, IOLINK_OD_STORAGE_DS)) {
         return NULL;
     }
     return ds_entry_at(ctx, i, IOLINK_OD_STORAGE_DS);

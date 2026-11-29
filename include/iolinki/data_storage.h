@@ -113,13 +113,15 @@ typedef struct iolink_ds_ctx
  * - 解除锁定时，被扣住的事件在本次调用中转为待发布（`upload_event_pending`），
  *   由设备泵在 ISDU 空闲后发布。
  *
- * @param ctx DS 上下文；为 NULL 时本函数无操作
+ * @param ctx DS 上下文；为 NULL 或未绑定（`self_ref == NULL`）时本函数无操作
  * @param access_locks 当前 DeviceAccessLocks 值
  */
 static inline void iolink_ds_apply_access_locks(iolink_ds_ctx_t* IOLINK_NULLABLE ctx,
                                                 uint16_t access_locks)
 {
-    if (ctx == NULL) {
+    /* 未绑定（未初始化或绑定缺失）时也什么都不写：锁值与上传事件状态都
+     * 属于运行期状态，不能在失活上下文上产生。 */
+    if ((ctx == NULL) || (ctx->self_ref == NULL)) {
         return;
     }
     ctx->access_locks = access_locks;
@@ -193,7 +195,7 @@ int iolink_ds_serialize(iolink_ds_ctx_t* ctx, uint8_t* IOLINK_NULLABLE out, size
  * @ref iolink_ds_ctx_t::current_checksum，用于 Data_Storage_Size /
  * Parameter_Checksum 的读取。
  *
- * @param ctx DS 上下文
+ * @param ctx DS 上下文；未绑定时不写任何状态
  */
 void iolink_ds_refresh(iolink_ds_ctx_t* ctx);
 
@@ -252,7 +254,7 @@ void iolink_ds_check(iolink_ds_ctx_t* ctx, uint32_t master_checksum);
  * @brief 中止任何进行中的 DS 上传/下载并返回空闲状态。
  *
  * @param ctx DS 上下文
- * @return int 成功时返回 0
+ * @return int 成功时返回 0；未绑定（未初始化或绑定缺失）时返回负值且不改状态
  */
 int iolink_ds_abort(iolink_ds_ctx_t* ctx);
 
@@ -306,7 +308,8 @@ bool iolink_ds_downloading(const iolink_ds_ctx_t* ctx);
  * @param data     参数值字节
  * @param len      @p data 的长度（字节）
  * @return 结果模型：成功 `{0, 0}`；未处于下载状态
- *         ::IOLINK_RESULT_NOT_HANDLED；值长度超长以正 0x33 返回。
+ *         ::IOLINK_RESULT_NOT_HANDLED；未绑定（未初始化或绑定缺失）
+ *         ::IOLINK_RESULT_INVALID；值长度超长以正 0x33 返回。
  */
 iolink_result_t iolink_ds_stage_param(iolink_ds_ctx_t* ctx, uint16_t index, uint8_t subindex,
                                       const uint8_t* data, size_t len);
@@ -318,7 +321,7 @@ iolink_result_t iolink_ds_stage_param(iolink_ds_ctx_t* ctx, uint16_t index, uint
  * 到 @ref iolink_ds_ctx_t::image 中。同时更新 @ref iolink_ds_ctx_t::current_checksum。
  *
  * @param ctx DS 上下文
- * @return int 构建的映像字节数 (>= 0)，出错时返回负值。
+ * @return int 构建的映像字节数 (>= 0)，出错或未绑定时返回负值。
  */
 int iolink_ds_build_image(iolink_ds_ctx_t* ctx);
 
@@ -343,7 +346,8 @@ int iolink_ds_apply_image(iolink_ds_ctx_t* ctx, const uint8_t* data, size_t len)
  *
  * @param ctx DS 上下文
  * @param out_len [out] 接收映像长度（字节）；可传 NULL 表示不需要该值
- * @return const uint8_t* 指向映像缓冲区的指针，出错时返回 NULL。
+ * @return const uint8_t* 指向映像缓冲区的指针，出错或未绑定时返回 NULL
+ *         （此时 @p out_len 置 0）。
  */
 const uint8_t* IOLINK_NULLABLE iolink_ds_get_image(iolink_ds_ctx_t* ctx,
                                                    size_t* IOLINK_NULLABLE out_len);
@@ -377,7 +381,8 @@ const uint8_t* IOLINK_NULLABLE iolink_ds_get_image(iolink_ds_ctx_t* ctx,
  * 负值是内部错误）；0 表示全部成功。
  *
  * @param ctx DS 上下文
- * @return int 0 成功；否则是第一个编码/写入失败的代码。
+ * @return int 0 成功；否则是第一个编码/写入失败的代码。未绑定时返回负值且
+ *         不改任何状态。
  */
 int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx);
 
@@ -417,7 +422,7 @@ uint32_t iolink_ds_checksum(const iolink_ds_ctx_t* ctx);
  * storage 为 DS 的项按表序追加。
  *
  * @param ctx DS 上下文
- * @return size_t 表项数量。
+ * @return size_t 表项数量；未绑定时返回 0。
  */
 size_t iolink_ds_param_count(const iolink_ds_ctx_t* ctx);
 
