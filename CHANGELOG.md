@@ -2387,6 +2387,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/security/CRA.md` (quality-gate flags, coverage/MISRA policy, release
   artifacts and links, test file names, supported branch).
 
+### Changed (size check is informational)
+- `tools/size_matrix.py --check` reports every measurement above its baseline
+  tolerance as `WARN` and exits 0, so a size overrun no longer fails
+  `./tools/gates.sh perf`. A stale baseline and a non-zero `.data`
+  (initialised global) still fail, and `--selftest` still proves an overrun is
+  detected.
+
 ## [2.2.0] - 2026-10-17
 
 ### Changed
