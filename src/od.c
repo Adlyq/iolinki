@@ -973,11 +973,24 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
 
 #if IOLINK_FEATURE_VALIDATE
 
+/**
+ * @brief Table B.8 的保留索引区间与保留值。
+ *
+ * 标准表不为它们建表项，应用表占用只会让表项不可达；显式判断是为了给出
+ * 明确的诊断，而不是依赖查表落空后在运行期返回 `IDX_NOT_AVAIL`。
+ */
+static bool od_index_is_reserved(uint16_t index)
+{
+    return ((index >= 0x0004U) && (index <= 0x000BU)) ||
+           ((index >= 0x001CU) && (index <= 0x001FU)) || (index == 0x00FFU);
+}
+
 /** @brief 单个应用表项的自检；返回 0 或第一个问题。 */
 static int od_validate_entry(const iolink_od_entry_t* entry)
 {
     const uint8_t access = od_entry_access(entry);
     const bool writable = (access & IOLINK_OD_ACCESS_WRITE) != 0U;
+    const bool trigger = (entry->write_semantics == (uint8_t) IOLINK_OD_WRITE_TRIGGER);
 
     if (entry->handler != (uint8_t) IOLINK_OD_HANDLER_NONE) {
         /* 应用表项只能使用自己的后端，不能复用内建处理器。 */
@@ -986,7 +999,39 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
     if (entry->datatype >= (uint8_t) IOLINK_OD_DT_COUNT) {
         return OD_VALIDATE_ERR_DATATYPE;
     }
+    if (entry->backend == (uint8_t) IOLINK_OD_BACKEND_STORAGE) {
+        /* STORAGE 的 access 是完整权限掩码：只接受 READ/WRITE/LOCK_PARAM。 */
+        if ((entry->access & (uint8_t) ~(IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE |
+                                         IOLINK_OD_ACCESS_LOCK_PARAM)) != 0U) {
+            return OD_VALIDATE_ERR_ACCESS_BITS;
+        }
+        if (((entry->access & IOLINK_OD_ACCESS_LOCK_PARAM) != 0U) &&
+            ((entry->access & IOLINK_OD_ACCESS_WRITE) == 0U)) {
+            /* Table B.2.4 的锁保护的是写访问；只读对象上加锁是死属性。 */
+            return OD_VALIDATE_ERR_LOCK_BITS;
+        }
+    }
+    else if (entry->backend == (uint8_t) IOLINK_OD_BACKEND_HANDLER) {
+        /* 应用 HANDLER 的 access 只承载锁策略，方向由 callbacks 推导。 */
+        if ((entry->access & (uint8_t) ~IOLINK_OD_ACCESS_LOCK_PARAM) != 0U) {
+            return OD_VALIDATE_ERR_ACCESS_BITS;
+        }
+        if (trigger) {
+            /* TRIGGER 的动作由 on_change 提供，写后端不参与：绑定了永不执行的
+             * write 是矛盾描述，而不是"多配了一层"。这里先于通用的无方向
+             * 检查，让"TRIGGER 缺动作"得到比 ACCESS 更具体的原因。 */
+            if (entry->u.handler.write != NULL) {
+                return OD_VALIDATE_ERR_TRIGGER_WRITE;
+            }
+            if (entry->on_change == NULL) {
+                return OD_VALIDATE_ERR_TRIGGER_ACTION;
+            }
+        }
+    }
     if ((access & (IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE)) == 0U) {
+        /* 推导后没有任何有效方向（STORAGE 的 access 为空，或 HANDLER 既无
+         * read 也无 write；TRIGGER 的缺动作已由上面更具体的码报告）。
+         * 这条保持既有语义与既有错误码。 */
         return OD_VALIDATE_ERR_ACCESS;
     }
     if ((entry->write_semantics != (uint8_t) IOLINK_OD_WRITE_STORE) &&
@@ -997,8 +1042,18 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
     if ((entry->storage & (uint8_t) (~IOLINK_OD_STORAGE_DS)) != 0U) {
         return OD_VALIDATE_ERR_STORAGE_BITS;
     }
-    if ((entry->write_semantics == (uint8_t) IOLINK_OD_WRITE_TRIGGER) && (entry->storage != 0U)) {
+    if (trigger && (entry->storage != 0U)) {
         return OD_VALIDATE_ERR_TRIGGER_STORAGE;
+    }
+    /* DS 镜像与 Index_List 只覆盖表项自己声明的 `subindex`，不会枚举 sub1..n；
+     * 声明多子索引会让下载期才暴露 0x11、备份也不完整。这条与后端无关，
+     * 因此先于 STORAGE 的多子索引规则报告。 */
+    if (((entry->storage & IOLINK_OD_STORAGE_DS) != 0U) && (entry->max_subindex > 0U)) {
+        return OD_VALIDATE_ERR_DS_SUBINDEX;
+    }
+    if ((entry->backend == (uint8_t) IOLINK_OD_BACKEND_STORAGE) && (entry->max_subindex > 0U)) {
+        /* STORAGE 不区分元素：多个子索引会映射到同一个变量。 */
+        return OD_VALIDATE_ERR_SUBINDEX;
     }
     if (writable && (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) &&
         (entry->backend == (uint8_t) IOLINK_OD_BACKEND_STORAGE) && (entry->block_len == 0U)) {
@@ -1012,6 +1067,11 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
     if (entry->datatype != (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
         if (entry->range_min > entry->range_max) {
             return OD_VALIDATE_ERR_RANGE;
+        }
+        if ((entry->datatype == (uint8_t) IOLINK_OD_DT_BOOL) &&
+            ((entry->range_max > 1U) || (entry->scalar_default > 1U))) {
+            /* BooleanT 的 codec 上限是 1：再宽的范围会让写接受、读/复位失败。 */
+            return OD_VALIDATE_ERR_BOOL_RANGE;
         }
         if ((entry->scalar_default < entry->range_min) ||
             (entry->scalar_default > entry->range_max)) {
@@ -1031,7 +1091,8 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
         if (((access & IOLINK_OD_ACCESS_READ) != 0U) && (entry->u.handler.read == NULL)) {
             return OD_VALIDATE_ERR_HANDLER_READ;
         }
-        if (writable && (entry->u.handler.write == NULL)) {
+        if (!trigger && writable && (entry->u.handler.write == NULL)) {
+            /* STORE/VOLATILE 的写权限就来自 write 后端；TRIGGER 不看它。 */
             return OD_VALIDATE_ERR_HANDLER_WRITE;
         }
     }
@@ -1053,6 +1114,10 @@ int od_validate_app(const iolink_od_app_t* app)
         const iolink_od_entry_t* entry = &app->entries[i];
         const int rc = od_validate_entry(entry);
 
+        if (od_index_is_reserved(entry->index)) {
+            /* Table B.8 保留区：先于一般标准索引判定，给出明确原因。 */
+            return OD_VALIDATE_ERR_RESERVED_INDEX;
+        }
         if ((entry->index < 0x0040U) && !od_index_is_app_owned(entry->index)) {
             /* 规范固定索引不允许被应用表占用；应用项在那里不可达。
                例外：三个标签（0x0018-0x001A）的数据归应用。 */

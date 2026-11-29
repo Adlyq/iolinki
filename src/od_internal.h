@@ -69,7 +69,15 @@ typedef enum
     OD_VALIDATE_ERR_HANDLER_READ = -14,   /**< 可读 HANDLER 缺 read。 */
     OD_VALIDATE_ERR_HANDLER_WRITE = -15,  /**< 可写 HANDLER 缺 write。 */
     OD_VALIDATE_ERR_DUPLICATE = -16,      /**< 重复 index/subindex。 */
-    OD_VALIDATE_ERR_STD_INDEX = -17       /**< 应用表占用标准索引（< 0x40）。 */
+    OD_VALIDATE_ERR_STD_INDEX = -17,      /**< 应用表占用标准索引（< 0x40）。 */
+    OD_VALIDATE_ERR_TRIGGER_WRITE = -18,  /**< TRIGGER 项绑定了写后端（动作在 on_change）。 */
+    OD_VALIDATE_ERR_TRIGGER_ACTION = -19, /**< TRIGGER 项没有 on_change，动作缺失。 */
+    OD_VALIDATE_ERR_SUBINDEX = -20,       /**< STORAGE 项声明了无法区分的多子索引。 */
+    OD_VALIDATE_ERR_DS_SUBINDEX = -21,    /**< DS 项声明了镜像不覆盖的多子索引。 */
+    OD_VALIDATE_ERR_ACCESS_BITS = -22,    /**< access 含该后端不接受的位。 */
+    OD_VALIDATE_ERR_LOCK_BITS = -23,      /**< LOCK_PARAM 未与 WRITE 同现。 */
+    OD_VALIDATE_ERR_BOOL_RANGE = -24,     /**< BOOL 范围/默认值超过 codec 上限 1。 */
+    OD_VALIDATE_ERR_RESERVED_INDEX = -25  /**< 表项占用 Table B.8 保留索引。 */
 } od_validate_result_t;
 
 /**
