@@ -321,7 +321,7 @@ def _entry_name(element, where):
 
 
 def _variable(index, name, kind, bit_length, access_rights, lower=None, upper=None):
-    return {
+    variable = {
         'id': f'V_OD_{index:04X}',
         'index': index,
         'name': name,
@@ -329,22 +329,28 @@ def _variable(index, name, kind, bit_length, access_rights, lower=None, upper=No
                      'BOOL': 'BooleanT', 'OCTET_STRING': 'OctetStringT'}[kind],
         'bitLength': bit_length,
         'accessRights': access_rights,
-        'lowerValue': lower,
-        'upperValue': upper,
     }
+    # 字节串没有值域：不写这对键，否则生成器会把缺失当成 None 值域。
+    if lower is not None and upper is not None:
+        variable['lowerValue'] = lower
+        variable['upperValue'] = upper
+    return variable
 
 
 def _apply_default(variable, kind, default, semantics, where):
-    """默认值只在 STORAGE 标量上有意义；TRIGGER 项不参与存储，不检查值域。
+    """标量默认值：非 TRIGGER 项必须落在合法值域，TRIGGER 项不参与值存储。
 
-    `src/od.c` 的同名规则是 `IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK`。
+    默认值是表项自己的字段，STORAGE 与 HANDLER 标量都携带它（HANDLER 的默认
+    值由应用复位钩子落地），因此这里不按 backend 区分。字节串没有默认内容
+    模型（`block_default` 不在 IODD 导出范围）。`src/od.c` 的同名规则是
+    `IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK`。
     """
-    if kind in ('BOOL', 'OCTET_STRING'):
+    if kind == 'OCTET_STRING':
         return
     low, high = variable['lowerValue'], variable['upperValue']
     if low <= default <= high:
         variable['defaultValue'] = default
-    elif default != 0 and semantics != 'TRIGGER':
+    elif semantics != 'TRIGGER':
         raise ExtractionError(f'{where}: default value {default} outside [{low}, {high}]')
 
 
@@ -444,8 +450,7 @@ def extract(source, config):
                     raise ExtractionError(f'{where}: lower bound {low} exceeds upper bound {high}')
                 variable = _variable(index, name, kind, bit_length,
                                      _access_rights(mask, access, where), low, high)
-                if backend == 'STORAGE':
-                    _apply_default(variable, kind, values[prefix + '_scalar_default'],
-                                   write_semantics, where)
+                _apply_default(variable, kind, values[prefix + '_scalar_default'],
+                               write_semantics, where)
             variables.append(variable)
     return variables
