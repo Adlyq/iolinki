@@ -2,6 +2,14 @@
 #include "reference_device.h"
 #include <string.h>
 
+/* `IOLINK_FEATURE_ACCESS_LOCKS=0` 删除索引 0x000C，本构建没有任何锁位可查：
+ * 三个标签项退回普通可写，而不是声明一个主站永远解不开的锁。 */
+#if IOLINK_FEATURE_ACCESS_LOCKS
+#define APP_TAG_ACCESS IOLINK_OD_ACCESS_RW_LOCKED
+#else
+#define APP_TAG_ACCESS IOLINK_OD_ACCESS_RW
+#endif
+
 static const iolink_device_info_t identity = {
     .vendor_name = "iolinki example",
     .vendor_text = "Experimental identity; replace before shipping",
@@ -39,16 +47,16 @@ int reference_device_init(reference_device_t* app, iolink_app_t* app_self,
     app->tag_len[0] = (uint8_t) (sizeof(default_tag) - 1U);
     app->od_entries[0] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
         IOLINK_IDX_APPLICATION_TAG, app->tags[0], sizeof(app->tags[0]), &app->tag_len[0],
-        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U,
-        "ApplicationSpecificTag", NULL, NULL);
+        APP_TAG_ACCESS, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "ApplicationSpecificTag",
+        NULL, NULL);
     app->od_entries[1] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
         IOLINK_IDX_FUNCTION_TAG, app->tags[1], sizeof(app->tags[1]), &app->tag_len[1],
-        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "FunctionTag",
-        NULL, NULL);
+        APP_TAG_ACCESS, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "FunctionTag", NULL,
+        NULL);
     app->od_entries[2] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
         IOLINK_IDX_LOCATION_TAG, app->tags[2], sizeof(app->tags[2]), &app->tag_len[2],
-        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "LocationTag",
-        NULL, NULL);
+        APP_TAG_ACCESS, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "LocationTag", NULL,
+        NULL);
     app->od.entries = app->od_entries;
     app->od.count = 3U;
     app->config.od = &app->od;

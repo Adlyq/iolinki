@@ -47,7 +47,7 @@ source of "why did my build not behave as configured" reports.
 | `IOLINK_PHY_FEATURE_TX_BUSY` | 0 | TX-FRAME line-state hook (two vs three PD-in slots, so the main pump still has a slot to fill) |
 | `IOLINK_PHY_FEATURE_ISR_TX_ONLY` | 0 | 只提供 `IOLINK_STACK_FLAG_REQUIRE_ISR_TX` 的构建期默认值；实际作用点是该运行期位 |
 | `IOLINK_FEATURE_SYSTEM_COMMAND` | 1 | 0 removes the whole command switch (`0x01`-`0x06`, `0x80`-`0x83`) and its helpers (`isdu_system_reset`, `isdu_system_ds`, the reset/DS-upload helpers); index `0x0002` then answers `FUNC_NOTAVAIL` for every value without side effects. The build-profile bit `IOLINK_CAP_SYSTEM_COMMAND` and its per-instance `IOLINK_STACK_FLAG_NO_SYSTEM_COMMAND` override still exist at 1, so the runtime rejection path is unchanged |
-| `IOLINK_FEATURE_ACCESS_LOCKS` | 1 | 0 removes index `0x000C` (table entry, reader/writer, reset-time lock restore) and every lock check reads 0, so no Parameter/DS/local lock can fire. `IOLINK_CAP_LOCK_*` is not advertised and an OD entry declaring `IOLINK_OD_ACCESS_LOCK_PARAM` fails to compile. **Non-conformant** (Table B.8 lists `0x000C`); Data Storage locks do not exist in that build. A non-zero `device_info.access_locks` is rejected at init with `IOLINK_DEVICE_INIT_ERR_DEVICE_INFO_UNSUPPORTED` when `IOLINK_FEATURE_VALIDATE` is on, instead of becoming a lock the master can neither see nor clear |
+| `IOLINK_FEATURE_ACCESS_LOCKS` | 1 | 0 removes index `0x000C` (table entry, reader/writer, reset-time lock restore) and every lock check reads 0, so no Parameter/DS/local lock can fire. `IOLINK_CAP_LOCK_*` is not advertised and an OD entry declaring `IOLINK_OD_ACCESS_LOCK_PARAM` fails to compile (the bundled examples select a lock-free token through `#if IOLINK_FEATURE_ACCESS_LOCKS`). **Non-conformant** (Table B.8 lists `0x000C`); Data Storage locks do not exist in that build. A non-zero `device_info.access_locks` is rejected at init with `IOLINK_DEVICE_INIT_ERR_DEVICE_INFO_UNSUPPORTED` when `IOLINK_FEATURE_VALIDATE` is on, instead of becoming a lock the master can neither see nor clear |
 | `IOLINK_FEATURE_ERROR_COUNT` | 1 | 0 removes the optional ErrorCount (`0x0020`) and the vendor error statistics (`0x0040`, the same DLL counters); both answer `IDX_NOTAVAIL`. The DLL keeps counting and `iolink_dll_get_stats()` stays compiled and callable. **Conformant** (the spec marks `0x0020` optional). The probe's −504 B `.text` is not a general saving: most of it is `iolink_dll_get_stats()` losing its only in-image callers and being dropped by `--gc-sections`. With an application that calls `iolink_dll_get_stats()` itself the measured saving is −236 B `.text` / −140 B `.rodata` |
 | `IOLINK_FEATURE_SIO` | 1 | 0 removes SIO entry and wake-up detection, the T_WU/T_DSIO/T_FBD timers, the FALLBACK T_FBD load and the `STATE_FALLBACK` transition. The FALLBACK Type-0 reply is kept. **Non-conformant**: the device cannot answer a wake-up and does not return to SIO |
 | `IOLINK_CONCURRENCY` | ISR | SINGLE / SMP synchronisation primitives |
@@ -64,7 +64,7 @@ The matrix uses seven structural configurations, defined once in
 | C4 | `host_trimmed` | BYTE/BYTE | ISR/SHARED | no DS, no events | LINUX Debug |
 | C5 | `target_minimal` | BYTE/BYTE | SINGLE/SHARED | no DS, no events | BAREMETAL Release |
 | C6 | `host_no_validate` | BYTE/BYTE | ISR/SHARED | no init self-check | LINUX Debug |
-| C7 | `host_minimal` | BYTE/BYTE | SINGLE/SHARED | every trim switch off, minimum buffers | BAREMETAL Debug |
+| C7 | `host_minimal` | BYTE/BYTE | SINGLE/SHARED | every trim switch off, minimum buffers | LINUX Debug |
 
 C3 also builds with `IOLINK_LOG_ENABLE_ISR=1`: ISR logging freezes the log sink
 at init, so it is exercised rather than only compiled.
@@ -78,10 +78,11 @@ compiled-out object; C5 is compile-only and the remaining cross-combinations are
 syntax-only probes. Trimming several subsystems in one configuration keeps the
 row count down; the individual `IOLINK_FEATURE_*` switches are still compiled by
 their probes. C7 is BAREMETAL because the host examples declare
-`IOLINK_OD_ACCESS_LOCK_PARAM`, which `IOLINK_FEATURE_ACCESS_LOCKS=0` rejects at
-compile time by design. Its reply-plan capacity is 40 slots, the measured
-minimum for Type-1/2 (10 per state slice); below that, publish fails and init
-returns `IOLINK_DEVICE_INIT_ERR_PLAN`.
+`IOLINK_OD_ACCESS_LOCK_PARAM`; each example selects `0U`/`IOLINK_OD_ACCESS_RW`
+through its own `#if IOLINK_FEATURE_ACCESS_LOCKS`, so the host examples stay in
+the build instead of being skipped. Its reply-plan capacity is 40 slots, the
+measured minimum for Type-1/2 (10 per state slice); below that, publish fails
+and init returns `IOLINK_DEVICE_INIT_ERR_PLAN`.
 
 ## Runtime capability bits
 

@@ -178,7 +178,7 @@ the library: `host_default` (BYTE/BYTE), `host_frame` (FRAME/FRAME),
 `host_smp_split` (SMP fence, SPLIT stats, ISR logging), `host_trimmed`
 (Data Storage and the event engine compiled out), `target_minimal` (SINGLE,
 BAREMETAL, Release), `host_no_validate` (init self-check compiled out) and
-`host_minimal` (every trim switch off, minimum buffers, BAREMETAL). There is no
+`host_minimal` (every trim switch off, minimum buffers). There is no
 second Release row: `build` and `gcc` cover the
 `-O3` compile diagnostics (`clang` and `gcc`), and running the suite at `-O3` is
 the CI `release-build` job.

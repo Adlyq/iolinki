@@ -15,6 +15,14 @@
 #include "iolinki/port.h"
 #include <time.h>
 
+/* `IOLINK_FEATURE_ACCESS_LOCKS=0` 删除索引 0x000C，本构建没有任何锁位可查：
+ * 三个标签项退回普通可写，而不是声明一个主站永远解不开的锁。 */
+#if IOLINK_FEATURE_ACCESS_LOCKS
+#define APP_TAG_ACCESS IOLINK_OD_ACCESS_RW_LOCKED
+#else
+#define APP_TAG_ACCESS IOLINK_OD_ACCESS_RW
+#endif
+
 iolink_critical_state_t iolink_critical_enter(void)
 {
     return (iolink_critical_state_t) 0;
@@ -83,17 +91,14 @@ static void host_tags_init(void)
     (void) memcpy(g_tags[0], default_tag, sizeof(default_tag) - 1U);
     g_tag_len[0] = (uint8_t) (sizeof(default_tag) - 1U);
     g_tag_entries[0] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
-        IOLINK_IDX_APPLICATION_TAG, g_tags[0], sizeof(g_tags[0]), &g_tag_len[0],
-        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U,
-        "ApplicationSpecificTag", NULL, NULL);
+        IOLINK_IDX_APPLICATION_TAG, g_tags[0], sizeof(g_tags[0]), &g_tag_len[0], APP_TAG_ACCESS,
+        IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "ApplicationSpecificTag", NULL, NULL);
     g_tag_entries[1] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
-        IOLINK_IDX_FUNCTION_TAG, g_tags[1], sizeof(g_tags[1]), &g_tag_len[1],
-        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "FunctionTag",
-        NULL, NULL);
+        IOLINK_IDX_FUNCTION_TAG, g_tags[1], sizeof(g_tags[1]), &g_tag_len[1], APP_TAG_ACCESS,
+        IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "FunctionTag", NULL, NULL);
     g_tag_entries[2] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
-        IOLINK_IDX_LOCATION_TAG, g_tags[2], sizeof(g_tags[2]), &g_tag_len[2],
-        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "LocationTag",
-        NULL, NULL);
+        IOLINK_IDX_LOCATION_TAG, g_tags[2], sizeof(g_tags[2]), &g_tag_len[2], APP_TAG_ACCESS,
+        IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "LocationTag", NULL, NULL);
     g_tag_od.entries = g_tag_entries;
     g_tag_od.count = 3U;
 }

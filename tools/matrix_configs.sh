@@ -74,11 +74,11 @@ iolink_matrix_emit()
     # exactly the reply-plan slots the table needs (10 per state slice: 30 for
     # Type-0, 40 for Type-1/2). It runs the minimal-profile contract test rather
     # than the full suite, because most of the suite assumes the removed
-    # subsystems. BAREMETAL keeps the host examples out of the build: they
-    # declare IOLINK_OD_ACCESS_LOCK_PARAM, which ACCESS_LOCKS=0 rejects at
-    # compile time by design.
+    # subsystems. It builds on LINUX like the other host rows: the examples drop
+    # IOLINK_OD_ACCESS_LOCK_PARAM through their own compile-time selector when
+    # the lock index does not exist, so the host examples are part of the build.
     "$cb" host_minimal BYTE_BYTE Debug yes \
-        "-DIOLINK_FEATURE_DATA_STORAGE=OFF -DIOLINK_FEATURE_EVENTS=OFF -DIOLINK_FEATURE_VALIDATE=OFF -DIOLINK_FEATURE_SYSTEM_COMMAND=OFF -DIOLINK_FEATURE_SIO=OFF -DIOLINK_FEATURE_ACCESS_LOCKS=OFF -DIOLINK_FEATURE_ERROR_COUNT=OFF -DIOLINK_PLATFORM=BAREMETAL" \
+        "-DIOLINK_FEATURE_DATA_STORAGE=OFF -DIOLINK_FEATURE_EVENTS=OFF -DIOLINK_FEATURE_VALIDATE=OFF -DIOLINK_FEATURE_SYSTEM_COMMAND=OFF -DIOLINK_FEATURE_SIO=OFF -DIOLINK_FEATURE_ACCESS_LOCKS=OFF -DIOLINK_FEATURE_ERROR_COUNT=OFF" \
         "-DIOLINK_CONCURRENCY=IOLINK_CONCURRENCY_SINGLE -DIOLINK_ISDU_BUFFER_SIZE=64 -DIOLINK_PD_IN_MAX_SIZE=8 -DIOLINK_PD_OUT_MAX_SIZE=8 -DIOLINK_MBX_SLOTS=2 -DIOLINK_REPLY_PLAN_SLOTS=40"
 }
 

@@ -15,6 +15,15 @@
 
 #include "iolinki/od.h"
 
+/* `IOLINK_FEATURE_ACCESS_LOCKS=0` 删除索引 0x000C，本构建没有任何锁位可查。
+ * 这些可写参数因此不声明 Parameter 锁，而不是声明一个主站永远解不开的锁
+ * （该组合会被 `od.h` 的构造器断言拒绝）。 */
+#if IOLINK_FEATURE_ACCESS_LOCKS
+#define CONFORMANCE_LOCK_POLICY IOLINK_OD_ACCESS_LOCK_PARAM
+#else
+#define CONFORMANCE_LOCK_POLICY 0U
+#endif
+
 /** @brief 固定长度字节串的校验：超长 0x33、不足 0x34。 */
 static iolink_result_t exact_length(const iolink_od_entry_t* entry, size_t len)
 {
@@ -67,41 +76,40 @@ static iolink_result_t conformance_od_write(iolink_app_t* IOLINK_NULLABLE self,
                                             const uint8_t* data, size_t len);
 
 static const iolink_od_entry_t k_conformance_od[] = {
-    IOLINK_OD_HANDLER_BYTES(IOLINK_IDX_APPLICATION_TAG, IOLINK_OD_ACCESS_LOCK_PARAM,
+    IOLINK_OD_HANDLER_BYTES(IOLINK_IDX_APPLICATION_TAG, CONFORMANCE_LOCK_POLICY,
                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U,
                             "ApplicationSpecificTag", conformance_od_read, conformance_od_write,
                             NULL, NULL),
-    IOLINK_OD_HANDLER_BYTES(IOLINK_IDX_FUNCTION_TAG, IOLINK_OD_ACCESS_LOCK_PARAM,
-                            IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "FunctionTag",
-                            conformance_od_read, conformance_od_write, NULL, NULL),
-    IOLINK_OD_HANDLER_BYTES(IOLINK_IDX_LOCATION_TAG, IOLINK_OD_ACCESS_LOCK_PARAM,
-                            IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "LocationTag",
-                            conformance_od_read, conformance_od_write, NULL, NULL),
-    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG1_INDEX, IOLINK_OD_ACCESS_LOCK_PARAM,
+    IOLINK_OD_HANDLER_BYTES(IOLINK_IDX_FUNCTION_TAG, CONFORMANCE_LOCK_POLICY, IOLINK_OD_WRITE_STORE,
+                            IOLINK_OD_STORAGE_DS, 32U, "FunctionTag", conformance_od_read,
+                            conformance_od_write, NULL, NULL),
+    IOLINK_OD_HANDLER_BYTES(IOLINK_IDX_LOCATION_TAG, CONFORMANCE_LOCK_POLICY, IOLINK_OD_WRITE_STORE,
+                            IOLINK_OD_STORAGE_DS, 32U, "LocationTag", conformance_od_read,
+                            conformance_od_write, NULL, NULL),
+    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG1_INDEX, CONFORMANCE_LOCK_POLICY,
                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, CONFORMANCE_CONFIG1_MAX,
                             "Config1", conformance_od_read, conformance_od_write, validate_config1,
                             NULL),
-    IOLINK_OD_HANDLER_SCALAR(CONFORMANCE_CONFIG2_INDEX, IOLINK_OD_DT_U16,
-                             IOLINK_OD_ACCESS_LOCK_PARAM, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U, "Config2", conformance_od_read,
-                             conformance_od_write, NULL, NULL),
-    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG3_INDEX, IOLINK_OD_ACCESS_LOCK_PARAM,
+    IOLINK_OD_HANDLER_SCALAR(CONFORMANCE_CONFIG2_INDEX, IOLINK_OD_DT_U16, CONFORMANCE_LOCK_POLICY,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U,
+                             "Config2", conformance_od_read, conformance_od_write, NULL, NULL),
+    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG3_INDEX, CONFORMANCE_LOCK_POLICY,
                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, CONFORMANCE_CONFIG3_MAX,
                             "Config3", conformance_od_read, conformance_od_write, validate_config3,
                             NULL),
-    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG4_INDEX0, IOLINK_OD_ACCESS_LOCK_PARAM,
+    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG4_INDEX0, CONFORMANCE_LOCK_POLICY,
                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS,
                             CONFORMANCE_CONFIG4_SIZE, "Config4_0", conformance_od_read,
                             conformance_od_write, validate_config4, NULL),
-    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG4_INDEX1, IOLINK_OD_ACCESS_LOCK_PARAM,
+    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG4_INDEX1, CONFORMANCE_LOCK_POLICY,
                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS,
                             CONFORMANCE_CONFIG4_SIZE, "Config4_1", conformance_od_read,
                             conformance_od_write, validate_config4, NULL),
-    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG4_INDEX2, IOLINK_OD_ACCESS_LOCK_PARAM,
+    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG4_INDEX2, CONFORMANCE_LOCK_POLICY,
                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS,
                             CONFORMANCE_CONFIG4_SIZE, "Config4_2", conformance_od_read,
                             conformance_od_write, validate_config4, NULL),
-    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG4_INDEX3, IOLINK_OD_ACCESS_LOCK_PARAM,
+    IOLINK_OD_HANDLER_BYTES(CONFORMANCE_CONFIG4_INDEX3, CONFORMANCE_LOCK_POLICY,
                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS,
                             CONFORMANCE_CONFIG4_SIZE, "Config4_3", conformance_od_read,
                             conformance_od_write, validate_config4, NULL),
