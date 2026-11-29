@@ -1838,6 +1838,95 @@ static void test_od_reset_null_table_succeeds(void** state)
     assert_true(iolink_result_succeeded(iolink_od_reset_app(NULL, NULL)));
 }
 
+/* -------------------------------------------------------------------------
+ * 显式非零 subindex：表项自己就是该元素，max_subindex == 0 只表示没有
+ * 额外元素。ISDU 与设备级入口必须读写同一元素，且元素之间互不影响。
+ * ------------------------------------------------------------------------- */
+
+#define SUBINDEX_IDX 0x0130U
+
+static uint16_t g_subindex_values[2];
+static iolink_od_entry_t k_subindex_entries[] = {
+    IOLINK_OD_STORAGE_SCALAR(SUBINDEX_IDX, &g_subindex_values[0], IOLINK_OD_ACCESS_RW,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             "SubindexOne", NULL, NULL),
+    IOLINK_OD_STORAGE_SCALAR(SUBINDEX_IDX, &g_subindex_values[1], IOLINK_OD_ACCESS_RW,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             "SubindexTwo", NULL, NULL),
+};
+
+static void test_od_non_zero_subindex_entries(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    iolink_od_app_t app = {.entries = k_subindex_entries,
+                           .count = sizeof(k_subindex_entries) / sizeof(k_subindex_entries[0])};
+    iolink_od_entry_t merged[8];
+    iolink_od_app_t with_tags;
+    iolink_isdu_ctx_t* isdu;
+    uint8_t buf[8] = {0U};
+    const uint8_t wire_one[2] = {0x00U, 0x01U};
+    const uint8_t wire_two[2] = {0x00U, 0x02U};
+    const uint8_t wire_local[2] = {0x33U, 0x44U};
+    iolink_result_t result;
+
+    /* 表项在构造器里固定为 sub 0，这里显式声明它们各自的元素。 */
+    k_subindex_entries[0].subindex = 1U;
+    k_subindex_entries[1].subindex = 2U;
+    g_subindex_values[0] = 0U;
+    g_subindex_values[1] = 0U;
+
+    with_tags = test_od_with_tags(&app, NULL, merged, 8U);
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    assert_int_equal(iolink_test_device_init_with_od(&dev, NULL, NULL, &with_tags), 0);
+
+    isdu = test_dll_isdu(&dev.ctx);
+
+    /* ISDU 按子索引分别写入两个元素。 */
+    assert_int_equal(isdu_send_write_request(isdu, SUBINDEX_IDX, 1U, wire_one, 2U), 1);
+    iolink_isdu_process(isdu);
+    assert_int_equal(isdu_collect_response(isdu, buf, sizeof(buf)), 0);
+    assert_int_equal(g_subindex_values[0], 0x0001U);
+
+    assert_int_equal(isdu_send_write_request(isdu, SUBINDEX_IDX, 2U, wire_two, 2U), 1);
+    iolink_isdu_process(isdu);
+    assert_int_equal(isdu_collect_response(isdu, buf, sizeof(buf)), 0);
+    assert_int_equal(g_subindex_values[1], 0x0002U);
+    assert_int_equal(g_subindex_values[0], 0x0001U);
+
+    /* ISDU 读回各自的值，仍不串扰。 */
+    assert_int_equal(od_read(isdu, SUBINDEX_IDX, 1U, buf, sizeof(buf)), 2);
+    assert_int_equal(buf[0], 0x00U);
+    assert_int_equal(buf[1], 0x01U);
+    assert_int_equal(od_read(isdu, SUBINDEX_IDX, 2U, buf, sizeof(buf)), 2);
+    assert_int_equal(buf[0], 0x00U);
+    assert_int_equal(buf[1], 0x02U);
+
+    /* 设备级入口写 sub 1：只更新该元素。 */
+    result = iolink_device_od_write(&dev.ctx, SUBINDEX_IDX, 1U, wire_local, sizeof(wire_local));
+    assert_int_equal(result.code, 0);
+    assert_int_equal(g_subindex_values[0], 0x3344U);
+    assert_int_equal(g_subindex_values[1], 0x0002U);
+
+    result = iolink_device_od_read(&dev.ctx, SUBINDEX_IDX, 1U, buf, sizeof(buf));
+    assert_int_equal(result.code, 0);
+    assert_int_equal(result.len, 2U);
+    assert_int_equal(buf[0], 0x33U);
+    assert_int_equal(buf[1], 0x44U);
+    result = iolink_device_od_read(&dev.ctx, SUBINDEX_IDX, 2U, buf, sizeof(buf));
+    assert_int_equal(result.code, 0);
+    assert_int_equal(result.len, 2U);
+    assert_int_equal(buf[0], 0x00U);
+    assert_int_equal(buf[1], 0x02U);
+
+    /* sub 0 没有任何表项：ISDU 报索引不可用，设备级入口不代理。 */
+    assert_int_equal(od_read(isdu, SUBINDEX_IDX, 0U, buf, sizeof(buf)), 2);
+    assert_int_equal(buf[1], IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+    result = iolink_device_od_read(&dev.ctx, SUBINDEX_IDX, 0U, buf, sizeof(buf));
+    assert_int_equal(result.code, IOLINK_RESULT_NOT_HANDLED);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1891,6 +1980,7 @@ int main(void)
                                         od_teardown),
         cmocka_unit_test_setup_teardown(test_od_reset_null_table_succeeds, reset_setup,
                                         od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_non_zero_subindex_entries, od_setup, od_teardown),
     };
 
     return cmocka_run_group_tests(tests, NULL, test_tx_all_asserted);

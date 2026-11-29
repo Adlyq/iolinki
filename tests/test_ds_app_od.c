@@ -42,6 +42,7 @@ typedef struct
 {
     uint16_t ds_value;
     uint16_t volatile_value;
+    uint16_t override_value;
 } app_state_t;
 
 static app_state_t g_app_state;
@@ -307,10 +308,46 @@ static void test_app_ds_rejects_whole_image(void** state)
     assert_memory_equal(tag, "NEW", 3U);
 }
 
+/* 0x0040 是设备专用索引：应用表优先于内建错误统计。DS 成员判断必须基于
+ * 与普通查表相同的解析结果，而不是另按标准表优先重查。 */
+static const iolink_od_entry_t k_override_entries[] = {
+    IOLINK_OD_STORAGE_SCALAR(IOLINK_IDX_ERROR_STATS, &g_app_state.override_value,
+                             IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U,
+                             0xFFFFU, 0U, "OverrideErrorStats", NULL, NULL),
+};
+
+static void test_app_ds_builtin_override_resolves_same_entry(void** state)
+{
+    (void) state;
+    iolink_od_app_t app = {.entries = k_override_entries,
+                           .count = sizeof(k_override_entries) / sizeof(k_override_entries[0])};
+
+    /* 内建 0x0040 错误统计仍然存在，但应用项覆盖了同一索引。 */
+    const iolink_od_entry_t* builtin = iolink_od_find(NULL, IOLINK_IDX_ERROR_STATS, 0U);
+    const iolink_od_entry_t* resolved = iolink_od_find(&app, IOLINK_IDX_ERROR_STATS, 0U);
+    const iolink_od_entry_t* app_entry = iolink_od_find_app(&app, IOLINK_IDX_ERROR_STATS, 0U);
+
+    assert_non_null(builtin);
+    assert_int_equal(builtin->index, IOLINK_IDX_ERROR_STATS);
+    assert_int_equal(builtin->handler, IOLINK_OD_HANDLER_ERROR_STATS);
+    assert_non_null(resolved);
+    assert_non_null(app_entry);
+    /* 普通查表、应用查表与 is_ds 的输入解析必须是同一项。 */
+    assert_ptr_equal(resolved, app_entry);
+    assert_ptr_equal(resolved, &k_override_entries[0]);
+    assert_ptr_not_equal(resolved, builtin);
+    assert_false((builtin->storage & IOLINK_OD_STORAGE_DS) != 0U);
+
+    assert_true(iolink_od_is_ds(&app, IOLINK_IDX_ERROR_STATS, 0U));
+    assert_false(iolink_od_is_ds(NULL, IOLINK_IDX_ERROR_STATS, 0U));
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup_teardown(test_app_ds_membership, ds_app_setup, ds_app_teardown),
+        cmocka_unit_test_setup_teardown(test_app_ds_builtin_override_resolves_same_entry,
+                                        ds_app_setup, ds_app_teardown),
         cmocka_unit_test_setup_teardown(test_app_ds_download_stages_then_commits, ds_app_setup,
                                         ds_app_teardown),
         cmocka_unit_test_setup_teardown(test_app_ds_apply_image_restores, ds_app_setup,
