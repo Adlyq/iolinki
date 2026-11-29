@@ -534,6 +534,7 @@ struct iolink_od_entry
     uint8_t storage;         /**< IOLINK_OD_STORAGE_*。 */
     uint8_t handler;         /**< 内建处理器 ID；应用表项为 NONE。 */
     uint8_t backend;         /**< @ref iolink_od_backend_t （仅 handler == NONE）。 */
+    uint8_t block_len;       /**< OctetString 协议长度上限/IODD fixedLength（标量为 0）。 */
     union
     {
         struct
@@ -548,7 +549,6 @@ struct iolink_od_entry
             iolink_od_write_fn IOLINK_NULLABLE write; /**< 写值函数（只读对象可为 NULL）。 */
         } handler;
     } u;
-    uint8_t block_len;       /**< OctetString 协议长度上限/IODD fixedLength（标量为 0）。 */
     size_t capacity;         /**< STORAGE 字节串缓冲的真实容量（标量/HANDLER 为 0）。 */
     uint32_t range_min;      /**< 标量下限（含）。 */
     uint32_t range_max;      /**< 标量上限（含）。 */
