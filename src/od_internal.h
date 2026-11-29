@@ -13,12 +13,34 @@
 
 /**
  * @file od_internal.h
- * @brief 应用对象字典表的初始化期自检（库内部）。
+ * @brief 对象字典的内部接口（库内部，不对外承诺）。
  *
+ * 这里集中声明"库自己用、但不在公共 API 里承诺稳定性"的 OD 函数。
  * 表项宏只能校验常量之间的交叉关系；指针关系（`on_change`/`validate`/
  * `read`/`write` 是否为 NULL）在 C 里不是整数常量表达式，宏里查不了。
  * 设备初始化在应用表生效之前，用本文件的一次走表把这类未定义配置拒绝掉。
  */
+
+/**
+ * @brief 恢复一个值：执行 codec 的长度/范围检查，跳过 validate 与 on_change。
+ *
+ * 供参数镜像加载与出厂复位使用。与普通写路径的差异是**有意保留**的：
+ *  - 不做访问方向检查（恢复不是主站访问，写只读对象的默认值不违背权限）；
+ *  - 不调用应用 `validate`（值在写入时已经校验并持久化）；
+ *  - 不调用 `on_change`（没有需要通知的新写入）。
+ *
+ * 但它**不是**容量或指针检查的旁路：STORAGE 字节串仍受 `block_len` 与
+ * `capacity` 约束，标量仍走 `iolink_od_decode()` 的线长与范围检查。
+ *
+ * @param ctx      值访问上下文（`ctx`/`ctx->self_ref` 缺失时返回
+ *                 `IOLINK_RESULT_INVALID`，不产生任何副作用）
+ * @param entry    表项
+ * @param subindex 请求的子索引；超出 `max_subindex` 时返回 0x12
+ * @param data     线上字节
+ * @param len      @p data 的字节数
+ */
+iolink_result_t iolink_od_restore_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+                                        uint8_t subindex, const uint8_t* data, size_t len);
 
 #if IOLINK_FEATURE_VALIDATE
 

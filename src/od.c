@@ -621,6 +621,28 @@ iolink_result_t iolink_od_default(const iolink_od_entry_t* entry, uint8_t* out, 
     return iolink_od_encode(entry, entry->scalar_default, out, cap);
 }
 
+/**
+ * @brief STORAGE 字节串的长度是否在协议上限与真实容量之内。
+ *
+ * 两个上界互相独立，都适用：
+ *  - `block_len > 0`：协议长度上限（`0` = 只读数组对象，无协议上限）；
+ *  - `capacity > 0`：应用声明的缓冲真实容量（`0` = 内建项/非 STORAGE，
+ *    按既有语义不额外限制）。
+ *
+ * 比较统一在 `size_t` 上做，避免 `uint8_t` 提升后被截断。这些是可变长度
+ * 的运行期检查，与 `IOLINK_FEATURE_VALIDATE` 无关。
+ */
+static bool od_bytes_len_ok(const iolink_od_entry_t* entry, size_t len)
+{
+    if ((entry->block_len > 0U) && (len > (size_t) entry->block_len)) {
+        return false;
+    }
+    if ((entry->capacity > 0U) && (len > entry->capacity)) {
+        return false;
+    }
+    return true;
+}
+
 /** @brief 从 STORAGE 表项的应用变量复制线上字节。 */
 static iolink_result_t od_storage_read(const iolink_od_entry_t* entry, uint8_t* out, size_t cap)
 {
@@ -633,9 +655,10 @@ static iolink_result_t od_storage_read(const iolink_od_entry_t* entry, uint8_t* 
         if (entry->u.storage.str_len == NULL) {
             return iolink_result_error(IOLINK_RESULT_INVALID);
         }
-        size_t n = (size_t) *entry->u.storage.str_len;
-        if ((entry->block_len > 0U) && (n > (size_t) entry->block_len)) {
-            n = (size_t) entry->block_len;
+        const size_t n = (size_t) *entry->u.storage.str_len;
+        if (!od_bytes_len_ok(entry, n)) {
+            /* 当前长度是可变状态：超界即显式失败，不截断成 block_len。 */
+            return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
         }
         if (n > cap) {
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
@@ -662,7 +685,9 @@ static iolink_result_t od_storage_apply(const iolink_od_entry_t* entry, const ui
         if (entry->u.storage.str_len == NULL) {
             return iolink_result_error(IOLINK_RESULT_INVALID);
         }
-        if ((entry->block_len > 0U) && (len > (size_t) entry->block_len)) {
+        if (!od_bytes_len_ok(entry, len) || (len > (size_t) UINT8_MAX)) {
+            /* 长度必须在写缓冲之前就通过全部边界检查：否则既越界写又
+             * 在把 len 落到 `uint8_t` 长度字段时截断。 */
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
         }
         if (len > 0U) {
@@ -727,6 +752,12 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
     if (subindex > entry->max_subindex) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
+    /* 方向检查必须留在共享核心里：设备级 API 与 DS 直接复用本函数，不再
+     * 经过 ISDU 的外层判定。ISDU 目前也会先查一次（`isdu_entry_allowed`），
+     * 但两处对同一方向的拒绝码相同（0x23），只是双重保险，不产生分歧。 */
+    if ((od_entry_access(entry) & IOLINK_OD_ACCESS_READ) == 0U) {
+        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+    }
     iolink_app_t* IOLINK_NULLABLE self = *ctx->self_ref;
 
     iolink_result_t result;
@@ -770,6 +801,12 @@ iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_o
     }
     if (subindex > entry->max_subindex) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
+    }
+    /* 方向检查必须留在共享核心里（见 `iolink_od_read_value`）。只写对象
+     * 的写请求在这里仍然通过；只读对象的写请求由 ISDU 外层与这里各拒一次，
+     * 两者都是 0x23。 */
+    if ((od_entry_access(entry) & IOLINK_OD_ACCESS_WRITE) == 0U) {
+        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_WRITE_PROTECTED);
     }
 
     iolink_app_t* IOLINK_NULLABLE self = *ctx->self_ref;
