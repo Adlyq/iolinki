@@ -42,12 +42,14 @@ static inline bool dll_dp_page1_available(const iolink_dll_shared_t* shared)
  * 时间戳来自设备初始化时绑定的应用时钟
  * （iolink_device_app_t::time_us）。缺少时钟时返回 0：设备层会拒绝它，
  * 但裸 DLL 上下文在绑定之前仍可被检查。
+ *
+ * c_clock 只在 iolink_dll_init() 中安装一次，且安装前已校验 self_ref 非 NULL
+ * （早于 c_phy 安装），因此本函数运行期不存在 self_ref 为 NULL 的情形。
  * @{
  */
 static inline uint64_t dll_time_us(const iolink_dll_shared_t* shared)
 {
-    if ((shared == NULL) || (shared->c_clock.time_us == NULL) ||
-        (shared->c_clock.self_ref == NULL)) {
+    if ((shared == NULL) || (shared->c_clock.time_us == NULL)) {
         return 0U;
     }
     return shared->c_clock.time_us(*shared->c_clock.self_ref);

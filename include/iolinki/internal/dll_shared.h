@@ -709,11 +709,12 @@ static inline uint8_t dll_pd_out_take(iolink_dll_shared_t* shared, uint8_t* out,
  * 同一个指针，不再有第二份可漂移的副本；也不调用时钟、不做任何缓存。
  *
  * 绑定缺失在 `iolink_dll_init()` 已被拒绝，`*self_ref == NULL` 是声明允许
- * 的"无实例"值，原样返回（回调按自己的契约处理 NULL）。
+ * 的"无实例"值，原样返回（回调按自己的契约处理 NULL）。因此这里只判 shared
+ * 本身；self_ref 缺失在 init 边界已被拒绝，不在每个内联点重复判定。
  */
 static inline iolink_app_t* IOLINK_NULLABLE dll_app_self(const iolink_dll_shared_t* shared)
 {
-    if ((shared == NULL) || (shared->c_clock.self_ref == NULL)) {
+    if (shared == NULL) {
         return NULL;
     }
     return *shared->c_clock.self_ref;
