@@ -12,6 +12,16 @@
 #include "iolinki/od.h"
 
 /**
+ * @brief 只在内建表里使用的 RW 权限：Parameter 锁位仅在编入 DeviceAccessLocks 时存在。
+ *
+ * `IOLINK_FEATURE_ACCESS_LOCKS=0` 的镜像没有索引 0x000C，锁位永不匹配，表项
+ * 里留下它就是死配置。这是一个整数常量表达式，编译期折叠（不用 `#if` 是为了
+ * 让 `src/od.c` 的表体保持一行一个字段）。
+ */
+#define OD_ACCESS_RW_LOCKED_IF_BUILT \
+    (IOLINK_OD_ACCESS_RW | (IOLINK_FEATURE_ACCESS_LOCKS ? IOLINK_OD_ACCESS_LOCK_PARAM : 0U))
+
+/**
  * @file od_internal.h
  * @brief 对象字典的内部接口（库内部，不对外承诺）。
  *
