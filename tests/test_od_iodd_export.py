@@ -4,8 +4,12 @@
 参数的事实源是 C 对象字典表，IODD 只是导出物。本测试锁定
 examples/switching_sensor 的 C 表与随附 IODD 在参数语义上一致，
 并确认生成器确实使用表项（而不是任何 JSON 变量）生成每个属性。
+
+导出编译配置由调用方显式给出：这里必须传编译器、目标三元组与 include，
+生成器不猜宿主 ABI，也不读取 `compile_commands.json`。
 """
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -15,9 +19,20 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
+import iodd_extract  # noqa: E402
 import iodd_gen  # noqa: E402
 
 XSI_TYPE = '{http://www.w3.org/2001/XMLSchema-instance}type'
+
+# 与 tools/test_iodd_cli.py 相同的显式配置；可用环境变量指向别的工具链。
+CC = os.environ.get('IODD_CC', 'clang')
+TARGET = os.environ.get('IODD_TARGET', 'arm-none-eabi')
+
+
+def build_config(*include_dirs):
+    """显式导出配置：编译器、目标与每一项 include 都由调用方给出。"""
+    flags = ['-I' + str(ROOT / 'include')] + ['-I' + str(directory) for directory in include_dirs]
+    return iodd_extract.BuildConfig(CC, TARGET, flags)
 
 
 def strip_namespaces(root):
@@ -30,7 +45,8 @@ class OdIoddExport(unittest.TestCase):
         self.od_source = ROOT / 'examples/switching_sensor/switching_sensor_od.c'
         self.config_path = ROOT / 'examples/switching_sensor/device.json'
         self.shipped_xml = ROOT / 'examples/switching_sensor/device.xml'
-        self.variables = iodd_gen.parse_od_source(self.od_source)
+        self.build = build_config(self.od_source.parent)
+        self.variables = iodd_gen.parse_od_source(self.od_source, self.build)
         self.config = json.loads(self.config_path.read_text())
 
     def _shipped(self):
@@ -80,7 +96,8 @@ class OdIoddExport(unittest.TestCase):
             self.assertEqual(table['upperValue'], iodd['upperValue'], msg)
 
     def test_generator_exports_table_variables(self):
-        xml = iodd_gen.generate_bytes(self.config, iodd_gen.load_od_variables([self.od_source]))
+        xml = iodd_gen.generate_bytes(
+            self.config, iodd_gen.load_od_variables([(self.od_source, self.build)]))
         root = ET.fromstring(xml)
         strip_namespaces(root)
         for table in self.variables:
@@ -109,15 +126,45 @@ class OdIoddExport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'C object dictionary'):
             iodd_gen.generate_bytes(dict(self.config, variables=[]), [])
 
+    def test_od_source_needs_an_explicit_compilation_context(self):
+        """没有编译配置时不出结果：不猜宿主 ABI，也没有默认配置。"""
+        with self.assertRaises(TypeError):
+            iodd_gen.parse_od_source(self.od_source)
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'compiler path'):
+            iodd_extract.BuildConfig('', TARGET, ['-I' + str(ROOT / 'include')])
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'target triple'):
+            iodd_extract.BuildConfig(CC, '', ['-I' + str(ROOT / 'include')])
+
     def test_duplicate_index_is_rejected(self):
-        table = 'IOLINK_OD_SCALAR_STORAGE(%s, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RO, ' \
-                'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, ' \
-                '0U, 1U, 0U, "%s", NULL),\n'
+        table = ('IOLINK_OD_STORAGE_SCALAR(%s, &g_value, IOLINK_OD_ACCESS_RW, '
+                 'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, '
+                 '0U, 1U, 0U, "%s", NULL, NULL),\n')
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'duplicate.c'
-            path.write_text('#define IDX 0x0100U\n' + table % ('IDX', 'A') + table % ('IDX', 'B'))
+            path.write_text('#include "iolinki/od.h"\nstatic uint16_t g_value;\n'
+                            'static const iolink_od_entry_t t[] = {\n'
+                            '#define IDX 0x0100U\n' + table % ('IDX', 'A') + table % ('IDX', 'B')
+                            + '};\n')
             with self.assertRaisesRegex(ValueError, 'duplicate variable index'):
-                iodd_gen.parse_od_source(path)
+                iodd_gen.parse_od_source(path, self.build)
+
+    def test_exported_bytes_keep_the_protocol_length(self):
+        """bytes 的 bitLength 来自协议长度上限，不是指针大小或容量。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'bytes.c'
+            path.write_text('#include "iolinki/od.h"\n'
+                            'static uint8_t g_tag[8];\n'
+                            'static uint8_t g_tag_len;\n'
+                            'static const iolink_od_entry_t t[] = {\n'
+                            '    IOLINK_OD_STORAGE_BYTES(0x0100U, g_tag, sizeof(g_tag), &g_tag_len,\n'
+                            '                           IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,\n'
+                            '                           IOLINK_OD_STORAGE_VOLATILE, 4U, "Tag", NULL, '
+                            'NULL),\n'
+                            '};\n')
+            variables = iodd_gen.parse_od_source(path, self.build)
+        self.assertEqual([(v['datatype'], v['bitLength'], v['accessRights']) for v in variables],
+                         [('OctetStringT', 32, 'rw')])
+        self.assertNotIn('defaultValue', variables[0])
 
 
 if __name__ == '__main__':
