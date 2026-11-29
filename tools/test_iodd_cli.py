@@ -17,7 +17,6 @@ NS = {'i': 'http://www.io-link.com/IODD/2010/10'}
 
 sys.path.insert(0, str(ROOT / 'tools'))
 import iodd_extract  # noqa: E402
-import iodd_gen  # noqa: E402
 
 # 参数只能来自 C 对象字典表；提供 OD 源的示例在此登记。
 OD_SOURCES = {
@@ -31,12 +30,16 @@ TARGET = os.environ.get('IODD_TARGET', 'arm-none-eabi')
 
 
 def od_flags(*include_dirs, defines=()):
-    """`--cflag` 的完整 flag 形式：include 用 `-I<dir>`，define 用 `-DNAME`。"""
+    """`--cflag` 的完整 flag 形式：include 用 `-I<dir>`，define 用 `-DNAME`。
+
+    值以 `-` 开头时必须写成单个 token `--cflag=<flag>`，否则 argparse 会把它
+    当成另一个选项。
+    """
     flags = ['--cc', CC, '--target', TARGET]
     for directory in include_dirs:
-        flags += ['--cflag', '-I' + str(directory)]
+        flags.append('--cflag=-I' + str(directory))
     for define in defines:
-        flags += ['--cflag', '-D' + define]
+        flags.append('--cflag=-D' + define)
     return flags
 
 
@@ -87,6 +90,16 @@ class IoddCLI(unittest.TestCase):
 
     def generate_od(self, entries, config=None, ok=True, extra=''):
         return self.generate(config, od=[self.write_od(entries, extra=extra)], ok=ok)
+
+    def example_args(self, name, output=None):
+        """一个示例的完整 `generate` 参数：有 OD 源时附带显式编译配置。"""
+        args = ['generate', ROOT / f'examples/{name}/device.json', '-o',
+                Path(output or self.xml)]
+        source = OD_SOURCES.get(name)
+        if source is not None:
+            args += od_flags(ROOT / 'include', source.parent)
+            args += ['--od', source]
+        return args
 
     def od_variables(self, source, *include_dirs, defines=()):
         config = iodd_extract.BuildConfig(CC, TARGET,
@@ -153,7 +166,7 @@ class IoddCLI(unittest.TestCase):
         original = self.xml.read_bytes()
         bad = self.write_od(storage_scalar('0x0100U', low='100U', high='10U'))
         self.run_cli('generate', Path(self.tmp.name) / 'config.json', '-o', self.xml, '--od', bad,
-                     success=False)
+                     *od_flags(ROOT / 'include', bad.parent), success=False)
         self.assertEqual(self.xml.read_bytes(), original)
 
     def test_wrong_datatype_reference_rejected(self):
@@ -174,10 +187,7 @@ class IoddCLI(unittest.TestCase):
 
     def test_example_maps_and_boolean_fields(self):
         for name, device_id, output_bits in [('reference_device',5678,8), ('switching_sensor',5679,0)]:
-            args = ['generate', ROOT / f'examples/{name}/device.json', '-o', self.xml]
-            if name in OD_SOURCES:
-                args += ['--od', OD_SOURCES[name]]
-            self.run_cli(*args)
+            self.run_cli(*self.example_args(name))
             info = json.loads(self.run_cli('inspect', self.xml).stdout)
             self.assertEqual(info['deviceId'], device_id)
             self.assertEqual(info['processData'][0]['in']['fields'][0], {'bitOffset':8,'bitLength':16})
@@ -196,21 +206,19 @@ class IoddCLI(unittest.TestCase):
             cfg['testConfig'] = test
             path = Path(self.tmp.name) / 'invalid-tests.json'
             path.write_text(json.dumps(cfg))
-            self.run_cli('generate', path, '-o', self.xml, '--od', self.od, success=False)
+            self.run_cli('generate', path, '-o', self.xml, '--od', self.od,
+                         *od_flags(ROOT / 'include', self.od.parent), success=False)
             self.assertFalse(self.xml.exists())
 
     def test_app_tag_indices_accepted(self):
         # 0x0012/0x0013/0x0018 由 IODD 生成器作为标准识别变量单独声明；应用
-        # OD 现在也提供 0x0018-0x001A 标签，生成器接受但不重复输出。
-        for index in ('18U', '19U', '24U'):
+        # OD 只能声明三个标签 0x0018-0x001A，生成器接受但不重复输出。
+        for index in ('0x0018U', '0x0019U', '0x001AU'):
             self.generate_od(storage_scalar(index))
 
     def test_generated_business_rule_requirements(self):
         for name, value in [('reference_device', '0x00'), ('switching_sensor', '0x13,0x88')]:
-            args = ['generate', ROOT / f'examples/{name}/device.json', '-o', self.xml]
-            if name in OD_SOURCES:
-                args += ['--od', OD_SOURCES[name]]
-            self.run_cli(*args)
+            self.run_cli(*self.example_args(name))
             tree = ET.parse(self.xml)
             refs = {n.get('id') for n in tree.findall('.//i:StdVariableRef', NS)}
             self.assertTrue({'V_DirectParameters_2', 'V_ProductName', 'V_ApplicationSpecificTag'} <= refs)
@@ -240,10 +248,7 @@ class IoddCLI(unittest.TestCase):
         checker = os.environ['IODD_CHECKER']
         for example in ('reference_device', 'switching_sensor'):
             filename = Path(self.tmp.name) / f'iolinki-{example}-20261002-IODD1.1.xml'
-            args = ['generate', ROOT / f'examples/{example}/device.json', '-o', filename]
-            if example in OD_SOURCES:
-                args += ['--od', OD_SOURCES[example]]
-            self.run_cli(*args)
+            self.run_cli(*self.example_args(example, filename))
             positive = subprocess.run([checker, str(filename)], capture_output=True, text=True, timeout=45)
             self.assertEqual(positive.returncode, 0, positive.stdout + positive.stderr)
             filename.write_bytes(filename.read_bytes().replace(b'        <StdVariableRef id="V_ProductName" />\n', b''))
@@ -256,41 +261,233 @@ class IoddCLI(unittest.TestCase):
         for name, stem in (('reference_device', 'device'), ('switching_sensor', 'device'),
                            ('conformance_device', 'device')):
             base = ROOT / 'examples' / name
-            args = ['generate', base / (stem + '.json'), '-o', self.xml]
-            if name in OD_SOURCES:
-                args += ['--od', OD_SOURCES[name]]
-            self.run_cli(*args)
+            self.run_cli(*self.example_args(name, self.xml))
             self.assertEqual(self.xml.read_bytes(), (base / (stem + '.xml')).read_bytes(), name)
 
+    # 让 HANDLER 用例能编译的最小后端；提取只看指针是否为常量 NULL。
+    HANDLER_STUBS = (
+        'static iolink_result_t stub_read(iolink_app_t* self, const iolink_od_entry_t* entry,\n'
+        '                                 uint8_t* out, size_t cap)\n'
+        '{\n'
+        '    (void) self;\n'
+        '    (void) entry;\n'
+        '    (void) out;\n'
+        '    (void) cap;\n'
+        '    return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);\n'
+        '}\n'
+        'static iolink_result_t stub_write(iolink_app_t* self, const iolink_od_entry_t* entry,\n'
+        '                                  uint8_t subindex, const uint8_t* data, size_t len)\n'
+        '{\n'
+        '    (void) self;\n'
+        '    (void) entry;\n'
+        '    (void) subindex;\n'
+        '    (void) data;\n'
+        '    (void) len;\n'
+        '    return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);\n'
+        '}\n'
+        'static void stub_change(iolink_app_t* self, const iolink_od_entry_t* entry,\n'
+        '                        const uint8_t* data, size_t len)\n'
+        '{\n'
+        '    (void) self;\n'
+        '    (void) entry;\n'
+        '    (void) data;\n'
+        '    (void) len;\n'
+        '}\n'
+        'static uint8_t g_tag[8];\n'
+        'static uint8_t g_tag_len;\n')
+
     def test_invalid_od_entries_rejected(self):
-        handler_uint16 = ('IOLINK_OD_HANDLER_SCALAR(0x0100U, IOLINK_OD_DT_U8, 0U, '
-                          'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "T", '
-                          'iodd_read, iodd_write, NULL, NULL)')
+        """非法表项必须显式失败，并给出能区分原因的错误，而不是笼统的退出码。"""
+        # 头文件编译断言触发的拒绝：必须看到断言本身，避免把缺失的 include
+        # 或别处的编译错误当成规则命中。
+        assert_hit = ('parsing the C object dictionary failed', 'iolink_od_check_')
+        handler = (f'IOLINK_OD_HANDLER_SCALAR(0x0100U, IOLINK_OD_DT_U8, 0U, '
+                   f'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "T", '
+                   f'stub_read, stub_write, NULL, NULL)')
         cases = {
-            # 常量越界由头文件断言在编译期拒绝；提取必须把编译失败如实报出。
-            'range': (storage_scalar('0x0100U', low='100U', high='10U'),
-                      'compile-time constant'),
-            'default': (storage_scalar('0x0100U', default='70000U'),
-                        'compile-time constant'),
+            # 常量范围/默认值越界与保留区索引由头文件断言在编译期拒绝。
+            'range': (storage_scalar('0x0100U', low='100U', high='10U'), assert_hit),
+            'default': (storage_scalar('0x0100U', default='70000U'), assert_hit),
+            'reserved-index': (storage_scalar('0x0004U'), assert_hit),
             # 可写字节串必须给出协议长度上限。
             'bytes-block': ('IOLINK_OD_STORAGE_BYTES(0x0100U, g_tag, sizeof(g_tag), &g_tag_len, '
                             'IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE, '
-                            'IOLINK_OD_STORAGE_VOLATILE, 0U, "T", NULL, NULL)',
-                            'compile-time constant'),
+                            'IOLINK_OD_STORAGE_VOLATILE, 0U, "T", NULL, NULL)', assert_hit),
             # 无方向 HANDLER 能编译，但不可能被读写，导出必须显式失败。
-            'handler-direction': (handler_uint16.replace('iodd_read, iodd_write,', 'NULL, NULL,'),
-                                  'no access direction'),
-            # 索引落在保留区。
-            'reserved-index': (storage_scalar('0x0004U'), 'compile-time constant'),
+            'handler-direction': (handler.replace('stub_read, stub_write,', 'NULL, NULL,'),
+                                  ('no access direction',)),
+            # TRIGGER 的动作是 on_change：declare 一个永不执行的 write 后端是矛盾描述。
+            'trigger-write': (handler.replace('IOLINK_OD_WRITE_VOLATILE',
+                                              'IOLINK_OD_WRITE_TRIGGER'),
+                              ('TRIGGER entry declares a write callback',)),
+            # 可读但没有动作的 TRIGGER 也无法触发：与 init 的 TRIGGER 动作检查一致。
+            'trigger-no-action': (handler.replace('IOLINK_OD_WRITE_VOLATILE',
+                                                  'IOLINK_OD_WRITE_TRIGGER')
+                                  .replace('stub_read, stub_write,', 'stub_read, NULL,'),
+                                  ('TRIGGER entry has no on_change action',)),
         }
-        for label, (entry, reason) in cases.items():
+        for label, (entry, reasons) in cases.items():
             with self.subTest(label):
-                result = self.generate_od(entry, ok=False)
-                self.assertIn(reason, result.stderr, label)
+                result = self.generate_od(entry, ok=False, extra=self.HANDLER_STUBS)
+                for reason in reasons:
+                    self.assertIn(reason, result.stderr, label)
                 self.assertFalse(self.xml.exists(), label)
         cfg = copy.deepcopy(self.config)
         cfg['processData'][0]['in']['fields'][0]['datatype'] = 'UnknownT'
         self.generate(cfg, ok=False)
+        self.assertFalse(self.xml.exists())
+
+    def test_export_datatypes_match_the_c_description(self):
+        """U8/U16/U32/BOOL/bytes 与 HANDLER 的 datatype、长度、权限和默认值。"""
+        entries = ', '.join([
+            storage_scalar('0x0200U', ptr='g_value', low='0U', high='1000U', default='7U',
+                           name='Counter'),
+            storage_scalar('0x0201U', ptr='g_word', access='IOLINK_OD_ACCESS_READ',
+                           low='0U', high='0xFFFFU', default='1U', name='Serial'),
+            storage_scalar('0x0202U', ptr='g_flag', access='IOLINK_OD_ACCESS_WRITE',
+                           low='0U', high='0xFFU', default='0U', name='Command'),
+            ('IOLINK_OD_STORAGE_BOOL(0x0203U, &g_flag, IOLINK_OD_ACCESS_RW, '
+             'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 1U, "Enabled", '
+             'NULL, NULL)'),
+            ('IOLINK_OD_STORAGE_BYTES(0x0204U, g_tag, sizeof(g_tag), &g_tag_len, '
+             'IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 4U, '
+             '"Tag", NULL, NULL)'),
+            ('IOLINK_OD_HANDLER_SCALAR(0x0205U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_LOCK_PARAM, '
+             'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 100U, 9U, "Handler", '
+             'stub_read, stub_write, NULL, NULL)'),
+            ('IOLINK_OD_HANDLER_SCALAR(0x0206U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE, '
+             'IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U, "ReadOnly", stub_read, NULL, NULL, NULL)'),
+            ('IOLINK_OD_HANDLER_BYTES(0x0207U, 0U, IOLINK_OD_WRITE_VOLATILE, '
+             'IOLINK_OD_STORAGE_VOLATILE, 6U, "Block", NULL, stub_write, NULL, NULL)'),
+            # TRIGGER + read：可读的动作对象；动作本身给写方向。
+            ('IOLINK_OD_HANDLER_SCALAR(0x0208U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER, '
+             'IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U, "Teach", stub_read, NULL, NULL, '
+             'stub_change)'),
+            # 只有动作的 TRIGGER：只写。
+            ('IOLINK_OD_HANDLER_SCALAR(0x0209U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER, '
+             'IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U, "Reset", NULL, NULL, NULL, stub_change)'),
+        ])
+        variables = {v['index']: v
+                     for v in self.od_variables(self.write_od(entries, extra=self.HANDLER_STUBS))}
+        expected = {
+            0x0200: ('UIntegerT', 16, 'rw', 7, 0, 1000),
+            0x0201: ('UIntegerT', 32, 'ro', 1, 0, 0xFFFF),
+            0x0202: ('UIntegerT', 8, 'wo', 0, 0, 0xFF),
+            0x0203: ('BooleanT', 1, 'rw', 1, 0, 1),
+            0x0204: ('OctetStringT', 32, 'rw', None, None, None),
+            0x0205: ('UIntegerT', 16, 'rw', 9, 0, 100),
+            0x0206: ('UIntegerT', 8, 'ro', 0, 0, 0xFF),
+            0x0207: ('OctetStringT', 48, 'wo', None, None, None),
+            0x0208: ('UIntegerT', 8, 'rw', None, 1, 1),
+            0x0209: ('UIntegerT', 8, 'wo', None, 1, 1),
+        }
+        self.assertEqual(sorted(variables), sorted(expected))
+        for index, (datatype, bits, rights, default, low, high) in expected.items():
+            variable = variables[index]
+            self.assertEqual((variable['datatype'], variable['bitLength'], variable['accessRights']),
+                             (datatype, bits, rights), hex(index))
+            self.assertEqual(variable.get('defaultValue'), default, hex(index))
+            self.assertEqual(variable.get('lowerValue'), low, hex(index))
+            self.assertEqual(variable.get('upperValue'), high, hex(index))
+
+    def test_extraction_follows_the_compiler_semantics(self):
+        """typedef、头文件对象、成员指针、宏别名与 #if 都按给定编译配置解析。"""
+        base = Path(self.tmp.name)
+        (base / 'app_types.h').write_text(
+            'typedef uint16_t app_word_t;\n'
+            'typedef struct\n'
+            '{\n'
+            '    uint8_t enabled;\n'
+            '    uint32_t counter;\n'
+            '} app_state_t;\n'
+            'extern app_word_t g_header_word;\n'
+            'extern app_state_t g_state;\n'
+            '#define APP_IDX_WORD 0x0200U\n'
+            '#define APP_NAME_WORD "Header word"\n'
+            '#define APP_NO_WRITE ((iolink_od_write_fn) NULL)\n')
+        source = base / 'od.c'
+        source.write_text(
+            '#include "iolinki/od.h"\n'
+            '#include "app_types.h"\n'
+            'app_word_t g_header_word;\n'
+            'app_state_t g_state;\n'
+            'static uint8_t g_extra;\n'
+            'static iolink_result_t stub_read(iolink_app_t* self, const iolink_od_entry_t* entry,\n'
+            '                                 uint8_t* out, size_t cap)\n'
+            '{\n'
+            '    (void) self;\n'
+            '    (void) entry;\n'
+            '    (void) out;\n'
+            '    (void) cap;\n'
+            '    return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);\n'
+            '}\n'
+            'static const iolink_od_entry_t t[] = {\n'
+            '    IOLINK_OD_STORAGE_SCALAR(APP_IDX_WORD, &g_header_word, IOLINK_OD_ACCESS_RW,\n'
+            '                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
+            '                             0U, 0xFFFFU, 0U, APP_NAME_WORD, NULL, NULL),\n'
+            '    IOLINK_OD_STORAGE_SCALAR(0x0201U, &g_state.counter, IOLINK_OD_ACCESS_READ,\n'
+            '                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
+            '                             0U, 0xFFFFFFFFU, 0U, "Counter", NULL, NULL),\n'
+            '    IOLINK_OD_HANDLER_SCALAR(0x0203U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,\n'
+            '                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "Read only",\n'
+            '                             stub_read, APP_NO_WRITE, NULL, NULL),\n'
+            '#if defined(APP_EXTRA_PARAMETER)\n'
+            '    IOLINK_OD_STORAGE_SCALAR(0x0202U, &g_extra, IOLINK_OD_ACCESS_RW,\n'
+            '                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
+            '                             0U, 0xFFU, 0U, "Extra", NULL, NULL),\n'
+            '#endif\n'
+            '};\n')
+        variables = {v['index']: v for v in self.od_variables(source, base,
+                                                             defines=['APP_EXTRA_PARAMETER'])}
+        self.assertEqual(sorted(variables), [0x0200, 0x0201, 0x0202, 0x0203])
+        self.assertEqual(variables[0x0200]['name'], 'Header word')
+        self.assertEqual(variables[0x0200]['bitLength'], 16)  # typedef 的宽度
+        self.assertEqual(variables[0x0201]['bitLength'], 32)  # 结构体成员指针
+        self.assertEqual(variables[0x0201]['accessRights'], 'ro')
+        # 强制转换的 NULL 别名仍然是"没有写后端"，不会被当成非空回调。
+        self.assertEqual(variables[0x0203]['accessRights'], 'ro')
+        without_define = {v['index'] for v in self.od_variables(source, base)}
+        self.assertEqual(without_define, {0x0200, 0x0201, 0x0203})
+
+    def test_extraction_requires_an_explicit_compiler_configuration(self):
+        """没有 --cc/--target 时不得猜测宿主 ABI；JSON-only 仍然不需要编译配置。"""
+        source = self.write_od(storage_scalar('0x0100U'))
+        config = Path(self.tmp.name) / 'config.json'
+        config.write_text(json.dumps(self.config))
+        result = self.run_cli('generate', config, '-o', self.xml, '--od', source, success=False)
+        self.assertIn('--cc and --target are required with --od', result.stderr)
+        self.assertFalse(self.xml.exists())
+        result = self.run_cli('generate', config, '-o', self.xml, '--cc', CC, success=False)
+        self.assertIn('--cc is only meaningful together with --od', result.stderr)
+        self.assertFalse(self.xml.exists())
+
+    def test_extraction_rejects_tables_and_indexes_it_cannot_resolve(self):
+        """读不出编译器语义的表与被两个源覆盖的索引都必须显式失败。"""
+        base = Path(self.tmp.name)
+        # 运行期才填内容的表没有可读的常量初始化器，不能当作元数据。
+        mutable = base / 'mutable.c'
+        mutable.write_text('#include "iolinki/od.h"\nstatic iolink_od_entry_t t[1];\n')
+        with self.assertRaises(iodd_extract.ExtractionError) as caught:
+            self.od_variables(mutable)
+        self.assertIn('not a constant initializer list', str(caught.exception))
+        # 完全没有表：报"没有找到表"，而不是导出空变量集。
+        notable = base / 'notable.c'
+        notable.write_text('#include "iolinki/od.h"\n')
+        with self.assertRaises(iodd_extract.ExtractionError) as caught:
+            self.od_variables(notable)
+        self.assertIn('no `const iolink_od_entry_t[...]` table found', str(caught.exception))
+        empty = base / 'empty.c'
+        empty.write_text('#include "iolinki/od.h"\nstatic const iolink_od_entry_t t[] = {};\n')
+        with self.assertRaises(iodd_extract.ExtractionError) as caught:
+            self.od_variables(empty)
+        self.assertIn('has no entries', str(caught.exception))
+        first = self.write_od(storage_scalar('0x0100U'), name='first.c')
+        second = self.write_od(storage_scalar('0x0100U', name='Other'), name='second.c')
+        config = Path(self.tmp.name) / 'config.json'
+        config.write_text(json.dumps(self.config))
+        result = self.run_cli('generate', config, '-o', self.xml, '--od', first, '--od', second,
+                              *od_flags(ROOT / 'include', base), success=False)
+        self.assertIn('duplicate OD variable indexes across sources', result.stderr)
         self.assertFalse(self.xml.exists())
 
     def test_invalid_document_metadata_rejected(self):
@@ -300,29 +497,66 @@ class IoddCLI(unittest.TestCase):
             cfg[key] = value
             path = Path(self.tmp.name) / 'bad.json'
             path.write_text(json.dumps(cfg))
-            self.run_cli('generate', path, '-o', self.xml, '--od', self.od, success=False)
+            self.run_cli('generate', path, '-o', self.xml, '--od', self.od,
+                         *od_flags(ROOT / 'include', self.od.parent), success=False)
 
     def test_sensor_c_wire_data_and_parameter_services_match_iodd(self):
         """Decode bytes from the actual application C implementation using IODD offsets."""
         library = Path(self.tmp.name) / 'sensor.so'
         shim = Path(self.tmp.name) / 'sensor_shim.c'
-        # 测试只链接示例的 OD 应用；这里用一个测试专用垫片把 ctypes 调用
-        # 接到对象字典 API。
+        # 测试只链接示例的 OD 应用；垫片把它接到真实的设备级 OD 入口。
         shim.write_text(r"""
 #include "switching_sensor.h"
+#include "iolinki/device.h"
 #include "iolinki/od.h"
+#include "iolinki/port.h"
 #include <stddef.h>
+#include <string.h>
 
+/* 设备上下文只保存配置指针，因此这里引用的每个对象都必须覆盖整个使用期：
+ * 配置、栈参数、应用 trait、身份、OD 表与实例单元全部是文件作用域。 */
 static switching_sensor_t g_sensor;
 static iolink_od_app_t g_app;
-/* 长期存活的唯一 self 单元；OD 上下文只保存对它的引用。 */
-static iolink_app_t* g_self_cell;
+static iolink_device_ctx_t g_device;
+static iolink_device_config_t g_config;
+static iolink_device_app_t g_app_trait;
+static uint64_t g_time_us;
 
-void shim_init(void)
+static uint64_t shim_time_us(iolink_app_t* self) { (void) self; return g_time_us; }
+static int shim_phy_init(iolink_app_t* self) { (void) self; return 0; }
+static void shim_phy_set_mode(iolink_app_t* self, iolink_phy_mode_t mode)
+{
+    (void) self;
+    (void) mode;
+}
+
+static const iolink_phy_api_t k_phy = {.init = shim_phy_init, .set_mode = shim_phy_set_mode};
+static const iolink_stack_config_t k_stack = {
+    .m_seq_type = IOLINK_M_SEQ_TYPE_2_V, .od_width = 1U, .pd_in_len = 0U, .pd_out_len = 0U};
+static const iolink_device_info_t k_info = {
+    .vendor_name = "iolinki", .vendor_text = "iolinki", .product_name = "Switching sensor",
+    .product_id = "switching-sensor", .product_text = "Switching sensor",
+    .serial_number = "0", .hardware_revision = "0", .firmware_revision = "0",
+    .vendor_id = 1234U, .device_id = 5679U, .min_cycle_time = 100U,
+    .revision_id = IOLINK_REVISION_ID_1_1, .device_status = 0U, .access_locks = 0U};
+
+/* 真实移植的临界区：覆盖 src/platform.c 的弱默认实现，否则 init 拒绝启动。 */
+iolink_critical_state_t iolink_critical_enter(void) { return (iolink_critical_state_t) 0; }
+void iolink_critical_exit(iolink_critical_state_t state) { (void) state; }
+
+int shim_init(void)
 {
     switching_sensor_init(&g_sensor);
     switching_sensor_od_init(&g_app);
-    g_self_cell = (iolink_app_t*) &g_sensor;
+    g_app_trait.self = (iolink_app_t*) &g_sensor;
+    g_app_trait.time_us = shim_time_us;
+    (void) memset(&g_config, 0, sizeof g_config);
+    g_config.phy = &k_phy;
+    g_config.stack = &k_stack;
+    g_config.app = &g_app_trait;
+    g_config.device_info = &k_info;
+    g_config.od = &g_app;
+    return iolink_device_init(&g_device, &g_config);
 }
 
 const unsigned char* shim_pd(void) { return g_sensor.pd; }
@@ -334,38 +568,23 @@ unsigned shim_threshold(void) { return (unsigned) g_sensor.threshold; }
 
 int shim_read(unsigned index, unsigned sub, unsigned char* out, size_t cap, size_t* len)
 {
-    iolink_od_ctx_t ctx = {0};
-    const iolink_od_entry_t* entry = iolink_od_find(&g_app, (unsigned short) index,
-                                                    (unsigned char) sub);
-    ctx.app = &g_app;
-    ctx.self_ref = &g_self_cell;
-    if (entry == 0) {
-        return -1;
-    }
-    iolink_result_t r = iolink_od_read_value(&ctx, entry, (unsigned char) sub, out, cap);
+    const iolink_result_t r = iolink_device_od_read(&g_device, (uint16_t) index, (uint8_t) sub,
+                                                    out, cap);
     *len = (size_t) r.len;
     return r.code;
 }
 
 int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t len)
 {
-    iolink_od_ctx_t ctx = {0};
-    const iolink_od_entry_t* entry = iolink_od_find(&g_app, (unsigned short) index,
-                                                    (unsigned char) sub);
-    ctx.app = &g_app;
-    ctx.self_ref = &g_self_cell;
-    if (entry == 0) {
-        return -1;
-    }
-    return iolink_od_write_value(&ctx, entry, (unsigned char) sub, data, len).code;
+    return iolink_device_od_write(&g_device, (uint16_t) index, (uint8_t) sub, data, len).code;
 }
 """)
-        subprocess.run(['cc', '-shared', '-fPIC', '-I' + str(ROOT / 'include'),
+        subprocess.run(['cc', '-shared', '-fPIC', '-std=c99', '-Wall', '-Werror',
+                        '-I' + str(ROOT / 'include'),
                         '-I' + str(ROOT / 'examples/switching_sensor'),
                         str(ROOT / 'examples/switching_sensor/switching_sensor.c'),
                         str(ROOT / 'examples/switching_sensor/switching_sensor_od.c'),
-                        str(ROOT / 'src/od.c'),
-                        str(ROOT / 'src/device_info.c'), str(ROOT / 'src/platform.c'),
+                        *sorted(str(path) for path in (ROOT / 'src').glob('*.c')),
                         str(shim), '-o', str(library)], check=True)
         lib = ctypes.CDLL(str(library))
         lib.shim_sample.argtypes = [ctypes.c_uint, ctypes.c_int]
@@ -377,7 +596,7 @@ int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t l
         lib.shim_write.restype = ctypes.c_int
         lib.shim_threshold.restype = ctypes.c_uint
         lib.shim_pd.restype = ctypes.POINTER(ctypes.c_uint8 * 3)
-        lib.shim_init()
+        self.assertEqual(lib.shim_init(), 0)
         self.generate()
         info = json.loads(self.run_cli('inspect', self.xml).stdout)
         for sample, valid in [(5100, True), (4900, True), (4800, True), (12345, False)]:
@@ -386,7 +605,7 @@ int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t l
             fields = info['processData'][0]['in']['fields']
             values = [(wire >> f['bitOffset']) & ((1 << f['bitLength']) - 1) for f in fields]
             self.assertEqual(values, [sample, int(valid), int(output)])
-        table = {v['index']: v['bitLength'] for v in iodd_gen.parse_od_source(self.od)}
+        table = {v['index']: v['bitLength'] for v in self.od_variables(self.od)}
         for variable in info['variables']:
             index = variable['index']
             if variable['accessRights'] != 'wo':
@@ -407,10 +626,7 @@ int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t l
     def test_examples_validate_against_official_schema(self):
         for name, stem in (('reference_device', 'device'), ('switching_sensor', 'device'),
                            ('conformance_device', 'device')):
-            args = ['generate', ROOT / f'examples/{name}/' / (stem + '.json'), '-o', self.xml]
-            if name in OD_SOURCES:
-                args += ['--od', OD_SOURCES[name]]
-            self.run_cli(*args)
+            self.run_cli(*self.example_args(name))
             self.run_cli('validate', self.xml, '--schema', os.environ['IODD_SCHEMA'])
 
 if __name__ == '__main__':
