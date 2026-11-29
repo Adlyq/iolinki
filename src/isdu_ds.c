@@ -34,17 +34,17 @@
 static size_t isdu_append_ds_index_list(iolink_ds_ctx_t* ds, uint8_t* buf, size_t pos)
 {
     const size_t n = iolink_ds_param_count(ds);
+    iolink_od_entry_t entry;
     for (size_t i = 0U; i < n; i++) {
-        const iolink_od_entry_t* entry = iolink_ds_param_entry(ds, i);
-        if (entry == NULL) {
+        if (!iolink_result_succeeded(iolink_ds_param_entry(ds, i, &entry))) {
             break;
         }
         if ((pos + 3U) > IOLINK_ISDU_BUFFER_SIZE) {
             break;
         }
-        buf[pos++] = (uint8_t) (entry->index >> 8);
-        buf[pos++] = (uint8_t) (entry->index & 0xFFU);
-        buf[pos++] = entry->subindex;
+        buf[pos++] = (uint8_t) (entry.index >> 8);
+        buf[pos++] = (uint8_t) (entry.index & 0xFFU);
+        buf[pos++] = entry.subindex;
     }
     if ((pos + 2U) <= IOLINK_ISDU_BUFFER_SIZE) {
         buf[pos++] = 0x00U; /* 终止标记 */

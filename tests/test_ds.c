@@ -1735,7 +1735,8 @@ static void test_ds_unbound_context_rejects_without_side_effects(void** state)
 
     /* 集合枚举在未绑定时为空。 */
     assert_int_equal(iolink_ds_param_count(&ds), 0U);
-    assert_null(iolink_ds_param_entry(&ds, 0U));
+    iolink_od_entry_t param;
+    assert_int_equal(iolink_ds_param_entry(&ds, 0U, &param).code, IOLINK_RESULT_INVALID);
 
     /* 复位/建镜像/刷新在写 image_valid 之前就被拒绝。 */
     ds.image_valid = true;

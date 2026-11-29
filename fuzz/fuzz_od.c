@@ -15,11 +15,14 @@
  * table, then runs the codec, default, read, write and restore paths on it.
  *
  * What the target asserts (in addition to the sanitizers):
- *  - a lookup either misses or returns an entry that really belongs to one of
- *    the two tables (`iolink_od_at()` / the application array);
- *  - `iolink_od_at()` is NULL exactly past the end of the standard table;
+ *  - a lookup either misses or returns an entry whose contents really belong to
+ *    one of the two tables (`iolink_od_at()` / the application array);
+ *  - `iolink_od_at()` fails exactly past the end of the standard table;
  *  - codec and default output never exceed `IOLINK_OD_MAX_SIZE`;
  *  - the application storage is only touched through its declared width.
+ *
+ * Lookups materialise their result into a caller-owned object, so the harness
+ * compares entry contents, never addresses.
  */
 
 #include <stdbool.h>
@@ -113,25 +116,34 @@ static const iolink_od_entry_t k_bad_capacity_entry[] = {
 
 static const iolink_od_app_t k_app = {.entries = k_entries, .count = 3U};
 
-/** @brief Is @p entry one of the standard table's entries? */
+/** @brief Do the contents of @p entry match one of the standard table entries?
+ *
+ * A lookup no longer hands out a pointer into the built-in table: the result is
+ * a copy owned by the caller, so address identity is meaningless here. The
+ * built-in table has static storage duration, so its padding bytes are zero and
+ * the byte-wise materialisation keeps them equal; comparing whole objects is
+ * therefore exact.
+ */
 static bool in_standard_table(const iolink_od_entry_t* entry)
 {
     const size_t count = iolink_od_count();
     for (size_t i = 0U; i < count; i++) {
-        if (iolink_od_at(i) == entry) {
+        iolink_od_entry_t candidate;
+        if (!iolink_result_succeeded(iolink_od_at(i, &candidate))) {
+            abort(); /* a numbered entry must be materialisable */
+        }
+        if (memcmp(&candidate, entry, sizeof(candidate)) == 0) {
             return true;
         }
     }
     return false;
 }
 
-/** @brief Is @p entry one of the application table's entries? */
+/** @brief Do the contents of @p entry match one of the application entries? */
 static bool in_app_table(const iolink_od_entry_t* entry)
 {
-    /* Compare equality per element: relational comparison between pointers to
-     * different objects is undefined, and a lookup must never return one. */
     for (size_t i = 0U; i < k_app.count; i++) {
-        if (&k_entries[i] == entry) {
+        if (memcmp(&k_entries[i], entry, sizeof(k_entries[i])) == 0) {
             return true;
         }
     }
@@ -164,15 +176,19 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 
     /* The standard table boundary is exact. */
     const size_t std_count = iolink_od_count();
-    if ((std_count > 0U) && (iolink_od_at(std_count - 1U) == NULL)) {
+    iolink_od_entry_t last_std;
+    if ((std_count > 0U) && !iolink_result_succeeded(iolink_od_at(std_count - 1U, &last_std))) {
         abort();
     }
-    if (iolink_od_at(std_count) != NULL) {
+    iolink_od_entry_t past_end;
+    if (iolink_result_succeeded(iolink_od_at(std_count, &past_end))) {
         abort();
     }
 
-    const iolink_od_entry_t* entry = iolink_od_find(&k_app, index, subindex);
-    if (entry != NULL) {
+    iolink_od_entry_t found;
+    const iolink_od_entry_t* entry = NULL;
+    if (iolink_result_succeeded(iolink_od_find(&k_app, index, subindex, &found))) {
+        entry = &found;
         if (!in_standard_table(entry) && !in_app_table(entry)) {
             /* A lookup must never invent an entry. */
             abort();
@@ -205,6 +221,9 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     iolink_app_t* cell = NULL;
     iolink_od_ctx_t ctx = {.app = &k_app, .self_ref = &cell};
     const iolink_result_t written = iolink_od_write_value(&ctx, entry, subindex, value, len);
+    /* The block entry is identified by index, not address: a lookup hit is a
+     * caller-owned copy. */
+    const bool block_entry = (entry->index == k_entries[2].index);
 
     if (iolink_result_succeeded(written)) {
         /* A successful write must be observable through the read path: the copy
@@ -216,7 +235,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         if (!iolink_result_succeeded(read_back)) {
             abort();
         }
-        if (entry == &k_entries[2]) {
+        if (block_entry) {
             if (read_back.len != len) {
                 abort();
             }
@@ -237,7 +256,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     if (g_block_len > sizeof(g_block)) {
         abort();
     }
-    if ((entry == &k_entries[2]) && iolink_result_succeeded(restored) && (g_block_len != len)) {
+    if (block_entry && iolink_result_succeeded(restored) && (g_block_len != len)) {
         abort();
     }
 

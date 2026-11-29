@@ -174,10 +174,10 @@ static void test_od_switching_sensor(void** state)
     iolink_isdu_bind_od(&ctx, &app);
 
     /* 表项默认值与应用初值一致，并据此读出。 */
-    const iolink_od_entry_t* threshold_entry =
-        iolink_od_find(&app, SWITCHING_SENSOR_IDX_THRESHOLD, 0U);
-    assert_non_null(threshold_entry);
-    assert_int_equal(iolink_od_default(threshold_entry, buf, sizeof(buf)).len, 2U);
+    iolink_od_entry_t threshold_entry;
+    assert_true(iolink_result_succeeded(
+        iolink_od_find(&app, SWITCHING_SENSOR_IDX_THRESHOLD, 0U, &threshold_entry)));
+    assert_int_equal(iolink_od_default(&threshold_entry, buf, sizeof(buf)).len, 2U);
     assert_int_equal((buf[0] << 8) | buf[1], 5000);
     assert_int_equal(od_read(&ctx, SWITCHING_SENSOR_IDX_THRESHOLD, 0U, buf, sizeof(buf)), 2);
     assert_int_equal((buf[0] << 8) | buf[1], 5000);
@@ -219,13 +219,14 @@ static void test_od_switching_sensor(void** state)
     assert_int_equal(buf[1], IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
 
     /* OD 层自己也守住 max_subindex：直接调用值层（不经 ISDU）同样拒绝。 */
-    const iolink_od_entry_t* threshold = iolink_od_find(&app, SWITCHING_SENSOR_IDX_THRESHOLD, 0U);
+    iolink_od_entry_t threshold;
     iolink_app_t* od_cell = (iolink_app_t * IOLINK_NULLABLE) & sensor;
     iolink_od_ctx_t od = {.app = &app, .self_ref = &od_cell};
-    assert_non_null(threshold);
-    assert_int_equal(iolink_od_read_value(&od, threshold, 1U, buf, sizeof(buf)).code,
+    assert_true(iolink_result_succeeded(
+        iolink_od_find(&app, SWITCHING_SENSOR_IDX_THRESHOLD, 0U, &threshold)));
+    assert_int_equal(iolink_od_read_value(&od, &threshold, 1U, buf, sizeof(buf)).code,
                      IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
-    assert_int_equal(iolink_od_write_value(&od, threshold, 1U, buf, 2U).code,
+    assert_int_equal(iolink_od_write_value(&od, &threshold, 1U, buf, 2U).code,
                      IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
 }
 
@@ -338,9 +339,14 @@ static void test_od_codec_edges(void** state)
     assert_null(iolink_od_codec(0xFFU));
     /* 内建标准表规模契约：新增内建项时同步更新此处。 */
     assert_int_equal(iolink_od_count(), 21U);
-    assert_non_null(iolink_od_at(0U));
-    assert_non_null(iolink_od_at(iolink_od_count() - 1U));
-    assert_null(iolink_od_at(iolink_od_count()));
+    iolink_od_entry_t entry;
+    assert_true(iolink_result_succeeded(iolink_od_at(0U, &entry)));
+    assert_true(iolink_result_succeeded(iolink_od_at(iolink_od_count() - 1U, &entry)));
+    /* 越界不写 out，NULL out 是显式错误而不是静默成功。 */
+    entry.index = 0xA5A5U;
+    assert_int_equal(iolink_od_at(iolink_od_count(), &entry).code, IOLINK_RESULT_NOT_HANDLED);
+    assert_int_equal(entry.index, 0xA5A5U);
+    assert_int_equal(iolink_od_at(0U, TEST_NULL(iolink_od_entry_t*)).code, IOLINK_RESULT_INVALID);
 
     /* decode：空参数、非标量、范围越界。 */
     assert_int_equal(iolink_od_decode(TEST_NULL(const iolink_od_entry_t*), buf, 1U, &value).code,
@@ -379,10 +385,13 @@ static void test_od_codec_edges(void** state)
     assert_true(iolink_result_succeeded(iolink_od_check_value(octet, NULL, block_ok, 4U)));
     assert_int_equal(iolink_od_check_value(octet, NULL, block_too_long, 5U).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
-    const iolink_od_entry_t* detailed = iolink_od_find(NULL, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U);
-    assert_non_null(detailed);
-    assert_int_equal(detailed->block_len, 0U);
-    assert_true(iolink_result_succeeded(iolink_od_check_value(detailed, NULL, buf, 8U)));
+    const iolink_od_entry_t* detailed_entry = NULL;
+    iolink_od_entry_t detailed;
+    assert_true(iolink_result_succeeded(
+        iolink_od_find(NULL, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U, &detailed)));
+    detailed_entry = &detailed;
+    assert_int_equal(detailed.block_len, 0U);
+    assert_true(iolink_result_succeeded(iolink_od_check_value(detailed_entry, NULL, buf, 8U)));
 }
 
 static void test_od_lookup_edges(void** state)
@@ -390,14 +399,19 @@ static void test_od_lookup_edges(void** state)
     (void) state;
     iolink_od_app_t empty = {0};
 
-    /* 空应用表与空指针都返回 NULL，而不是解引用。 */
+    /* 空应用表与空指针都返回失败，而不是解引用。 */
+    iolink_od_entry_t entry;
     assert_null(iolink_od_find_app(NULL, 0x0100U, 0U));
     assert_null(iolink_od_find_app(&empty, 0x0100U, 0U));
-    assert_null(iolink_od_find(&empty, 0x0004U, 0U));
+    assert_int_equal(iolink_od_find(&empty, 0x0004U, 0U, &entry).code, IOLINK_RESULT_NOT_HANDLED);
+    assert_int_equal(iolink_od_find(&empty, 0x0004U, 0U, TEST_NULL(iolink_od_entry_t*)).code,
+                     IOLINK_RESULT_INVALID);
 
     /* 标准表不含 DS 项；DS 成员全部来自应用的标签表。 */
     assert_int_equal(iolink_od_ds_count(), 0U);
-    assert_null(iolink_od_ds_at(0U));
+    assert_int_equal(iolink_od_ds_at(0U, &entry).code, IOLINK_RESULT_NOT_HANDLED);
+    assert_int_equal(iolink_od_ds_at(0U, TEST_NULL(iolink_od_entry_t*)).code,
+                     IOLINK_RESULT_INVALID);
     const iolink_od_app_t* tags = test_default_tag_od();
     assert_int_equal(iolink_od_ds_count_app(tags), 3U);
     assert_null(iolink_od_ds_at_app(tags, iolink_od_ds_count_app(tags)));
@@ -595,23 +609,29 @@ static void test_od_table_contract(void** state)
                                 IOLINK_IDX_PROCESS_DATA_OUTPUT,
                                 IOLINK_IDX_ERROR_STATS};
     for (size_t i = 0U; i < (sizeof(present) / sizeof(present[0])); i++) {
-        assert_non_null(iolink_od_find(NULL, present[i], 0U));
+        iolink_od_entry_t entry;
+        assert_true(iolink_result_succeeded(iolink_od_find(NULL, present[i], 0U, &entry)));
+        assert_int_equal(entry.index, present[i]);
     }
-    assert_null(iolink_od_find(NULL, 0x0004U, 0U)); /* Table B.8 保留 */
-    assert_null(iolink_od_find(NULL, 0x001CU, 0U));
+    iolink_od_entry_t entry;
+    assert_int_equal(iolink_od_find(NULL, 0x0004U, 0U, &entry).code,
+                     IOLINK_RESULT_NOT_HANDLED); /* Table B.8 保留 */
+    assert_int_equal(iolink_od_find(NULL, 0x001CU, 0U, &entry).code, IOLINK_RESULT_NOT_HANDLED);
 
     /* codec：长度不足/超长分别映射 0x34/0x33，范围错误码唯一。 */
-    const iolink_od_entry_t* status_entry = iolink_od_find(NULL, IOLINK_IDX_DEVICE_STATUS, 0U);
-    assert_non_null(status_entry);
+    iolink_od_entry_t status_entry;
+    assert_true(
+        iolink_result_succeeded(iolink_od_find(NULL, IOLINK_IDX_DEVICE_STATUS, 0U, &status_entry)));
     uint32_t value = 0U;
-    assert_int_equal(iolink_od_decode(status_entry, buf, 0U, &value).code,
+    assert_int_equal(iolink_od_decode(&status_entry, buf, 0U, &value).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
-    assert_int_equal(iolink_od_decode(status_entry, buf, 2U, &value).code,
+    assert_int_equal(iolink_od_decode(&status_entry, buf, 2U, &value).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
 
-    const iolink_od_entry_t* app_tag = iolink_od_find(tags, IOLINK_IDX_APPLICATION_TAG, 0U);
-    assert_non_null(app_tag);
-    assert_int_equal(iolink_od_default(app_tag, buf, sizeof(buf)).len, 0);
+    iolink_od_entry_t app_tag;
+    assert_true(
+        iolink_result_succeeded(iolink_od_find(tags, IOLINK_IDX_APPLICATION_TAG, 0U, &app_tag)));
+    assert_int_equal(iolink_od_default(&app_tag, buf, sizeof(buf)).len, 0);
     assert_int_equal(iolink_od_default(&k_single_entry[0], buf, sizeof(buf)).len, 2);
     assert_int_equal(buf[1], 0x2AU);
 }
@@ -1061,19 +1081,20 @@ static void test_od_restore_value_paths(void** state)
                      IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
 
     /* WO 的内建表项：普通读被方向检查拒绝，恢复路径不处理内建处理器。 */
-    const iolink_od_entry_t* builtin = iolink_od_find(NULL, IOLINK_IDX_SYSTEM_COMMAND, 0U);
-    assert_non_null(builtin);
-    assert_int_equal(iolink_od_restore_value(&ctx, builtin, 0U, wire, 1U).code,
+    iolink_od_entry_t builtin;
+    assert_true(
+        iolink_result_succeeded(iolink_od_find(NULL, IOLINK_IDX_SYSTEM_COMMAND, 0U, &builtin)));
+    assert_int_equal(iolink_od_restore_value(&ctx, &builtin, 0U, wire, 1U).code,
                      IOLINK_RESULT_NOT_HANDLED);
     assert_int_equal(
-        iolink_od_read_value(&ctx, builtin, 0U, string_buffer, sizeof(string_buffer)).code,
+        iolink_od_read_value(&ctx, &builtin, 0U, string_buffer, sizeof(string_buffer)).code,
         IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
 
     /* TAG 恢复走标签存储，不经过 hook。 */
-    const iolink_od_entry_t* tag =
-        iolink_od_find(test_params_od(test_env_params(&g_od_env)), IOLINK_IDX_APPLICATION_TAG, 0U);
-    assert_non_null(tag);
-    assert_true(iolink_result_succeeded(iolink_od_restore_value(&ctx, tag, 0U, wire, 2U)));
+    iolink_od_entry_t tag;
+    assert_true(iolink_result_succeeded(iolink_od_find(test_params_od(test_env_params(&g_od_env)),
+                                                       IOLINK_IDX_APPLICATION_TAG, 0U, &tag)));
+    assert_true(iolink_result_succeeded(iolink_od_restore_value(&ctx, &tag, 0U, wire, 2U)));
     const iolink_result_t tag_read = test_params_read(
         test_env_params(&g_od_env), IOLINK_IDX_APPLICATION_TAG, 0U, tag_out, sizeof(tag_out));
     assert_int_equal(tag_read.len, 2U);

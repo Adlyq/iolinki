@@ -427,14 +427,18 @@ uint32_t iolink_ds_checksum(const iolink_ds_ctx_t* ctx);
 size_t iolink_ds_param_count(const iolink_ds_ctx_t* ctx);
 
 /**
- * @brief 取 DS 集合中第 @p i 个表项。
+ * @brief 取 DS 集合中第 @p i 个表项，物化到 @p out。
+ *
+ * 集合由对象字典派生，内建项与调用方的查表路径一样按需复制到 @p out：
+ * 本函数不返回标准表内的稳定指针。
  *
  * @param ctx DS 上下文
  * @param i   集合索引
- * @return const iolink_od_entry_t* 表项指针；越界或未绑定时返回 NULL。
+ * @param out 接收表项的调用方对象；NULL 返回 `IOLINK_RESULT_INVALID`
+ * @return 命中 `IOLINK_RESULT_OK`；@p i 越界或未绑定返回
+ *         `IOLINK_RESULT_NOT_HANDLED`（此时不写 @p out）
  */
-const iolink_od_entry_t* IOLINK_NULLABLE iolink_ds_param_entry(const iolink_ds_ctx_t* ctx,
-                                                               size_t i);
+iolink_result_t iolink_ds_param_entry(iolink_ds_ctx_t* ctx, size_t i, iolink_od_entry_t* out);
 
 /**
  * @brief 发起数据存储上传请求（置位 DS_UPLOAD_FLAG，10.4.2）。

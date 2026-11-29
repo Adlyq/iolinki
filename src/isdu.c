@@ -786,15 +786,16 @@ static void handle_standard_commands(iolink_isdu_ctx_t* ctx)
     }
 #endif
     /* 索引归属只在这里决定一次：`iolink_od_find()` 已是普通查表与 DS
-     * 成员解析共用的唯一解析点，本函数不再保留自己的优先级副本。 */
-    const iolink_od_entry_t* entry =
-        iolink_od_find(ctx->od, ctx->header.index, ctx->header.subindex);
+     * 成员解析共用的唯一解析点，本函数不再保留自己的优先级副本。
+     * 表项按需物化到本帧：查表结果不再是内建表里的稳定指针。 */
+    iolink_od_entry_t entry;
 
-    if (entry == NULL) {
+    if (!iolink_result_succeeded(
+            iolink_od_find(ctx->od, ctx->header.index, ctx->header.subindex, &entry))) {
         isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
         return;
     }
-    isdu_serve_entry(ctx, entry);
+    isdu_serve_entry(ctx, &entry);
 }
 
 /* -------------------------------------------------------------------------

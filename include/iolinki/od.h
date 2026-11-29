@@ -915,22 +915,36 @@ iolink_result_t iolink_od_default(const iolink_od_entry_t* entry, uint8_t* out, 
 /** @brief 协议栈标准 OD 表项数量。 */
 size_t iolink_od_count(void);
 
-/** @brief 取第 @p i 个标准表项；越界返回 NULL。 */
-const iolink_od_entry_t* IOLINK_NULLABLE iolink_od_at(size_t i);
+/**
+ * @brief 取第 @p i 个标准表项，物化到 @p out。
+ *
+ * 查表接口不返回内建表内的稳定指针：命中的表项在本调用里复制到调用方
+ * 对象，调用方此后只使用自己的副本。
+ *
+ * @param i   表项序号，`0 <= i < iolink_od_count()`
+ * @param out 接收表项的调用方对象；NULL 返回 `IOLINK_RESULT_INVALID`
+ * @return 命中 `IOLINK_RESULT_OK`；@p i 越界 `IOLINK_RESULT_NOT_HANDLED`
+ *         （此时不写 @p out）
+ */
+iolink_result_t iolink_od_at(size_t i, iolink_od_entry_t* out);
 
 /**
- * @brief 按索引查表项：先标准表，再应用表。
+ * @brief 按索引查表项：先标准表，再应用表，命中的表项复制到 @p out。
  *
  * 标准对象的索引是规范固定值，不允许被应用表覆盖；应用参数使用
- * 设备专用索引范围（0x0040-0x00FE、0x0100+）。
+ * 设备专用索引范围（0x0040-0x00FE、0x0100+）。内建项在这里按需物化，
+ * 应用项同样以副本交出；副本只描述表项本身，其中的值后端指针仍指向应用
+ * 声明的存储。
  *
  * @param app      应用表（可为 NULL）
  * @param index    ISDU 索引
  * @param subindex ISDU 子索引（用于多元素对象的精确匹配）
- * @return 命中的表项；未知索引返回 NULL
+ * @param out      接收表项的调用方对象；NULL 返回 `IOLINK_RESULT_INVALID`
+ * @return 命中 `IOLINK_RESULT_OK`；未知索引 `IOLINK_RESULT_NOT_HANDLED`
+ *         （此时不写 @p out）
  */
-const iolink_od_entry_t* IOLINK_NULLABLE iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app,
-                                                        uint16_t index, uint8_t subindex);
+iolink_result_t iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index,
+                               uint8_t subindex, iolink_od_entry_t* out);
 
 /**
  * @brief 只在应用表中查找表项。
@@ -944,8 +958,8 @@ iolink_od_find_app(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index, u
 /** @brief 标准表中 storage 为 DS 的表项数量。 */
 size_t iolink_od_ds_count(void);
 
-/** @brief 取第 @p i 个标准 DS 表项；越界返回 NULL。 */
-const iolink_od_entry_t* IOLINK_NULLABLE iolink_od_ds_at(size_t i);
+/** @brief 取第 @p i 个标准 DS 表项，物化到 @p out。 */
+iolink_result_t iolink_od_ds_at(size_t i, iolink_od_entry_t* out);
 
 /** @brief 应用表中 storage 为 DS 的表项数量；@p app 为 NULL 时返回 0。 */
 size_t iolink_od_ds_count_app(const iolink_od_app_t* IOLINK_NULLABLE app);

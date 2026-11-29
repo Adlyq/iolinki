@@ -667,13 +667,13 @@ static void test_device_get_od_ctx_reads_and_writes_through_hooks(void** state)
     assert_ptr_equal(view.self_ref, &app.self);
     assert_ptr_equal(*view.self_ref, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
 
-    const iolink_od_entry_t* entry = iolink_od_find(&od, 0x0200U, 0U);
-    assert_non_null(entry);
+    iolink_od_entry_t entry;
+    assert_true(iolink_result_succeeded(iolink_od_find(&od, 0x0200U, 0U, &entry)));
 
     /* 真实读：默认值经表项编解码。 */
     uint8_t buf[2] = {0U};
     g_od_scalar = 7U;
-    const iolink_result_t read = iolink_od_read_value(&view, entry, 0U, buf, sizeof(buf));
+    const iolink_result_t read = iolink_od_read_value(&view, &entry, 0U, buf, sizeof(buf));
     assert_true(iolink_result_succeeded(read));
     assert_int_equal(read.len, 2U);
     assert_int_equal((buf[0] << 8) | buf[1], 7U);
@@ -684,7 +684,7 @@ static void test_device_get_od_ctx_reads_and_writes_through_hooks(void** state)
     g_od_change_calls = 0U;
     g_od_validate_self = NULL;
     g_od_change_self = NULL;
-    assert_true(iolink_result_succeeded(iolink_od_write_value(&view, entry, 0U, wire, 2U)));
+    assert_true(iolink_result_succeeded(iolink_od_write_value(&view, &entry, 0U, wire, 2U)));
     assert_int_equal(g_od_validate_calls, 1U);
     assert_int_equal(g_od_change_calls, 1U);
     assert_int_equal(g_od_scalar, 0x1234U);
@@ -824,14 +824,14 @@ static void test_device_null_instance_cell_is_legal(void** state)
 
     /* 同一情形下真实写入：钩子收到的是声明的 NULL 目标，而不是被丢弃的
      * self 或某个替代实例。 */
-    const iolink_od_entry_t* entry = iolink_od_find(&od, 0x0200U, 0U);
-    assert_non_null(entry);
+    iolink_od_entry_t entry;
+    assert_true(iolink_result_succeeded(iolink_od_find(&od, 0x0200U, 0U, &entry)));
     const uint8_t wire[2] = {0xABU, 0xCDU};
     g_od_validate_calls = 0U;
     g_od_change_calls = 0U;
     g_od_validate_self = (iolink_app_t * IOLINK_NULLABLE) & entry;
     g_od_change_self = (iolink_app_t * IOLINK_NULLABLE) & entry;
-    assert_true(iolink_result_succeeded(iolink_od_write_value(&view, entry, 0U, wire, 2U)));
+    assert_true(iolink_result_succeeded(iolink_od_write_value(&view, &entry, 0U, wire, 2U)));
     assert_int_equal(g_od_validate_calls, 1U);
     assert_int_equal(g_od_change_calls, 1U);
     assert_null(g_od_validate_self);
@@ -964,27 +964,27 @@ static void test_device_two_instances_do_not_cross(void** state)
     assert_int_equal(iolink_device_get_od_ctx(&dev_a.ctx, &view_a), 0);
     assert_int_equal(iolink_device_get_od_ctx(&dev_b.ctx, &view_b), 0);
 
-    const iolink_od_entry_t* entry_a = iolink_od_find(&od_a, 0x0210U, 0U);
-    const iolink_od_entry_t* entry_b = iolink_od_find(&od_b, 0x0211U, 0U);
-    assert_non_null(entry_a);
-    assert_non_null(entry_b);
+    iolink_od_entry_t entry_a;
+    iolink_od_entry_t entry_b;
+    assert_true(iolink_result_succeeded(iolink_od_find(&od_a, 0x0210U, 0U, &entry_a)));
+    assert_true(iolink_result_succeeded(iolink_od_find(&od_b, 0x0211U, 0U, &entry_b)));
 
     /* 交替次序：A、B、A、B —— 任一次都不得读到对方的单元或值。 */
-    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_a, entry_a, 0U, out_a, 2U)));
+    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_a, &entry_a, 0U, out_a, 2U)));
     assert_ptr_equal(g_od_hook_cell_a, (iolink_app_t * IOLINK_NULLABLE) & cell_a);
     assert_int_equal((out_a[0] << 8) | out_a[1], 0xAAAAU);
 
-    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_b, entry_b, 0U, out_b, 2U)));
+    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_b, &entry_b, 0U, out_b, 2U)));
     assert_ptr_equal(g_od_hook_cell_b, (iolink_app_t * IOLINK_NULLABLE) & cell_b);
     assert_int_equal((out_b[0] << 8) | out_b[1], 0xBBBBU);
 
     g_od_pair_a = 0x1111U;
     g_od_pair_b = 0x2222U;
-    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_a, entry_a, 0U, out_a, 2U)));
+    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_a, &entry_a, 0U, out_a, 2U)));
     assert_ptr_equal(g_od_hook_cell_a, (iolink_app_t * IOLINK_NULLABLE) & cell_a);
     assert_int_equal((out_a[0] << 8) | out_a[1], 0x1111U);
 
-    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_b, entry_b, 0U, out_b, 2U)));
+    assert_true(iolink_result_succeeded(iolink_od_read_value(&view_b, &entry_b, 0U, out_b, 2U)));
     assert_ptr_equal(g_od_hook_cell_b, (iolink_app_t * IOLINK_NULLABLE) & cell_b);
     assert_int_equal((out_b[0] << 8) | out_b[1], 0x2222U);
 }

@@ -134,6 +134,7 @@ SOURCES = [
     "src/dll_isr.c",
     "src/dll_isr_rx.c",
     "src/od.c",
+    "src/od_table.c",
     "src/od_validate.c",
     "src/isdu.c",
     "src/isdu_cmd.c",

@@ -34,6 +34,7 @@
 #include "iolinki/protocol.h"
 #include "dll_access.h"
 #include "test_helpers.h"
+#include "test_null.h"
 
 #define APP_DS_IDX 0x0180U
 #define APP_VOLATILE_IDX 0x0181U
@@ -157,14 +158,15 @@ static void test_app_ds_membership(void** state)
     assert_int_equal(iolink_ds_param_count(ds), 4U);
 
     /* 应用表按表序：应用 DS 项在前，三个标签由测试 shim 追加。 */
-    const iolink_od_entry_t* entry = iolink_ds_param_entry(ds, 0U);
-    assert_non_null(entry);
-    assert_int_equal(entry->index, APP_DS_IDX);
-    entry = iolink_ds_param_entry(ds, 3U);
-    assert_non_null(entry);
-    assert_int_equal(entry->index, IOLINK_IDX_LOCATION_TAG);
-    assert_int_equal(entry->subindex, 0U);
-    assert_null(iolink_ds_param_entry(ds, 4U));
+    iolink_od_entry_t entry;
+    assert_true(iolink_result_succeeded(iolink_ds_param_entry(ds, 0U, &entry)));
+    assert_int_equal(entry.index, APP_DS_IDX);
+    assert_true(iolink_result_succeeded(iolink_ds_param_entry(ds, 3U, &entry)));
+    assert_int_equal(entry.index, IOLINK_IDX_LOCATION_TAG);
+    assert_int_equal(entry.subindex, 0U);
+    assert_int_equal(iolink_ds_param_entry(ds, 4U, &entry).code, IOLINK_RESULT_NOT_HANDLED);
+    assert_int_equal(iolink_ds_param_entry(ds, 0U, TEST_NULL(iolink_od_entry_t*)).code,
+                     IOLINK_RESULT_INVALID);
 
     assert_true(iolink_od_is_ds(&g_app_od, APP_DS_IDX, 0U));
     assert_false(iolink_od_is_ds(&g_app_od, APP_VOLATILE_IDX, 0U));
@@ -681,20 +683,24 @@ static void test_app_ds_builtin_override_resolves_same_entry(void** state)
                            .count = sizeof(k_override_entries) / sizeof(k_override_entries[0])};
 
     /* 内建 0x0040 错误统计仍然存在，但应用项覆盖了同一索引。 */
-    const iolink_od_entry_t* builtin = iolink_od_find(NULL, IOLINK_IDX_ERROR_STATS, 0U);
-    const iolink_od_entry_t* resolved = iolink_od_find(&app, IOLINK_IDX_ERROR_STATS, 0U);
+    iolink_od_entry_t builtin;
+    iolink_od_entry_t resolved;
     const iolink_od_entry_t* app_entry = iolink_od_find_app(&app, IOLINK_IDX_ERROR_STATS, 0U);
 
-    assert_non_null(builtin);
-    assert_int_equal(builtin->index, IOLINK_IDX_ERROR_STATS);
-    assert_int_equal(builtin->handler, IOLINK_OD_HANDLER_ERROR_STATS);
-    assert_non_null(resolved);
+    assert_true(
+        iolink_result_succeeded(iolink_od_find(NULL, IOLINK_IDX_ERROR_STATS, 0U, &builtin)));
+    assert_true(
+        iolink_result_succeeded(iolink_od_find(&app, IOLINK_IDX_ERROR_STATS, 0U, &resolved)));
+
+    assert_int_equal(builtin.index, IOLINK_IDX_ERROR_STATS);
+    assert_int_equal(builtin.handler, IOLINK_OD_HANDLER_ERROR_STATS);
     assert_non_null(app_entry);
-    /* 普通查表、应用查表与 is_ds 的输入解析必须是同一项。 */
-    assert_ptr_equal(resolved, app_entry);
-    assert_ptr_equal(resolved, &k_override_entries[0]);
-    assert_ptr_not_equal(resolved, builtin);
-    assert_false((builtin->storage & IOLINK_OD_STORAGE_DS) != 0U);
+    /* 普通查表、应用查表与 is_ds 的输入解析必须是同一项。查表不再返回
+     * 表内稳定指针，因此按内容比较：整结构复制，静态表 padding 为 0。 */
+    assert_memory_equal(&resolved, app_entry, sizeof(resolved));
+    assert_memory_equal(&resolved, &k_override_entries[0], sizeof(resolved));
+    assert_memory_not_equal(&resolved, &builtin, sizeof(resolved));
+    assert_false((builtin.storage & IOLINK_OD_STORAGE_DS) != 0U);
 
     assert_true(iolink_od_is_ds(&app, IOLINK_IDX_ERROR_STATS, 0U));
     assert_false(iolink_od_is_ds(NULL, IOLINK_IDX_ERROR_STATS, 0U));
