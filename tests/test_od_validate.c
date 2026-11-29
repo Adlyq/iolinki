@@ -352,18 +352,169 @@ static void test_reject_has_no_side_effects(void** state)
     assert_int_equal(g_runtime_value, 0x0007U);
 }
 
+/* --- 方向推导、容量与索引归属的自检边界 -------------------------------- */
+
+/* TRIGGER 的动作来自 on_change：默认值不参与值存储，因此不受动作取值范围约束。 */
+static void test_trigger_accepts_out_of_range_default(void** state)
+{
+    (void) state;
+    static const iolink_od_entry_t entries[] = {
+        IOLINK_OD_HANDLER_SCALAR(0x0110U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER,
+                                 IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U, "Teach", NULL, NULL, NULL,
+                                 h_change),
+    };
+
+    assert_int_equal(validate_one(&entries[0]), OD_VALIDATE_OK);
+}
+
+/* TRIGGER 绑定了永不执行的写后端是矛盾描述；缺动作则是无方向项。 */
+static void test_trigger_rejects_write_and_missing_action(void** state)
+{
+    (void) state;
+    static const iolink_od_entry_t bound_write[] = {
+        IOLINK_OD_HANDLER_SCALAR(0x0111U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "TeachWrite", h_read,
+                                 h_write, NULL, h_change),
+    };
+    static const iolink_od_entry_t no_action[] = {
+        IOLINK_OD_HANDLER_SCALAR(0x0112U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "TeachNoAction", h_read,
+                                 NULL, NULL, NULL),
+    };
+
+    assert_int_equal(validate_one(&bound_write[0]), OD_VALIDATE_ERR_TRIGGER_WRITE);
+    assert_int_equal(validate_one(&no_action[0]), OD_VALIDATE_ERR_TRIGGER_ACTION);
+}
+
+/* BOOL 的 codec 上限是 1：范围越界与默认值越界各报一个原因。 */
+static void test_bool_bounds(void** state)
+{
+    (void) state;
+    static uint8_t bool_value;
+    const iolink_od_entry_t range_bad = {.index = 0x0113U,
+                                         .datatype = IOLINK_OD_DT_BOOL,
+                                         .access = IOLINK_OD_ACCESS_RW,
+                                         .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+                                         .storage = IOLINK_OD_STORAGE_VOLATILE,
+                                         .handler = IOLINK_OD_HANDLER_NONE,
+                                         .backend = IOLINK_OD_BACKEND_STORAGE,
+                                         .u.storage = {.value = &bool_value, .str_len = NULL},
+                                         .range_min = 0U,
+                                         .range_max = 2U,
+                                         .name = "BoolRange"};
+    iolink_od_entry_t default_bad = range_bad;
+
+    default_bad.range_max = 1U;
+    default_bad.scalar_default = 2U;
+
+    assert_int_equal(validate_one(&range_bad), OD_VALIDATE_ERR_BOOL_RANGE);
+    assert_int_equal(validate_one(&default_bad), OD_VALIDATE_ERR_DEFAULT_RANGE);
+}
+
+/* 字节串容量：缺容量、协议上限超出容量、初始长度超出两者之一都不接受。 */
+static void test_bytes_capacity_bounds(void** state)
+{
+    (void) state;
+    static uint8_t buffer[4];
+    static uint8_t length;
+    const iolink_od_entry_t no_capacity = {.index = 0x0114U,
+                                           .datatype = IOLINK_OD_DT_OCTET_STRING,
+                                           .access = IOLINK_OD_ACCESS_RW,
+                                           .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+                                           .storage = IOLINK_OD_STORAGE_VOLATILE,
+                                           .handler = IOLINK_OD_HANDLER_NONE,
+                                           .backend = IOLINK_OD_BACKEND_STORAGE,
+                                           .u.storage = {.value = buffer, .str_len = &length},
+                                           .block_len = 4U,
+                                           .name = "NoCapacity"};
+    iolink_od_entry_t block_over_capacity = no_capacity;
+    iolink_od_entry_t initial_len_over = no_capacity;
+
+    block_over_capacity.capacity = 2U;
+    initial_len_over.capacity = sizeof(buffer);
+    length = 5U;
+
+    assert_int_equal(validate_one(&no_capacity), OD_VALIDATE_ERR_CAPACITY);
+    assert_int_equal(validate_one(&block_over_capacity), OD_VALIDATE_ERR_CAPACITY);
+    assert_int_equal(validate_one(&initial_len_over), OD_VALIDATE_ERR_INITIAL_LEN);
+
+    length = 0U;
+    assert_int_equal(validate_one(&initial_len_over), OD_VALIDATE_OK);
+}
+
+/* 保留索引与 DS 多子索引：应用表不接受的声明必须在自检里报明确原因。 */
+static void test_reserved_and_ds_subindex(void** state)
+{
+    (void) state;
+    static uint8_t storage_value;
+    static uint8_t storage_len;
+    static const iolink_od_entry_t reserved[] = {
+        IOLINK_OD_HANDLER_SCALAR(0x0103U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U, "Reserved", h_read,
+                                 h_write, NULL, NULL),
+    };
+    iolink_od_entry_t reserved_entry = reserved[0];
+    iolink_od_entry_t ds_multi = reserved[0];
+    iolink_od_entry_t storage_multi = {.index = 0x0121U,
+                                       .max_subindex = 1U,
+                                       .datatype = IOLINK_OD_DT_U8,
+                                       .access = IOLINK_OD_ACCESS_RW,
+                                       .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+                                       .storage = IOLINK_OD_STORAGE_VOLATILE,
+                                       .handler = IOLINK_OD_HANDLER_NONE,
+                                       .backend = IOLINK_OD_BACKEND_STORAGE,
+                                       .u.storage = {.value = &storage_value, .str_len = NULL},
+                                       .range_max = 0xFFU,
+                                       .name = "StorageMulti"};
+    iolink_od_entry_t non_zero_subindex = reserved[0];
+
+    /* 0x0008 落在 Table B.8 的保留区。 */
+    reserved_entry.index = 0x0008U;
+    assert_int_equal(validate_one(&reserved_entry), OD_VALIDATE_ERR_RESERVED_INDEX);
+
+    /* DS 镜像不会枚举 sub1..n：声明多子索引拒绝。 */
+    ds_multi.index = 0x0120U;
+    ds_multi.storage = IOLINK_OD_STORAGE_DS;
+    ds_multi.max_subindex = 1U;
+    assert_int_equal(validate_one(&ds_multi), OD_VALIDATE_ERR_DS_SUBINDEX);
+
+    /* STORAGE 不区分元素：多个子索引会映射到同一变量。 */
+    (void) storage_len;
+    assert_int_equal(validate_one(&storage_multi), OD_VALIDATE_ERR_SUBINDEX);
+
+    /* 显式声明的非零 subindex 单元素：合法（HANDLER 自己区分元素）。 */
+    non_zero_subindex.index = 0x0122U;
+    non_zero_subindex.subindex = 1U;
+    non_zero_subindex.max_subindex = 1U;
+    assert_int_equal(validate_one(&non_zero_subindex), OD_VALIDATE_OK);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test(test_null_and_empty),    cmocka_unit_test(test_table_malformed),
-        cmocka_unit_test(test_valid_table),       cmocka_unit_test(test_handler_none),
-        cmocka_unit_test(test_datatype),          cmocka_unit_test(test_access),
-        cmocka_unit_test(test_semantics),         cmocka_unit_test(test_storage_bits),
-        cmocka_unit_test(test_trigger_storage),   cmocka_unit_test(test_bytes_unbounded),
-        cmocka_unit_test(test_ro_hooks),          cmocka_unit_test(test_range),
-        cmocka_unit_test(test_backend),           cmocka_unit_test(test_storage_null),
-        cmocka_unit_test(test_handler_functions), cmocka_unit_test(test_duplicate),
-        cmocka_unit_test(test_std_index),         cmocka_unit_test(test_reject_has_no_side_effects),
+        cmocka_unit_test(test_null_and_empty),
+        cmocka_unit_test(test_table_malformed),
+        cmocka_unit_test(test_valid_table),
+        cmocka_unit_test(test_handler_none),
+        cmocka_unit_test(test_datatype),
+        cmocka_unit_test(test_access),
+        cmocka_unit_test(test_semantics),
+        cmocka_unit_test(test_storage_bits),
+        cmocka_unit_test(test_trigger_storage),
+        cmocka_unit_test(test_bytes_unbounded),
+        cmocka_unit_test(test_ro_hooks),
+        cmocka_unit_test(test_range),
+        cmocka_unit_test(test_backend),
+        cmocka_unit_test(test_storage_null),
+        cmocka_unit_test(test_handler_functions),
+        cmocka_unit_test(test_duplicate),
+        cmocka_unit_test(test_std_index),
+        cmocka_unit_test(test_reject_has_no_side_effects),
+        cmocka_unit_test(test_trigger_accepts_out_of_range_default),
+        cmocka_unit_test(test_trigger_rejects_write_and_missing_action),
+        cmocka_unit_test(test_bool_bounds),
+        cmocka_unit_test(test_bytes_capacity_bounds),
+        cmocka_unit_test(test_reserved_and_ds_subindex),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
