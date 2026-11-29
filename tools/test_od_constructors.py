@@ -20,8 +20,8 @@ def scalar(index="0x0100U", pointer="&u8", access="3U", semantics=STORE,
             f'{storage}, {low}, {high}, {default}, "Scalar", NULL, NULL)')
 
 
-def boolean(low="0U", high="1U", default="0U", semantics=STORE):
-    return (f'IOLINK_OD_STORAGE_BOOL(0x0100U, &u8, 3U, {semantics}, {STORAGE}, '
+def boolean(low="0U", high="1U", default="0U", semantics=STORE, pointer="&u8"):
+    return (f'IOLINK_OD_STORAGE_BOOL(0x0100U, {pointer}, 3U, {semantics}, {STORAGE}, '
             f'{low}, {high}, {default}, "Bool", NULL, NULL)')
 
 
@@ -59,7 +59,9 @@ def cases():
          f"IOLINK_OD_DETAIL_BOOL_DEFAULT_OK({STORE}, 2U)"),
         ("bool_volatile_default_2", boolean(default="2U", semantics="IOLINK_OD_WRITE_VOLATILE"),
          "IOLINK_OD_DETAIL_BOOL_DEFAULT_OK(IOLINK_OD_WRITE_VOLATILE, 2U)"),
-        ("scalar_width_8", scalar(pointer="&u64"), "IOLINK_OD_DETAIL_SCALAR_WIDTH_OK(&u64)"),
+        ("scalar_width_8", scalar(pointer="&u64", high="1U"),
+         "IOLINK_OD_DETAIL_SCALAR_WIDTH_OK(&u64)"),
+        ("bool_width_2", boolean(pointer="&u16"), "IOLINK_OD_DETAIL_BOOL_WIDTH_OK(&u16)"),
         ("scalar_range_overflow", scalar(high="256U"),
          "IOLINK_OD_DETAIL_DT_RANGE_OK(IOLINK_OD_DT_U8, 256U)"),
         ("scalar_default_below_min", scalar(low="1U"),
@@ -68,6 +70,8 @@ def cases():
         ("capacity_below_protocol", byte_storage(capacity="4U"),
          "IOLINK_OD_DETAIL_BYTES_FIT_OK(8U, 4U)"),
         ("protocol_length_256", byte_storage(length="256U"), "IOLINK_OD_DETAIL_FITS_U8(256U)"),
+        ("writable_bytes_unbounded", byte_storage(length="0U"),
+         "IOLINK_OD_DETAIL_BYTES_BOUND_OK(3U, 0U)"),
         ("negative_datatype", handler(datatype="-256"),
          "IOLINK_OD_DETAIL_HANDLER_DATATYPE_OK(-256)"),
         ("unknown_datatype", handler(datatype="IOLINK_OD_DT_COUNT"),
@@ -76,6 +80,9 @@ def cases():
          "IOLINK_OD_DETAIL_ACCESS_POLICY_OK(3U)"),
         ("unknown_semantics", scalar(semantics="3U"), "IOLINK_OD_DETAIL_SEMANTICS_ENUM_OK(3U)"),
         ("unknown_storage", scalar(storage="2U"), "IOLINK_OD_DETAIL_STORAGE_ENUM_OK(2U)"),
+        ("trigger_ds", scalar(semantics=TRIGGER, storage="IOLINK_OD_STORAGE_DS"),
+         f"IOLINK_OD_DETAIL_TRIGGER_STORAGE_OK({TRIGGER}, IOLINK_OD_STORAGE_DS)"),
+        ("unknown_access_bit", scalar(access="9U"), "IOLINK_OD_DETAIL_ACCESS_MASK_OK(9U)"),
         ("index_narrowing", scalar(index="0x10040U"), "IOLINK_OD_DETAIL_FITS_U16(0x10040U)"),
         ("access_narrowing", scalar(access="0x101U"), "IOLINK_OD_DETAIL_FITS_U8(0x101U)"),
     ]
