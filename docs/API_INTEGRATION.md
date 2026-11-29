@@ -810,8 +810,10 @@ DS 下载提交和 DS 出厂复位走普通共享写路径。
 
 **初始化自检**：`IOLINK_FEATURE_VALIDATE`（默认 1）打开时，`iolink_device_init()`
 在绑定子系统之前走一遍应用表，拒绝应用表项复用内建 handler、datatype/access/
-semantics/backend 非法、storage 含未知位、`TRIGGER` 带 storage、可写字节串无
-`block_len`、只读项带写钩子、范围/默认值矛盾、STORAGE/HANDLER 后端缺指针、重复
+semantics/backend 非法、storage 含未知位、`TRIGGER` 带 storage、`TRIGGER` 缺
+`on_change`（STORAGE 与 HANDLER 后端都算）、可写字节串无
+`block_len`、只读项带写钩子、范围/默认值矛盾（含范围上限超过 datatype 的 codec
+上限）、STORAGE/HANDLER 后端缺指针、重复
 index/subindex，以及应用表占用规范索引（标签除外）。命中返回
 `IOLINK_DEVICE_INIT_ERR_OD`（-13）。检查在绑定任何子系统之前完成，因此错误在初始化
 时暴露，而不是拖到第一次 ISDU 访问。检查按编译期优先、init 次之的层次执行：宏拒绝

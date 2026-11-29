@@ -126,6 +126,15 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
             /* BooleanT 的 codec 上限是 1：再宽的范围会让写接受、读/复位失败。 */
             return OD_VALIDATE_ERR_BOOL_RANGE;
         }
+        {
+            /* 范围上限必须能被该 datatype 的 codec 表示。手工构造（绕过宏的
+             * 编译期检查）的表同样适用：超上限的表在写能接受、读/编码失败。 */
+            const iolink_od_codec_t* codec = iolink_od_codec(entry->datatype);
+
+            if ((codec != NULL) && (entry->range_max > codec->max)) {
+                return OD_VALIDATE_ERR_RANGE;
+            }
+        }
         /* TRIGGER 的默认值不参与值存储，只要求能被 uint32_t 字段表示；
          * 对它施加值域约束会误拒 Teach 一类 low = high = 1 而默认 0 的描述。 */
         if (!trigger && (entry->scalar_default < entry->range_min)) {
@@ -162,6 +171,11 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
             (entry->u.storage.str_len != NULL) && (entry->block_len > 0U) &&
             ((size_t) *entry->u.storage.str_len > (size_t) entry->block_len)) {
             return OD_VALIDATE_ERR_INITIAL_LEN;
+        }
+        if (trigger && (entry->on_change == NULL)) {
+            /* TRIGGER 的值不保存，动作只来自 on_change；STORAGE 后端同样不能
+             * 缺动作。放在存储结构检查之后，保持既有错误的优先级。 */
+            return OD_VALIDATE_ERR_TRIGGER_ACTION;
         }
     }
     else if (entry->backend == (uint8_t) IOLINK_OD_BACKEND_HANDLER) {

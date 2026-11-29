@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   HANDLER scalars export their default value, and byte strings no longer emit a
   value range. Overlapping indices across `--od` sources are reported first.
 
+- Table validation rejects a `TRIGGER` entry without `on_change` on the
+  `STORAGE` backend as well (the action exists only in that hook), and rejects a
+  scalar range upper bound above its datatype codec (for example a U8 range
+  above 255). BOOL keeps `OD_VALIDATE_ERR_BOOL_RANGE` precedence.
+
 ### Removed (application OD)
 - Remove the old entry constructors and their `_EX` variants, unused public
   builtin constructors, and the `flags` field. There are no compatibility aliases.
