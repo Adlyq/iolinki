@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read-only parameters) while keeping subindex, codec/capacity, `validate`,
   backend and `on_change`. Master ISDU access keeps direction enforcement.
 
+- DS serialization fails explicitly when a byte-string entry's current length
+  exceeds its declared `block_len` or `capacity`, instead of emitting an empty
+  record and a successful checksum.
+
 ### Removed (application OD)
 - Remove the old entry constructors and their `_EX` variants, unused public
   builtin constructors, and the `flags` field. There are no compatibility aliases.

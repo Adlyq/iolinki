@@ -286,6 +286,17 @@ static int ds_serialize_entries(iolink_ds_ctx_t* ctx, uint8_t* out, size_t cap,
         if (entry == NULL) {
             break;
         }
+        if ((entry->backend == (uint8_t) IOLINK_OD_BACKEND_STORAGE) &&
+            (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) &&
+            (entry->u.storage.str_len != NULL)) {
+            const size_t current_len = (size_t) *entry->u.storage.str_len;
+
+            /* 当前长度已超出 block_len 或 capacity：不生成记录。 */
+            if (((entry->block_len != 0U) && (current_len > (size_t) entry->block_len)) ||
+                (current_len > entry->capacity)) {
+                return -1;
+            }
+        }
         const uint16_t index = entry->index;
         const uint8_t subindex = entry->subindex;
         if ((pos + DS_RECORD_HEADER) > limit) {

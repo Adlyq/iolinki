@@ -156,7 +156,8 @@ DS 镜像覆盖整个 DS 集合，只读参数也会被备份和复位。这些�
 `Data_Storage_Size` 是序列化后的字节数。两者都从当前参数值实时计算，不占用
 NVM。`iolink_ds_serialize()` 把内容流式写入调用方缓冲（整包读取时是 ISDU 应答
 缓冲），设备不保存常驻 DS 镜像。序列化受调用方缓冲容量限制，放不下时返回负值；
-下载暂存另受 `ds_stage` 的 `IOLINK_DS_IMAGE_MAX` 限制。
+下载暂存另受 `ds_stage` 的 `IOLINK_DS_IMAGE_MAX` 限制。STORAGE 字节串的当前
+长度超过自身 `block_len` 或 `capacity` 时序列化显式失败，不生成空记录。
 
 工作区 `iolink_workspace_t::ds_stage`（大小 `IOLINK_DS_IMAGE_MAX`）是校验和刷新、
 镜像重算和下载暂存的落点；没有外部工作区时使用 DS 上下文内嵌的 scratch
