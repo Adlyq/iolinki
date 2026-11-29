@@ -358,6 +358,9 @@ int conformance_device_read_param(conformance_device_t* app, uint16_t index, uin
     const iolink_result_t result =
         iolink_device_od_read(&app->device, index, subindex, output, *output_length);
     if (!iolink_result_succeeded(result)) {
+        if (result.code == IOLINK_RESULT_NOT_HANDLED) {
+            return IOLINK_ISDU_ERROR_IDX_NOT_AVAIL;
+        }
         return (result.code > 0) ? (int) result.code : -1;
     }
     *output_length = result.len;
@@ -373,6 +376,9 @@ int conformance_device_write_param(conformance_device_t* app, uint16_t index, ui
     const iolink_result_t result =
         iolink_device_od_write(&app->device, index, subindex, input, length);
     if (!iolink_result_succeeded(result)) {
+        if (result.code == IOLINK_RESULT_NOT_HANDLED) {
+            return IOLINK_ISDU_ERROR_IDX_NOT_AVAIL;
+        }
         return (result.code > 0) ? (int) result.code : -1;
     }
     return 0;
