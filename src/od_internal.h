@@ -57,12 +57,12 @@ uint8_t od_entry_access(const iolink_od_entry_t* IOLINK_NULLABLE entry);
 /**
  * @brief 标准对象表的只读访问器（表数据在 `src/od_table.c`）。
  *
- * 表本身是常量数据；查表优先级、枚举与值访问都在 `od.c`。访问器只负责
- * "按索引/位置取表项"，不解释内容。
+ * 表本身是紧凑常量数据；访问器把命中的行物化到调用方对象，查表优先级、
+ * 枚举与值访问都在 `od.c`。
  */
 size_t od_table_count(void);
-const iolink_od_entry_t* IOLINK_NULLABLE od_table_at(size_t i);
-const iolink_od_entry_t* IOLINK_NULLABLE od_table_find(uint16_t index, uint8_t subindex);
+bool od_table_at(size_t i, iolink_od_entry_t* IOLINK_NONNULL out);
+bool od_table_find(uint16_t index, uint8_t subindex, iolink_od_entry_t* IOLINK_NONNULL out);
 
 /**
  * @brief 值访问的权限模式（库内部）。

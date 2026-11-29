@@ -8,351 +8,141 @@
 
 /**
  * @file od_table.c
- * @brief 标准对象表的唯一事实源（数据 + 只读访问器）。
+ * @brief 标准对象表的唯一事实源（紧凑行 + 物化访问器）。
  * @ingroup iolinki_od
  *
- * 表本身是常量数据；查表/优先级/枚举逻辑在 od.c。这里只提供两个访问器，
- * 使表数据与访问层分开，按索引取用也不依赖表在哪个翻译单元里。
+ * 表里只放标准对象真正需要的数据：内建项都是 handler 表项、存储语义恒为
+ * VOLATILE、容量与默认值恒为零，因此完整 `iolink_od_entry_t`（52 B）在这里
+ * 是浪费。查表时把紧凑行物化到调用方对象，`od.c` 的查表/优先级/枚举逻辑
+ * 不需要知道表怎么存。
+ *
+ * 标量的 `range_max` 由 datatype 的原生上限推导（内建表的 5 个标量都用原生
+ * 上限），`range_min`、`scalar_default`、`block_default`、`capacity` 恒为 0，
+ * `subindex` 恒为 0。
  */
 
 #include "iolinki/od.h"
 #include "iolinki/protocol.h"
 #include "od_internal.h"
 
-/* -------------------------------------------------------------------------
- * 标准对象表：强制索引与厂商错误统计的唯一事实源
- * ------------------------------------------------------------------------- */
+/** @brief 内建表的一行：只有标准对象实际需要的数据。 */
+typedef struct
+{
+    uint16_t index;          /**< ISDU 索引。 */
+    uint8_t max_subindex;    /**< 可接受的最大子索引。 */
+    uint8_t block_len;       /**< OctetString 协议长度上限（标量为 0）。 */
+    uint8_t datatype;        /**< codec ID。 */
+    uint8_t access;          /**< 权限位掩码。 */
+    uint8_t write_semantics; /**< IOLINK_OD_WRITE_*。 */
+    uint8_t handler;         /**< 内建处理器 ID。 */
+    const char* name;        /**< 对象名称（IODD/文档）。 */
+} od_table_row_t;
 
-static const iolink_od_entry_t k_od_table[] = {
-    /* 0x0000/0x0001：Direct Parameter page 1/2（16 字节映像，sub 0..16）。 */
-    {.index = IOLINK_IDX_DIRECT_PARAMETERS_1,
-     .subindex = 0U,
-     .max_subindex = 16U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_DIRECT_PARAM_1,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 16U,
-     .capacity = 0U,
-     .name = "DirectParameters_1"},
-    {.index = IOLINK_IDX_DIRECT_PARAMETERS_2,
-     .subindex = 0U,
-     .max_subindex = 16U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = OD_ACCESS_RW_LOCKED_IF_BUILT,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_DIRECT_PARAM_2,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 16U,
-     .capacity = 0U,
-     .name = "DirectParameters_2"},
-
-    /* 0x0002：只写命令对象；写入是触发语义，值不保存。 */
-    {.index = IOLINK_IDX_SYSTEM_COMMAND,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_U8,
-     .access = IOLINK_OD_ACCESS_WO,
-     .write_semantics = IOLINK_OD_WRITE_TRIGGER,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_SYSTEM_COMMAND,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 0U,
-     .capacity = 0U,
-     .range_min = 0U,
-     .range_max = 0xFFU,
-     .scalar_default = 0U,
-     .block_default = NULL,
-     .name = "SystemCommand"},
-
-    /* 0x0003：DataStorage 记录；子索引由处理器校验（0..5）。 */
-    {.index = IOLINK_IDX_DATA_STORAGE,
-     .subindex = 0U,
-     .max_subindex = 0xFFU,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RW,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_DATA_STORAGE,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 0U,
-     .capacity = 0U,
-     .name = "DataStorage"},
-
+/* 表项顺序即 DS 参数集序列化顺序（标签在前）；0x0004-0x000B、0x001C-0x001F
+ * 是 Table B.8 的保留索引，不建表项，读写自然落到 IDX_NOT_AVAIL。 */
+static const od_table_row_t k_od_rows[] = {
+    {IOLINK_IDX_DIRECT_PARAMETERS_1, 16U, 16U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_DIRECT_PARAM_1, "DirectParameters_1"},
+    {IOLINK_IDX_DIRECT_PARAMETERS_2, 16U, 16U, IOLINK_OD_DT_OCTET_STRING,
+     OD_ACCESS_RW_LOCKED_IF_BUILT, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_DIRECT_PARAM_2,
+     "DirectParameters_2"},
+    {IOLINK_IDX_SYSTEM_COMMAND, 0U, 0U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_WO,
+     IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_HANDLER_SYSTEM_COMMAND, "SystemCommand"},
+    {IOLINK_IDX_DATA_STORAGE, 0xFFU, 0U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RW,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_DATA_STORAGE, "DataStorage"},
 #if IOLINK_FEATURE_ACCESS_LOCKS
     /* 0x000C：访问锁本身不受 Parameter 锁保护。 */
-    {.index = IOLINK_IDX_DEVICE_ACCESS_LOCKS,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_U16,
-     .access = IOLINK_OD_ACCESS_RW,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_ACCESS_LOCKS,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 0U,
-     .capacity = 0U,
-     .range_min = 0U,
-     .range_max = 0xFFFFU,
-     .scalar_default = 0U,
-     .block_default = NULL,
-     .name = "DeviceAccessLocks"},
+    {IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, 0U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_ACCESS_LOCKS, "DeviceAccessLocks"},
 #endif /* IOLINK_FEATURE_ACCESS_LOCKS */
-
-    /* 0x000D：ProfileCharacteristic 为 UIntegerT16 的 ArrayT（sub 0/1）。
-       子索引边界由处理器校验：未配置 Profile 时优先回答 IDX_NOT_AVAIL。 */
-    {.index = IOLINK_IDX_PROFILE_CHARACTERISTIC,
-     .subindex = 0U,
-     .max_subindex = 0xFFU,
-     .datatype = IOLINK_OD_DT_U16,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_PROFILE,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 0U,
-     .capacity = 0U,
-     .range_max = 0xFFFFU,
-     .name = "ProfileCharacteristic"},
-
-    /* 0x0010-0x0017：只读标识字符串。 */
-    {.index = IOLINK_IDX_VENDOR_NAME,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 64U,
-     .capacity = 0U,
-     .name = "VendorName"},
-    {.index = IOLINK_IDX_VENDOR_TEXT,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 64U,
-     .capacity = 0U,
-     .name = "VendorText"},
-    {.index = IOLINK_IDX_PRODUCT_NAME,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 64U,
-     .capacity = 0U,
-     .name = "ProductName"},
-    {.index = IOLINK_IDX_PRODUCT_ID,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 64U,
-     .capacity = 0U,
-     .name = "ProductID"},
-    {.index = IOLINK_IDX_PRODUCT_TEXT,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 64U,
-     .capacity = 0U,
-     .name = "ProductText"},
-    {.index = IOLINK_IDX_SERIAL_NUMBER,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 16U,
-     .capacity = 0U,
-     .name = "SerialNumber"},
-    {.index = IOLINK_IDX_HARDWARE_REVISION,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 64U,
-     .capacity = 0U,
-     .name = "HardwareRevision"},
-    {.index = IOLINK_IDX_FIRMWARE_REVISION,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 64U,
-     .capacity = 0U,
-     .name = "FirmwareRevision"},
-
-    /* 0x001B：ProductURI 可选，取决于 Profile。 */
-    {.index = IOLINK_IDX_PRODUCT_URI,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_IDENT_STRING,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 100U,
-     .capacity = 0U,
-     .name = "ProductURI"},
-
+    {IOLINK_IDX_PROFILE_CHARACTERISTIC, 0xFFU, 0U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_PROFILE, "ProfileCharacteristic"},
+    {IOLINK_IDX_VENDOR_NAME, 0U, 64U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "VendorName"},
+    {IOLINK_IDX_VENDOR_TEXT, 0U, 64U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "VendorText"},
+    {IOLINK_IDX_PRODUCT_NAME, 0U, 64U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "ProductName"},
+    {IOLINK_IDX_PRODUCT_ID, 0U, 64U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "ProductID"},
+    {IOLINK_IDX_PRODUCT_TEXT, 0U, 64U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "ProductText"},
+    {IOLINK_IDX_SERIAL_NUMBER, 0U, 16U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "SerialNumber"},
+    {IOLINK_IDX_HARDWARE_REVISION, 0U, 64U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "HardwareRevision"},
+    {IOLINK_IDX_FIRMWARE_REVISION, 0U, 64U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "FirmwareRevision"},
+    {IOLINK_IDX_PRODUCT_URI, 0U, 100U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_IDENT_STRING, "ProductURI"},
 #if IOLINK_FEATURE_ERROR_COUNT
-    /* 0x0020：ErrorCount（自复位以来的错误计数，2 字节）。 */
-    {.index = IOLINK_IDX_ERROR_COUNT,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_U16,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_ERROR_COUNT,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 0U,
-     .capacity = 0U,
-     .range_min = 0U,
-     .range_max = 0xFFFFU,
-     .scalar_default = 0U,
-     .block_default = NULL,
-     .name = "ErrorCount"},
+    /* 0x0020：可选对象，与 0x0040 共用同一套 DLL 计数。 */
+    {IOLINK_IDX_ERROR_COUNT, 0U, 0U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_ERROR_COUNT, "ErrorCount"},
 #endif /* IOLINK_FEATURE_ERROR_COUNT */
-
-    /* 0x0024：DeviceStatus（单字节）。 */
-    {.index = IOLINK_IDX_DEVICE_STATUS,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_U8,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_DEVICE_STATUS,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 0U,
-     .capacity = 0U,
-     .range_min = 0U,
-     .range_max = 0xFFU,
-     .scalar_default = 0U,
-     .block_default = NULL,
-     .name = "DeviceStatus"},
-
-    /* 0x0025：DetailedDeviceStatus（3 字节条目的 ArrayT，子索引由处理器校验）。 */
-    {.index = IOLINK_IDX_DETAILED_DEVICE_STATUS,
-     .subindex = 0U,
-     .max_subindex = 0xFFU,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_DETAILED_STATUS,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 0U,
-     .capacity = 0U,
-     .name = "DetailedDeviceStatus"},
-
-    /* 0x0028/0x0029：最近一次有效的过程数据快照。 */
-    {.index = IOLINK_IDX_PROCESS_DATA_INPUT,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_PD_INPUT,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 32U,
-     .capacity = 0U,
-     .name = "ProcessDataInput"},
-    {.index = IOLINK_IDX_PROCESS_DATA_OUTPUT,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_PD_OUTPUT,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 32U,
-     .capacity = 0U,
-     .name = "ProcessDataOutput"},
-
+    {IOLINK_IDX_DEVICE_STATUS, 0U, 0U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_DEVICE_STATUS, "DeviceStatus"},
+    {IOLINK_IDX_DETAILED_DEVICE_STATUS, 0xFFU, 0U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_DETAILED_STATUS, "DetailedDeviceStatus"},
+    {IOLINK_IDX_PROCESS_DATA_INPUT, 0U, 32U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_PD_INPUT, "ProcessDataInput"},
+    {IOLINK_IDX_PROCESS_DATA_OUTPUT, 0U, 32U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_PD_OUTPUT, "ProcessDataOutput"},
 #if IOLINK_FEATURE_ERROR_COUNT
-    /* 0x0040：厂商错误统计（4 个大端计数器，与 0x0020 同一套 DLL 计数）。 */
-    {.index = IOLINK_IDX_ERROR_STATS,
-     .subindex = 0U,
-     .max_subindex = 0U,
-     .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RO,
-     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
-     .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .handler = IOLINK_OD_HANDLER_ERROR_STATS,
-     .backend = IOLINK_OD_BACKEND_HANDLER,
-     .block_len = 16U,
-     .capacity = 0U,
-     .name = "VendorErrorStatistics"},
+    {IOLINK_IDX_ERROR_STATS, 0U, 16U, IOLINK_OD_DT_OCTET_STRING, IOLINK_OD_ACCESS_RO,
+     IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_HANDLER_ERROR_STATS, "VendorErrorStatistics"},
 #endif /* IOLINK_FEATURE_ERROR_COUNT */
 };
 
+/** @brief 把紧凑行物化成完整表项（调用方持有对象）。 */
+static void od_row_materialize(const od_table_row_t* row, iolink_od_entry_t* out)
+{
+    *out = (iolink_od_entry_t){0};
+    out->index = row->index;
+    out->max_subindex = row->max_subindex;
+    out->block_len = row->block_len;
+    out->datatype = row->datatype;
+    out->access = row->access;
+    out->write_semantics = row->write_semantics;
+    out->storage = IOLINK_OD_STORAGE_VOLATILE;
+    out->handler = row->handler;
+    out->backend = IOLINK_OD_BACKEND_HANDLER;
+    out->name = row->name;
+
+    const iolink_od_codec_t* const codec = iolink_od_codec(row->datatype);
+    if ((codec != NULL) && (codec->len != 0U)) {
+        out->range_max = codec->max;
+    }
+}
+
 size_t od_table_count(void)
 {
-    return (sizeof(k_od_table) / sizeof(k_od_table[0]));
+    return (sizeof(k_od_rows) / sizeof(k_od_rows[0]));
 }
 
-const iolink_od_entry_t* od_table_find(uint16_t index, uint8_t subindex)
+bool od_table_at(size_t i, iolink_od_entry_t* out)
 {
-    const iolink_od_entry_t* fallback = NULL;
+    if ((out == NULL) || (i >= od_table_count())) {
+        return false;
+    }
+    od_row_materialize(&k_od_rows[i], out);
+    return true;
+}
 
+bool od_table_find(uint16_t index, uint8_t subindex, iolink_od_entry_t* out)
+{
+    /* 内建表每个索引只有一行，且该行的 subindex 恒为 0：任何请求子索引都
+     * 落到这一行，子索引上界由 od_subindex_allowed() 判定（与拆分前一致）。 */
+    (void) subindex;
+
+    if (out == NULL) {
+        return false;
+    }
     for (size_t i = 0U; i < od_table_count(); i++) {
-        const iolink_od_entry_t* const entry = &k_od_table[i];
-        if (entry->index != index) {
-            continue;
-        }
-        if (entry->subindex == subindex) {
-            return entry;
-        }
-        if ((fallback == NULL) && (entry->subindex == 0U)) {
-            fallback = entry;
+        if (k_od_rows[i].index == index) {
+            od_row_materialize(&k_od_rows[i], out);
+            return true;
         }
     }
-    return fallback;
-}
-
-const iolink_od_entry_t* od_table_at(size_t i)
-{
-    if (i >= od_table_count()) {
-        return NULL;
-    }
-    return &k_od_table[i];
+    return false;
 }

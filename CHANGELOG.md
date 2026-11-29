@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IOLINK_RESULT_NOT_HANDLED`, the destination is left untouched). The
   pointer-returning versions are removed; `iolink_od_find_app` keeps returning
   a pointer because application tables are real entry arrays. The standard
-  table moves to `src/od_table.c`.
+  table moves to `src/od_table.c` as 12-byte rows that are materialised on
+  lookup: `.rodata` drops by 840 B, the copies cost about 400 B of `.text`.
 
 ### Fixed (reply-plan capacity is an explicit failure)
 - `IOLINK_REPLY_PLAN_SLOTS` below the structural minimum used to truncate the

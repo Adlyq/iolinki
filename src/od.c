@@ -85,11 +85,9 @@ iolink_result_t iolink_od_at(size_t i, iolink_od_entry_t* out)
     if (out == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    const iolink_od_entry_t* const found = od_table_at(i);
-    if (found == NULL) {
+    if (!od_table_at(i, out)) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
-    *out = *found;
     return iolink_result_ok(0U);
 }
 
@@ -147,18 +145,21 @@ iolink_result_t iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app, uint1
          * 同索引的内建厂商扩展（如 0x0040 错误统计）只作回落。 */
         entry = iolink_od_find_app(app, index, subindex);
         if (entry == NULL) {
-            entry = od_table_find(index, subindex);
+            if (!od_table_find(index, subindex, out)) {
+                return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
+            }
+            return iolink_result_ok(0U);
         }
     }
     else {
         /* 规范固定索引不允许被应用表覆盖。 */
-        entry = od_table_find(index, subindex);
-        if (entry == NULL) {
-            entry = iolink_od_find_app(app, index, subindex);
+        if (od_table_find(index, subindex, out)) {
+            return iolink_result_ok(0U);
         }
-    }
-    if (entry == NULL) {
-        return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
+        entry = iolink_od_find_app(app, index, subindex);
+        if (entry == NULL) {
+            return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
+        }
     }
     *out = *entry;
     return iolink_result_ok(0U);
@@ -187,8 +188,8 @@ size_t iolink_od_ds_count(void)
     size_t n = 0U;
 
     for (size_t i = 0U; i < od_table_count(); i++) {
-        const iolink_od_entry_t* const entry = od_table_at(i);
-        if ((entry != NULL) && ((entry->storage & IOLINK_OD_STORAGE_DS) != 0U)) {
+        iolink_od_entry_t entry;
+        if (od_table_at(i, &entry) && ((entry.storage & IOLINK_OD_STORAGE_DS) != 0U)) {
             n++;
         }
     }
@@ -203,12 +204,12 @@ iolink_result_t iolink_od_ds_at(size_t i, iolink_od_entry_t* out)
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
     for (size_t j = 0U; j < od_table_count(); j++) {
-        const iolink_od_entry_t* const entry = od_table_at(j);
-        if ((entry == NULL) || ((entry->storage & IOLINK_OD_STORAGE_DS) == 0U)) {
+        iolink_od_entry_t entry;
+        if (!od_table_at(j, &entry) || ((entry.storage & IOLINK_OD_STORAGE_DS) == 0U)) {
             continue;
         }
         if (seen == i) {
-            *out = *entry;
+            *out = entry;
             return iolink_result_ok(0U);
         }
         seen++;
