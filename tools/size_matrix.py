@@ -35,11 +35,11 @@ Facts this tool is built around (measured, not assumed):
 
 Usage:
     ./tools/size_matrix.py --update   # rewrite tools/size_baseline.csv
-    ./tools/size_matrix.py --check    # rebuild and compare against the baseline
+    ./tools/size_matrix.py --check    # rebuild and report against the baseline
     ./tools/size_matrix.py --table    # human-readable table (CD artefact)
     ./tools/size_matrix.py --check --selftest
                                       # inject forged text/.rodata entries and
-                                      # require --check to return non-zero
+                                      # require the check to flag them
 
 Environment:
     IOLINKI_SIZE_TOOLCHAIN  target toolchain: `atfe` (default) or `gcc`
@@ -48,12 +48,18 @@ Environment:
     IOLINKI_SIZE_DIR  build root (default: <repo>/build/size)
 
 The baseline records the toolchain that produced it. With a matching toolchain
-the per-row 0.5% budget applies. A different toolchain is compared with the
+the per-row 0.5% budget is applied; a different toolchain is compared with the
 wider cross-toolchain budget (see CROSS_TOOLCHAIN_*_PERMILLE), because register
 allocation and string merging differ between compilers; regenerate the
 baseline with `--update` after an intentional change. Each toolchain has its
 own baseline file, so the shipped numbers are measured with the compiler the
 firmware is built with.
+
+Size is informational, not a gate: `--check` reports every measurement over its
+budget and exits 0. Only a baseline that no longer matches the matrix and an
+initialised global (`.data`) fail, because those make the measurement untrusted
+or break a correctness invariant. `--selftest` still proves that the budget
+comparison flags an overrun.
 """
 
 from __future__ import annotations
@@ -368,7 +374,7 @@ def collect() -> list[dict[str, str]]:
                             # budget is 3%.
                             "text_tol": str(max(64, (sizes["source|on"]["text"] * 5) // 1000)),
                             # .rodata 里放的是表（OD/能力/诊断/状态机），同样
-                            # 是 0.5% 预算：只门控 text 会放过表膨胀。
+                            # 是 0.5% 预算：只度量 text 会漏掉表膨胀。
                             "rodata_tol": str(
                                 max(16, (sizes["source|on"]["rodata"] * 5) // 1000)
                             ),
@@ -440,11 +446,22 @@ def print_table(current: list[dict[str, str]], baseline: list[dict[str, str]] | 
         )
 
 
-def check(current: list[dict[str, str]], baseline: list[dict[str, str]], base_toolchain: str) -> int:
+def check(
+    current: list[dict[str, str]], baseline: list[dict[str, str]], base_toolchain: str
+) -> tuple[int, int]:
+    """Compare the measurement with the baseline and report the findings.
+
+    Returns ``(over_budget, inconsistent)``. ``over_budget`` counts rows above
+    their text/.rodata tolerance and is informational: a growing image is
+    reported, never rejected. ``inconsistent`` counts findings that make the
+    measurement untrusted (a baseline row the matrix no longer produces, or the
+    reverse) or break a correctness invariant (a non-zero ``.data`` means an
+    initialised global); those still fail ``--check``.
+    """
     # 不同 GCC 版本的寄存器分配、内联与字符串合并策略不同，同一份源码的
     # .text 会整体偏移约 1-1.5%，.rodata 约 6-7%（实测 15.3.1 vs 14.2.1）。
-    # 严格的 0.5% 门禁只在工具链与基线一致时成立；不一致时按下面的
-    # 跨工具链预算比较，避免把编译器差异当成回归。
+    # 严格的 0.5% 预算只在工具链与基线一致时有参考价值；不一致时按下面
+    # 的跨工具链预算比较，避免把编译器差异当成回归。
     cross = bool(base_toolchain) and base_toolchain != toolchain_version()
     if cross:
         print(
@@ -459,17 +476,25 @@ def check(current: list[dict[str, str]], baseline: list[dict[str, str]], base_to
             file=sys.stderr,
         )
     base = {key(r): r for r in baseline}
-    failures = 0
+    over_budget = 0
+    inconsistent = 0
     current_keys = {key(r) for r in current}
     for row in baseline:
         if key(row) not in current_keys:
-            print(f"FAIL {key(row)}: baseline entry was not measured", file=sys.stderr)
-            failures += 1
+            print(
+                f"FAIL {key(row)}: baseline entry was not measured "
+                "(stale baseline; run --update)",
+                file=sys.stderr,
+            )
+            inconsistent += 1
     for row in current:
         old = base.get(key(row))
         if old is None:
-            print(f"FAIL {key(row)}: no baseline entry", file=sys.stderr)
-            failures += 1
+            print(
+                f"FAIL {key(row)}: no baseline entry (stale baseline; run --update)",
+                file=sys.stderr,
+            )
+            inconsistent += 1
             continue
         delta = int(row["text"]) - int(old["text"])
         text_tol = int(old["text_tol"])
@@ -479,10 +504,11 @@ def check(current: list[dict[str, str]], baseline: list[dict[str, str]], base_to
             )
         if delta > text_tol:
             print(
-                f"FAIL {key(row)}: text grew by {delta} B (tolerance {text_tol} B)",
+                f"WARN {key(row)}: text grew by {delta} B (tolerance {text_tol} B); "
+                "over budget (informational)",
                 file=sys.stderr,
             )
-            failures += 1
+            over_budget += 1
         # 旧基线没有 rodata_tol 列：按同一配置 source|on 行的 0.5% 规则推导，
         # 与 write_baseline() 的算法一致（逐行自身推导会差 1 B）。
         source_on = base.get(f"{row['config']}|source|on|{row['lto']}")
@@ -495,23 +521,35 @@ def check(current: list[dict[str, str]], baseline: list[dict[str, str]], base_to
         rdelta = int(row["rodata"]) - int(old["rodata"])
         if rdelta > rodata_tol:
             print(
-                f"FAIL {key(row)}: .rodata grew by {rdelta} B (tolerance {rodata_tol} B)",
+                f"WARN {key(row)}: .rodata grew by {rdelta} B (tolerance {rodata_tol} B); "
+                "over budget (informational)",
                 file=sys.stderr,
             )
-            failures += 1
+            over_budget += 1
         # .bss is dominated by the application-owned device context (the probe
         # declares it as a file-scope object), so only .data is a "no globals"
         # signal here. A non-zero .data would mean an initialised global.
         if int(row["data"]) != 0:
             print(
-                f"FAIL {key(row)}: .data = {int(row['data'])} B (no initialised globals allowed)",
+                f"FAIL {key(row)}: .data = {int(row['data'])} B "
+                "(no initialised globals allowed)",
                 file=sys.stderr,
             )
-            failures += 1
-    if failures:
-        return 1
-    print(f"size gate: PASS ({len(current)} measurements within tolerance)")
-    return 0
+            inconsistent += 1
+    if over_budget:
+        print(
+            f"size report: {over_budget} measurement(s) over budget "
+            "(informational; an overrun does not fail --check)",
+            file=sys.stderr,
+        )
+    if inconsistent:
+        print(
+            f"size gate: {inconsistent} baseline inconsistency/ies; run --update",
+            file=sys.stderr,
+        )
+    if not over_budget and not inconsistent:
+        print(f"size report: {len(current)} measurements within tolerance")
+    return over_budget, inconsistent
 
 
 def selftest(current: list[dict[str, str]], baseline: list[dict[str, str]]) -> int:
@@ -524,17 +562,20 @@ def selftest(current: list[dict[str, str]], baseline: list[dict[str, str]]) -> i
     old = baseline[0]["text"]
     baseline[0] = forged[0]
     try:
-        rc = check(current, baseline, "")
+        over_budget, _ = check(current, baseline, "")
     finally:
         baseline[0]["text"] = old
-    if rc == 0:
-        print("selftest: FAIL (a forged +1024 B entry was accepted)", file=sys.stderr)
+    if over_budget == 0:
+        print(
+            "selftest: FAIL (a forged +1024 B entry was not reported as over budget)",
+            file=sys.stderr,
+        )
         return 1
 
     # Same proof for .rodata: forge it down so the measured value looks larger.
     # The forgery must exceed the widest budget the check can apply, i.e. the
     # cross-toolchain .rodata budget (CROSS_TOOLCHAIN_RODATA_PERMILLE), so the
-    # selftest proves the gate on a matching toolchain as well as on CI.
+    # selftest proves the comparison on a matching toolchain as well as on CI.
     forged_ro = dict(baseline[0])
     forged_ro["rodata"] = str(max(0, int(forged_ro["rodata"]) - 512))
     forged_ro["rodata_tol"] = "16"
@@ -542,17 +583,20 @@ def selftest(current: list[dict[str, str]], baseline: list[dict[str, str]]) -> i
     old_tol = baseline[0].get("rodata_tol")
     baseline[0] = forged_ro
     try:
-        rc = check(current, baseline, "")
+        over_budget, _ = check(current, baseline, "")
     finally:
         baseline[0]["rodata"] = old_ro
         if old_tol is None:
             baseline[0].pop("rodata_tol", None)
         else:
             baseline[0]["rodata_tol"] = old_tol
-    if rc == 0:
-        print("selftest: FAIL (a forged .rodata entry was accepted)", file=sys.stderr)
+    if over_budget == 0:
+        print(
+            "selftest: FAIL (a forged .rodata entry was not reported as over budget)",
+            file=sys.stderr,
+        )
         return 1
-    print("selftest: PASS (forged +1024 B text and .rodata entries rejected)")
+    print("selftest: PASS (forged +1024 B text and .rodata entries reported as over budget)")
     return 0
 
 
@@ -585,9 +629,13 @@ def main() -> int:
     status = 0
     if args.check:
         if not baseline:
-            print("size gate: no baseline; run --update", file=sys.stderr)
+            print("size report: no baseline; run --update", file=sys.stderr)
             return 1
-        status = check(current, baseline, base_toolchain)
+        _over_budget, inconsistent = check(current, baseline, base_toolchain)
+        # A budget overrun is informational; only a stale baseline or a
+        # correctness finding (a non-zero .data) fails the run.
+        if inconsistent:
+            status = 1
     if args.selftest:
         if not baseline:
             print("selftest: no baseline; run --update", file=sys.stderr)

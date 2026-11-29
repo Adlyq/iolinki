@@ -80,6 +80,9 @@ symbol before citing it.
 - Pointer contracts are explicit: `IOLINK_NONNULL`/`IOLINK_NULLABLE` for
   required/optional pointers, a named opaque type instead of `void *`, and
   `IOLINK_OPAQUE` (with a reason) only where the interface cannot name a type.
+- **Size is informational, not a gate.** `tools/size_matrix.py --check` reports
+  over-budget rows and exits 0. Do not turn a size overrun into a build
+  failure, and never shrink a measurement by weakening a check or correctness.
 
 ## Spec constraints
 

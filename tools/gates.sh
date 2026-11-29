@@ -92,8 +92,8 @@ Groups:
   docs     Doxygen warnings, the generated documentation blocks and the
            committed tests/gen/spec_constants_table.h
   matrix   compile matrix plus the differential frame gate
-  perf     coverage floor, WCET path proxy, size baseline and the stack-frame
-           baseline
+  perf     coverage floor, WCET path proxy, the informational size report and
+           the stack-frame baseline
   package  install the exported CMake package and build a consumer against it
   fuzz     libFuzzer over the frame, ISDU and OD parsers (60 s per target;
            clang + libFuzzer runtime required)
@@ -609,6 +609,10 @@ group_matrix() {
 
 # --- perf ------------------------------------------------------------------
 
+# Size is informational: size_matrix.py --check reports every measurement over
+# its baseline tolerance and exits 0, so a growing image cannot fail `perf`.
+# The --selftest still has to pass, and a stale baseline or a non-zero .data
+# (an initialised global) still returns non-zero.
 check_size_baseline() {
     if ! have arm-none-eabi-gcc; then
         skip "arm-none-eabi-gcc missing (size baseline needs the Arm toolchain)"
@@ -618,8 +622,8 @@ check_size_baseline() {
 }
 
 # The stack report compiles every src/ unit for the target, so it needs the same
-# cross toolchain as the size baseline; without one it reports SKIP instead of a
-# measurement, exactly like the size gate.
+# cross toolchain as the size report; without one it reports SKIP instead of a
+# measurement, exactly like the size report.
 check_stack_baseline() {
     if [ -z "${IOLINKI_STACK_CC:-}" ] && ! have arm-none-eabi-gcc; then
         skip "no target compiler for the stack report (install arm-none-eabi-gcc or set IOLINKI_STACK_CC)"
@@ -635,7 +639,7 @@ group_perf() {
     # log is printed.
     parallel_start "coverage floor" ./tools/coverage.sh --check
     parallel_start "WCET path proxy" ./tools/wcet_run.sh --check
-    parallel_start "ROM/RAM size baseline" check_size_baseline
+    parallel_start "ROM/RAM size report" check_size_baseline
     parallel_start "stack-frame baseline" check_stack_baseline
     parallel_join
 }
