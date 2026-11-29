@@ -386,6 +386,84 @@ static void test_trigger_rejects_write_and_missing_action(void** state)
     assert_int_equal(validate_one(&no_action[0]), OD_VALIDATE_ERR_TRIGGER_ACTION);
 }
 
+/* 范围上限必须能被该 datatype 的 codec 表示。宏构造器在编译期拒绝超上限，
+ * 这里用裸表项覆盖绕过宏的手工表；合法上限保持接受。 */
+static void test_codec_range_upper_bound(void** state)
+{
+    (void) state;
+    static uint8_t u8_value;
+    static uint16_t u16_value;
+    iolink_od_entry_t u8 = {.index = 0x0123U,
+                            .datatype = IOLINK_OD_DT_U8,
+                            .access = IOLINK_OD_ACCESS_RW,
+                            .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+                            .storage = IOLINK_OD_STORAGE_VOLATILE,
+                            .handler = IOLINK_OD_HANDLER_NONE,
+                            .backend = IOLINK_OD_BACKEND_STORAGE,
+                            .u.storage = {.value = &u8_value, .str_len = NULL},
+                            .range_min = 0U,
+                            .range_max = 256U,
+                            .scalar_default = 0U,
+                            .name = "U8OverCodec"};
+    iolink_od_entry_t u16 = {.index = 0x0124U,
+                             .datatype = IOLINK_OD_DT_U16,
+                             .access = IOLINK_OD_ACCESS_RW,
+                             .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+                             .storage = IOLINK_OD_STORAGE_VOLATILE,
+                             .handler = IOLINK_OD_HANDLER_NONE,
+                             .backend = IOLINK_OD_BACKEND_STORAGE,
+                             .u.storage = {.value = (uint8_t*) &u16_value, .str_len = NULL},
+                             .range_min = 0U,
+                             .range_max = 65536U,
+                             .scalar_default = 0U,
+                             .name = "U16OverCodec"};
+
+    assert_int_equal(validate_one(&u8), OD_VALIDATE_ERR_RANGE);
+    assert_int_equal(validate_one(&u16), OD_VALIDATE_ERR_RANGE);
+
+    u8.range_max = 255U;
+    u16.range_max = 65535U;
+    assert_int_equal(validate_one(&u8), OD_VALIDATE_OK);
+    assert_int_equal(validate_one(&u16), OD_VALIDATE_OK);
+}
+
+/* STORAGE 后端同样以 on_change 作为 TRIGGER 的动作：缺动作是非法表项；
+ * 补上动作后合法，值不写入后端。 */
+static void test_storage_trigger_requires_action(void** state)
+{
+    (void) state;
+    static uint8_t trigger_value;
+    iolink_od_entry_t trigger = {.index = 0x0125U,
+                                 .datatype = IOLINK_OD_DT_U8,
+                                 .access = IOLINK_OD_ACCESS_RW,
+                                 .write_semantics = IOLINK_OD_WRITE_TRIGGER,
+                                 .storage = IOLINK_OD_STORAGE_VOLATILE,
+                                 .handler = IOLINK_OD_HANDLER_NONE,
+                                 .backend = IOLINK_OD_BACKEND_STORAGE,
+                                 .u.storage = {.value = &trigger_value, .str_len = NULL},
+                                 .range_min = 0U,
+                                 .range_max = 255U,
+                                 .scalar_default = 0U,
+                                 .name = "StorageTeach"};
+
+    assert_int_equal(validate_one(&trigger), OD_VALIDATE_ERR_TRIGGER_ACTION);
+
+    trigger.on_change = h_change;
+    assert_int_equal(validate_one(&trigger), OD_VALIDATE_OK);
+}
+
+/* HANDLER 的 access 只承载锁策略：锁定只读对象是合法组合，方向由回调推导。 */
+static void test_handler_read_only_lock_is_legal(void** state)
+{
+    (void) state;
+    iolink_od_entry_t entry = k_valid_table[IDX_HANDLER];
+
+    entry.access = (uint8_t) IOLINK_OD_ACCESS_LOCK_PARAM;
+    entry.u.handler.write = NULL;
+
+    assert_int_equal(validate_one(&entry), OD_VALIDATE_OK);
+}
+
 /* BOOL 的 codec 上限是 1：范围越界与默认值越界各报一个原因。 */
 static void test_bool_bounds(void** state)
 {
@@ -540,9 +618,12 @@ int main(void)
         cmocka_unit_test(test_reject_has_no_side_effects),
         cmocka_unit_test(test_trigger_accepts_out_of_range_default),
         cmocka_unit_test(test_trigger_rejects_write_and_missing_action),
+        cmocka_unit_test(test_storage_trigger_requires_action),
+        cmocka_unit_test(test_codec_range_upper_bound),
         cmocka_unit_test(test_bool_bounds),
         cmocka_unit_test(test_bytes_capacity_bounds),
         cmocka_unit_test(test_access_bits),
+        cmocka_unit_test(test_handler_read_only_lock_is_legal),
         cmocka_unit_test(test_reserved_and_ds_subindex),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
