@@ -5,16 +5,25 @@ data, physical layer, test configuration) and the C object dictionary (parameter
 inspect its process-data and parameter map, validate it, and create a reproducible
 ZIP with a SHA-256 manifest.
 Python 3.9+ and Node.js 12.22+ are required; a maintained Node.js release is
-recommended. There are no pip/npm dependencies. Tests also require a C compiler.
+recommended. There are no pip/npm dependencies. Tests also require a C compiler;
+`--od` additionally requires a Clang-compatible driver.
 
 ```sh
+# identity/process data/physical layer only: no C table, no compiler needed
 python3 tools/iodd_cli.py generate examples/reference_device/device.json
+
+# the C table is read through an explicit compiler configuration
 python3 tools/iodd_cli.py generate examples/switching_sensor/device.json \
-  --od examples/switching_sensor/switching_sensor_od.c
+  --od examples/switching_sensor/switching_sensor_od.c \
+  --cc clang --target arm-none-eabi \
+  --cflag=-Iinclude --cflag=-Iexamples/switching_sensor
+
 python3 tools/iodd_cli.py inspect examples/switching_sensor/device.xml
 python3 tools/iodd_cli.py validate examples/switching_sensor/device.xml
 python3 tools/iodd_cli.py generate examples/switching_sensor/device.json \
   --od examples/switching_sensor/switching_sensor_od.c \
+  --cc clang --target arm-none-eabi \
+  --cflag=-Iinclude --cflag=-Iexamples/switching_sensor \
   -o /tmp/iolinki-SwitchingSensor-20261002-IODD1.1.xml
 python3 tools/iodd_cli.py pack /tmp/iolinki-SwitchingSensor-20261002-IODD1.1.xml \
   -o /tmp/switching-sensor-iodd.zip
@@ -28,6 +37,26 @@ not the wall clock. The shipped `device.xml` files are reproducible from the JSO
 metadata plus the listed `--od` sources. Parameters exist only in the C table: the
 JSON `variables` key is rejected (parameters live in the C table), and a device
 without an OD source produces an IODD with no device-specific variables.
+
+## Export compilation configuration
+
+`--od` is read through the compiler, so `generate` needs an explicit configuration
+for every source:
+
+- `--cc <path>` — Clang-compatible driver used for the AST and the constant probes;
+- `--target <triple>` — target triple for the export (for example `arm-none-eabi`);
+  the host ABI is never assumed for the target;
+- `--cflag=<flag>` — one compiler flag, repeatable, for example `--cflag=-Iinclude`
+  or `--cflag=-DAPP_FEATURE=1`. Write the value as a single token after `=`, because
+  a bare `-I...` would be parsed as another option.
+
+All three are required as soon as `--od` is present; `--cc`/`--target`/`--cflag`
+without `--od` is rejected, and a JSON-only run never invokes a compiler. There is no
+implicit configuration source: `compile_commands.json` is not read or guessed, and
+several translation units or ambiguous settings must be resolved by the caller
+before invoking the tool. A missing compiler, a failing `-I`/`-D`, or a field the
+compiler cannot fold into a constant is reported as an error, never replaced by a
+default value.
 
 ## Included descriptions
 
@@ -74,10 +103,45 @@ four-pin: L+, NC, L-, C/Q; set the JSON communication fields for your actual boa
 }
 ```
 
-The OD entry macros (`IOLINK_OD_SCALAR[_EX]`, `IOLINK_OD_STRING[_EX]`) carry the
-variable datatype, access rights, range, default and array length; the generator
-maps them to `UIntegerT`, `IntegerT`, `StringT` (UTF-8) and `OctetStringT`.
-Strings/octet lengths are whole bytes.
+## What the C table describes
+
+The five application constructors in `include/iolinki/od.h` carry every parameter
+attribute that reaches the IODD:
+
+| Constructor | Datatype in the IODD | Source of the type |
+| --- | --- | --- |
+| `IOLINK_OD_STORAGE_SCALAR` | `UIntegerT`, 8/16/32 bits | `sizeof(*ptr)` (only 1/2/4 bytes) |
+| `IOLINK_OD_STORAGE_BOOL` | `BooleanT`, 1 bit | explicit constructor |
+| `IOLINK_OD_STORAGE_BYTES` | `OctetStringT`, `block_len` bytes | `block_len` (not the capacity) |
+| `IOLINK_OD_HANDLER_SCALAR` | the declared datatype | explicit `datatype` argument |
+| `IOLINK_OD_HANDLER_BYTES` | `OctetStringT`, `block_len` bytes | `block_len` |
+
+Access rights are derived the same way the library derives them:
+
+- STORAGE entries declare the full direction mask in `access` (`READ`, `WRITE` and
+  their locked variants), so `accessRights` is `ro`, `rw` or `wo` from that mask.
+- HANDLER entries pass only the Parameter lock policy (`0U` or
+  `IOLINK_OD_ACCESS_LOCK_PARAM`). Read access comes from a non-NULL read callback;
+  write access comes from a non-NULL write callback, or — for
+  `IOLINK_OD_WRITE_TRIGGER` — from a non-NULL `on_change` action. A TRIGGER entry
+  with a write callback is a contradiction and is rejected, as is a TRIGGER entry
+  without an action or a HANDLER entry with no direction at all.
+- The Parameter lock itself is not an IODD attribute; it stays a protocol property.
+
+The exported `defaultValue` is the entry's `scalar_default`: it must lie inside the
+declared range unless the entry is TRIGGER (whose default value is not stored).
+Byte strings have no default content and therefore no `defaultValue`.
+
+Types come from compiler semantics, not from source text: fixed-width typedefs,
+objects declared in headers, struct member pointers (`&state.counter`), macro aliases
+for indices/names and `#if`-selected entries are all resolved under the given
+`--cc`/`--target`/`--cflag` configuration. Callback NULL-ness must be a constant
+expression the compiler can fold — `NULL`, `0`, a cast such as
+`((iolink_od_change_fn) NULL)`, or a macro expanding to one of those. A table the
+compiler cannot fold, a table without a constant initializer, duplicate indices
+within one source or across the given `--od` sources, and entries the runtime would
+reject are all errors: the tool never emits a guessed datatype, range or direction.
+
 Process data supports one unconditional input/output record, unsigned/signed
 integer fields and one-bit booleans. Conditional layouts, events, translations,
 custom connection types and complete IO-Link profiles require an extended IODD.
@@ -113,10 +177,16 @@ not redistributed in this repository.
 
 Tests exercise generation, shipped-XML drift, index/range/type errors, process
 bit overlap, unresolved references, tampered CRCs, reproducible ZIP output and
-resource-path traversal. They compile the actual switching-sensor C application
-and decode its emitted bytes with IODD offsets; they also check default parameter
-read lengths/values and teach/subindex behavior. With `IODD_SCHEMA`, all three
-shipped descriptions are checked against the official October 2025 schema.
+resource-path traversal. Export tests cover the constructor matrix (U8/U16/U32,
+BOOL, byte strings, RO/RW/WO and TRIGGER handlers), typedef/header/member-pointer/
+macro-alias/`#if` inputs and the explicit failure reasons for entries the compiler
+or the rules reject. `IODD_CC` and `IODD_TARGET` override the compiler and target
+triple used by the export tests (defaults: `clang`, `arm-none-eabi`).
+They compile the actual switching-sensor C application, drive it through
+`iolink_device_od_read`/`_write` and decode its emitted bytes with IODD offsets;
+they also check default parameter read lengths/values and teach/subindex behavior.
+With `IODD_SCHEMA`, all three shipped descriptions are checked against the
+official October 2025 schema.
 
 CRC stamping reuses Calum Knott's MIT-licensed
 [IODDForge_Checker](https://github.com/calumk/IODDForge_Checker), pinned to
