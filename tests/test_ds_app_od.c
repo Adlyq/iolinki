@@ -581,6 +581,91 @@ static void test_app_ds_download_start_keeps_external_direction(void** state)
     assert_int_equal(resp[1], IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
 }
 
+/* -------------------------------------------------------------------------
+ * 非法当前长度的序列化中止
+ * ------------------------------------------------------------------------- */
+
+#define APP_BLOCK_LEN_DS_IDX 0x0185U
+#define APP_CAPACITY_DS_IDX 0x0186U
+
+static uint8_t g_block_len_bytes[8];
+static uint8_t g_block_len_current;
+static uint8_t g_capacity_bytes[4];
+static uint8_t g_capacity_current;
+
+/* 两个表项在 init 时都合法；测试只改运行期的当前长度。 */
+static const iolink_od_entry_t k_block_len_entry[] = {
+    IOLINK_OD_STORAGE_BYTES(APP_BLOCK_LEN_DS_IDX, g_block_len_bytes, sizeof(g_block_len_bytes),
+                            &g_block_len_current, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+                            IOLINK_OD_STORAGE_DS, 4U, "BlockLenBound", NULL, NULL),
+};
+
+static const iolink_od_entry_t k_capacity_entry[] = {
+    IOLINK_OD_STORAGE_BYTES(APP_CAPACITY_DS_IDX, g_capacity_bytes, sizeof(g_capacity_bytes),
+                            &g_capacity_current, IOLINK_OD_ACCESS_RO, IOLINK_OD_WRITE_STORE,
+                            IOLINK_OD_STORAGE_DS, 0U, "CapacityBound", NULL, NULL),
+};
+
+/* 序列化前当前长度越过 block_len/capacity：写镜像与只统计都显式中止，
+ * 不写记录、不改镜像元数据；长度恢复后重新序列化成功。 */
+static void check_inconsistent_length_rejected(iolink_od_app_t* app, uint8_t* current_len)
+{
+    iolink_test_device_t dev;
+    static uint8_t image[IOLINK_DS_IMAGE_MAX];
+    const uint16_t index = app->entries[0].index;
+
+    *current_len = 2U;
+    init_device_with_table(&dev, app);
+    iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+    assert_non_null(ds);
+
+    (void) memset(image, 0xA5, sizeof(image));
+    const int good = iolink_ds_serialize(ds, image, sizeof(image));
+    assert_true(good > 0);
+    const size_t good_len = ds->image_len;
+    const uint32_t good_checksum = ds->current_checksum;
+
+    *current_len = 5U;
+    (void) memset(image, 0xA5, sizeof(image));
+    assert_int_equal(iolink_ds_serialize(ds, image, sizeof(image)), -1);
+    assert_int_equal(ds->image_len, good_len);
+    assert_int_equal(ds->current_checksum, good_checksum);
+    for (size_t i = 0U; i < sizeof(image); i++) {
+        assert_int_equal(image[i], 0xA5U);
+    }
+    assert_false(image_find_record(image, sizeof(image), index, 0U, NULL, NULL));
+
+    assert_int_equal(iolink_ds_serialize(ds, NULL, 0U), -1);
+    assert_int_equal(ds->image_len, good_len);
+    assert_int_equal(ds->current_checksum, good_checksum);
+
+    *current_len = 3U;
+    (void) memset(image, 0, sizeof(image));
+    const int fixed = iolink_ds_serialize(ds, image, sizeof(image));
+    assert_true(fixed > 0);
+    assert_int_equal(ds->image_len, (size_t) fixed);
+    const uint8_t* data = NULL;
+    size_t data_len = 0U;
+    assert_true(image_find_record(image, (size_t) fixed, index, 0U, &data, &data_len));
+    assert_int_equal(data_len, 3U);
+}
+
+static void test_app_ds_serialize_rejects_block_len_overflow(void** state)
+{
+    (void) state;
+    iolink_od_app_t app = {.entries = k_block_len_entry, .count = 1U};
+
+    check_inconsistent_length_rejected(&app, &g_block_len_current);
+}
+
+static void test_app_ds_serialize_rejects_capacity_overflow(void** state)
+{
+    (void) state;
+    iolink_od_app_t app = {.entries = k_capacity_entry, .count = 1U};
+
+    check_inconsistent_length_rejected(&app, &g_capacity_current);
+}
+
 /* 0x0040 是设备专用索引：应用表优先于内建错误统计。DS 成员判断必须基于
  * 与普通查表相同的解析结果，而不是另按标准表优先重查。 */
 static const iolink_od_entry_t k_override_entries[] = {
@@ -634,6 +719,10 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_app_ds_internal_mode_keeps_hooks, ds_app_setup,
                                         ds_app_teardown),
         cmocka_unit_test_setup_teardown(test_app_ds_download_start_keeps_external_direction,
+                                        ds_app_setup, ds_app_teardown),
+        cmocka_unit_test_setup_teardown(test_app_ds_serialize_rejects_block_len_overflow,
+                                        ds_app_setup, ds_app_teardown),
+        cmocka_unit_test_setup_teardown(test_app_ds_serialize_rejects_capacity_overflow,
                                         ds_app_setup, ds_app_teardown),
     };
 
