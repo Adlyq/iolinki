@@ -54,12 +54,12 @@ static iolink_od_app_t g_merged_od;
 
 /* 0x0180 属于 DS；0x0181 只是普通可写参数。值直接绑定应用变量。 */
 static const iolink_od_entry_t k_app_entries[] = {
-    IOLINK_OD_SCALAR_STORAGE(APP_DS_IDX, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+    IOLINK_OD_STORAGE_SCALAR(APP_DS_IDX, &g_app_state.ds_value, IOLINK_OD_ACCESS_RW,
                              IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U,
-                             "AppStoredParameter", &g_app_state.ds_value),
-    IOLINK_OD_SCALAR_STORAGE(APP_VOLATILE_IDX, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+                             "AppStoredParameter", NULL, NULL),
+    IOLINK_OD_STORAGE_SCALAR(APP_VOLATILE_IDX, &g_app_state.volatile_value, IOLINK_OD_ACCESS_RW,
                              IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
-                             "AppVolatileParameter", &g_app_state.volatile_value),
+                             "AppVolatileParameter", NULL, NULL),
 };
 
 static void app_od_init(iolink_od_app_t* app)

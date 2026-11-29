@@ -99,12 +99,12 @@ static void init_device(iolink_device_ctx_t* dev, const iolink_device_app_t* app
     g_tag_len = 0U;
     g_reset_calls = 0U;
 
-    g_entries[0] = (iolink_od_entry_t) IOLINK_OD_SCALAR_STORAGE(
-        0x0040U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS,
-        1U, 200U, 7U, "VendorScalar", &g_scalar);
-    g_entries[1] = (iolink_od_entry_t) IOLINK_OD_BYTES_STORAGE(
-        0x0041U, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 8U,
-        "VendorTag", g_tag, &g_tag_len);
+    g_entries[0] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
+        0x0040U, &g_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 1U,
+        200U, 7U, "VendorScalar", NULL, NULL);
+    g_entries[1] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
+        0x0041U, g_tag, sizeof(g_tag), &g_tag_len, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+        IOLINK_OD_STORAGE_VOLATILE, 8U, "VendorTag", NULL, NULL);
     g_od.entries = g_entries;
     g_od.count = 2U;
     g_od.reset = app_reset_hook;

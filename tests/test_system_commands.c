@@ -67,12 +67,21 @@ static iolink_result_t factory_handler_write(iolink_app_t* IOLINK_NULLABLE self,
 }
 
 static const iolink_od_entry_t k_factory_fail_entries[] = {
-    IOLINK_OD_SCALAR_STORAGE(0x0070U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-                             IOLINK_OD_STORAGE_DS, 5U, 10U, 1U, "FailingDefault",
-                             &g_factory_fail_value),
-    IOLINK_OD_BYTES_HANDLER(FACTORY_HANDLER_IDX, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                            IOLINK_OD_STORAGE_DS, sizeof(g_factory_handler_value), "FactoryHandler",
-                            factory_handler_read, factory_handler_write),
+    {.index = 0x0070U,
+     .datatype = IOLINK_OD_DT_U8,
+     .access = IOLINK_OD_ACCESS_RW,
+     .write_semantics = IOLINK_OD_WRITE_STORE,
+     .storage = IOLINK_OD_STORAGE_DS,
+     .handler = IOLINK_OD_HANDLER_NONE,
+     .backend = IOLINK_OD_BACKEND_STORAGE,
+     .u.storage = {.value = &g_factory_fail_value, .str_len = NULL},
+     .range_min = 5U,
+     .range_max = 10U,
+     .scalar_default = 1U,
+     .name = "FailingDefault"},
+    IOLINK_OD_HANDLER_BYTES(FACTORY_HANDLER_IDX, 0U, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS,
+                            sizeof(g_factory_handler_value), "FactoryHandler", factory_handler_read,
+                            factory_handler_write, NULL, NULL),
 };
 static const iolink_od_app_t k_factory_fail_app = {
     .entries = k_factory_fail_entries,

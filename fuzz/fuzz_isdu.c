@@ -66,7 +66,6 @@ static const iolink_od_entry_t k_entry = {
     .access = IOLINK_OD_ACCESS_RW,
     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
     .storage = IOLINK_OD_STORAGE_VOLATILE,
-    .flags = 0U,
     .handler = IOLINK_OD_HANDLER_NONE,
     .backend = IOLINK_OD_BACKEND_STORAGE,
     .u.storage = {.value = &g_param, .str_len = NULL},

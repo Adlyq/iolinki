@@ -77,13 +77,15 @@ enum
 };
 
 static const iolink_od_entry_t k_valid_table[] = {
-    IOLINK_OD_SCALAR_STORAGE(0x0100U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "ValidScalar", &g_scalar),
-    IOLINK_OD_BYTES_STORAGE(0x0101U, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                            IOLINK_OD_STORAGE_VOLATILE, 16U, "ValidBytes", g_buf, &g_len),
-    IOLINK_OD_SCALAR_HANDLER(0x0102U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U,
-                             "ValidHandler", h_read, h_write),
+    IOLINK_OD_STORAGE_SCALAR(0x0100U, &g_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "ValidScalar", NULL,
+                             NULL),
+    IOLINK_OD_STORAGE_BYTES(0x0101U, g_buf, sizeof(g_buf), &g_len, IOLINK_OD_ACCESS_RW,
+                            IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 16U, "ValidBytes",
+                            NULL, NULL),
+    IOLINK_OD_HANDLER_SCALAR(0x0102U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U, "ValidHandler", h_read,
+                             h_write, NULL, NULL),
 };
 
 /** @brief 单表项应用表。 */
@@ -252,12 +254,17 @@ static void test_handler_functions(void** state)
     (void) state;
     iolink_od_entry_t entry = k_valid_table[IDX_HANDLER];
 
+    /* 方向由回调推导：缺一条回调只是少一个方向，不是畸形表。 */
     entry.u.handler.read = NULL;
-    assert_int_equal(validate_one(&entry), OD_VALIDATE_ERR_HANDLER_READ);
+    assert_int_equal(validate_one(&entry), OD_VALIDATE_OK);
 
     entry = k_valid_table[IDX_HANDLER];
     entry.u.handler.write = NULL;
-    assert_int_equal(validate_one(&entry), OD_VALIDATE_ERR_HANDLER_WRITE);
+    assert_int_equal(validate_one(&entry), OD_VALIDATE_OK);
+
+    /* 两条都缺：没有任何有效方向。 */
+    entry.u.handler.read = NULL;
+    assert_int_equal(validate_one(&entry), OD_VALIDATE_ERR_ACCESS);
 }
 
 static void test_duplicate(void** state)
@@ -316,10 +323,9 @@ static void test_reject_has_no_side_effects(void** state)
 {
     (void) state;
     static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0103U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
-                                    0xFFFFU, 0U, "RuntimeReject", &g_runtime_value,
-                                    runtime_validate, runtime_change),
+        IOLINK_OD_STORAGE_SCALAR(0x0103U, &g_runtime_value, IOLINK_OD_ACCESS_RW,
+                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
+                                 0U, "RuntimeReject", runtime_validate, runtime_change),
     };
     iolink_od_app_t app = {.entries = entries, .count = 1U};
     iolink_app_t* cell = NULL;

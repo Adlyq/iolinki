@@ -505,9 +505,8 @@ static iolink_result_t vendor_od_write(iolink_app_t* IOLINK_NULLABLE self,
 }
 
 static const iolink_od_entry_t k_vendor_entries[] = {
-    IOLINK_OD_BYTES_HANDLER(VENDOR_PARAM_IDX, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                            IOLINK_OD_STORAGE_DS, 8U, "VendorParam", vendor_od_read,
-                            vendor_od_write),
+    IOLINK_OD_HANDLER_BYTES(VENDOR_PARAM_IDX, 0U, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS,
+                            8U, "VendorParam", vendor_od_read, vendor_od_write, NULL, NULL),
 };
 
 static iolink_od_app_t k_vendor_app = {
@@ -523,12 +522,21 @@ static uint8_t g_factory_fail_value;
 static uint8_t g_factory_ok_value;
 
 static const iolink_od_entry_t k_factory_continue_entries[] = {
-    IOLINK_OD_SCALAR_STORAGE(FACTORY_FAIL_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 5U, 10U, 1U,
-                             "FailingDefault", &g_factory_fail_value),
-    IOLINK_OD_SCALAR_STORAGE(FACTORY_OK_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
+    {.index = FACTORY_FAIL_IDX,
+     .datatype = IOLINK_OD_DT_U8,
+     .access = IOLINK_OD_ACCESS_RW,
+     .write_semantics = IOLINK_OD_WRITE_STORE,
+     .storage = IOLINK_OD_STORAGE_DS,
+     .handler = IOLINK_OD_HANDLER_NONE,
+     .backend = IOLINK_OD_BACKEND_STORAGE,
+     .u.storage = {.value = &g_factory_fail_value, .str_len = NULL},
+     .range_min = 5U,
+     .range_max = 10U,
+     .scalar_default = 1U,
+     .name = "FailingDefault"},
+    IOLINK_OD_STORAGE_SCALAR(FACTORY_OK_IDX, &g_factory_ok_value, IOLINK_OD_ACCESS_RW,
                              IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, 7U, "ResetOk",
-                             &g_factory_ok_value),
+                             NULL, NULL),
 };
 
 static const iolink_od_app_t k_factory_continue_app = {
@@ -554,12 +562,13 @@ static const uint8_t k_factory_long_default[FACTORY_LONG_DEFAULT_LEN] = {
 };
 
 static iolink_od_entry_t g_factory_plain_entries[] = {
-    IOLINK_OD_SCALAR_STORAGE(FACTORY_PLAIN_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
+    IOLINK_OD_STORAGE_SCALAR(FACTORY_PLAIN_IDX, &g_factory_plain_value, IOLINK_OD_ACCESS_RW,
                              IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, 7U,
-                             "PlainReset", &g_factory_plain_value),
-    IOLINK_OD_BYTES_STORAGE(FACTORY_LONG_IDX, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-                            IOLINK_OD_STORAGE_DS, FACTORY_LONG_DEFAULT_LEN, "LongResetBytes",
-                            g_factory_long_value, &g_factory_long_len),
+                             "PlainReset", NULL, NULL),
+    IOLINK_OD_STORAGE_BYTES(FACTORY_LONG_IDX, g_factory_long_value, sizeof(g_factory_long_value),
+                            &g_factory_long_len, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+                            IOLINK_OD_STORAGE_DS, FACTORY_LONG_DEFAULT_LEN, "LongResetBytes", NULL,
+                            NULL),
 };
 
 static const iolink_od_app_t k_factory_plain_app = {
@@ -643,7 +652,7 @@ static void test_ds_factory_reset_rebuilds_size_and_checksum(void** state)
 
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    /* 字节串的默认内容只能运行期补：`IOLINK_OD_BYTES_STORAGE` 把 block_default
+    /* 字节串的默认内容只能运行期补：`IOLINK_OD_STORAGE_BYTES` 把 block_default
      * 固定为 NULL，而复位正是按它写回默认值。 */
     g_factory_plain_entries[1].block_default = k_factory_long_default;
 
@@ -793,8 +802,8 @@ static iolink_result_t rejecting_od_write(iolink_app_t* IOLINK_NULLABLE self,
 }
 
 static const iolink_od_entry_t k_reject_entries[] = {
-    IOLINK_OD_BYTES_HANDLER(VENDOR_PARAM_IDX, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                            IOLINK_OD_STORAGE_DS, 8U, "Rejected", NULL, rejecting_od_write),
+    IOLINK_OD_HANDLER_BYTES(VENDOR_PARAM_IDX, 0U, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS,
+                            8U, "Rejected", NULL, rejecting_od_write, NULL, NULL),
 };
 
 static iolink_od_app_t k_reject_app = {
@@ -930,9 +939,19 @@ static void test_ds_factory_reset_fails_when_image_overflows(void** state)
     test_env_reset_params(&g_test_env);
     for (size_t i = 0U; i < TOO_MANY_COUNT; i++) {
         g_too_many_values[i] = (uint8_t) i;
-        g_too_many_entries[i] = (iolink_od_entry_t) IOLINK_OD_SCALAR_STORAGE(
-            (uint16_t) (0x0100U + i), IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-            IOLINK_OD_STORAGE_DS, 0U, 200U, 7U, "TooMany", &g_too_many_values[i]);
+        g_too_many_entries[i] =
+            (iolink_od_entry_t){.index = (uint16_t) (0x0100U + i),
+                                .datatype = IOLINK_OD_DT_U8,
+                                .access = IOLINK_OD_ACCESS_RW,
+                                .write_semantics = IOLINK_OD_WRITE_STORE,
+                                .storage = IOLINK_OD_STORAGE_DS,
+                                .handler = IOLINK_OD_HANDLER_NONE,
+                                .backend = IOLINK_OD_BACKEND_STORAGE,
+                                .u.storage = {.value = &g_too_many_values[i], .str_len = NULL},
+                                .range_min = 0U,
+                                .range_max = 200U,
+                                .scalar_default = 7U,
+                                .name = "TooMany"};
     }
 
     assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
@@ -951,9 +970,9 @@ static void test_ds_entry_block_len_bounds_value(void** state)
     iolink_od_entry_t merged_storage[64];
     iolink_od_app_t merged;
     static const iolink_od_entry_t bounded_entries[] = {
-        IOLINK_OD_BYTES_HANDLER(VENDOR_PARAM_IDX, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+        IOLINK_OD_HANDLER_BYTES(VENDOR_PARAM_IDX, 0U, IOLINK_OD_WRITE_VOLATILE,
                                 IOLINK_OD_STORAGE_DS, 4U, "Bounded", vendor_od_read,
-                                vendor_od_write),
+                                vendor_od_write, NULL, NULL),
     };
     static iolink_od_app_t bounded_app = {
         .entries = bounded_entries,
@@ -1480,9 +1499,9 @@ static void test_ds_apply_precheck_rejects_before_write(void** state)
     static int marker;
     static uint16_t value;
     static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x01B0U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U,
-                                    "Checked", &value, reject_validate, NULL),
+        IOLINK_OD_STORAGE_SCALAR(0x01B0U, &value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+                                 IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U, "Checked", reject_validate,
+                                 NULL),
     };
     static const iolink_od_app_t app = {
         .entries = entries,

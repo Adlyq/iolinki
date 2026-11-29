@@ -469,11 +469,19 @@ static iolink_result_t char_shadow_write(iolink_app_t* IOLINK_NULLABLE self,
     return iolink_result_ok(0U);
 }
 
-/* 应用表刻意声明规范固定的 0x0024：分发必须仍走内建处理器。 */
+/* 应用表刻意声明规范固定的 0x0024：分发必须仍走内建处理器。
+ * 该索引不由应用构造器接受（编译期拒绝），因此这里裸构造。 */
 static const iolink_od_entry_t k_char_shadow_entries[] = {
-    IOLINK_OD_SCALAR_HANDLER(IOLINK_IDX_DEVICE_STATUS, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U,
-                             "ShadowDeviceStatus", char_shadow_read, char_shadow_write),
+    {.index = IOLINK_IDX_DEVICE_STATUS,
+     .datatype = IOLINK_OD_DT_U8,
+     .access = 0U,
+     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+     .storage = IOLINK_OD_STORAGE_VOLATILE,
+     .handler = IOLINK_OD_HANDLER_NONE,
+     .backend = IOLINK_OD_BACKEND_HANDLER,
+     .u.handler = {.read = char_shadow_read, .write = char_shadow_write},
+     .range_max = 0xFFU,
+     .name = "ShadowDeviceStatus"},
 };
 
 typedef struct
@@ -512,10 +520,9 @@ static const iolink_od_entry_t k_char_multi_entries[] = {
      .subindex = 0U,
      .max_subindex = 1U,
      .datatype = IOLINK_OD_DT_U16,
-     .access = IOLINK_OD_ACCESS_RW,
+     .access = 0U,
      .write_semantics = IOLINK_OD_WRITE_VOLATILE,
      .storage = IOLINK_OD_STORAGE_VOLATILE,
-     .flags = 0U,
      .handler = IOLINK_OD_HANDLER_NONE,
      .backend = IOLINK_OD_BACKEND_HANDLER,
      .u.handler = {.read = char_multi_read, .write = char_multi_write},

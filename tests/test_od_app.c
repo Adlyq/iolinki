@@ -101,9 +101,9 @@ static iolink_result_t single_write(iolink_app_t* IOLINK_NULLABLE self,
 
 /* 一行表项新增一个 ISDU 参数 0x0200。 */
 static const iolink_od_entry_t k_single_entry[] = {
-    IOLINK_OD_SCALAR_HANDLER(0x0200U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 42U,
-                             "TestOnlyParameter", single_read, single_write),
+    IOLINK_OD_HANDLER_SCALAR(0x0200U, IOLINK_OD_DT_U16, 0U, IOLINK_OD_WRITE_VOLATILE,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 42U, "TestOnlyParameter",
+                             single_read, single_write, NULL, NULL),
 };
 
 static void test_od_single_entry_parameter(void** state)
@@ -237,7 +237,7 @@ static const uint8_t k_block_default[] = {'A', 'B', 'C', 'D'};
 static const iolink_od_entry_t k_octet_entry[] = {
     {.index = 0x0300U,
      .datatype = IOLINK_OD_DT_OCTET_STRING,
-     .access = IOLINK_OD_ACCESS_RW,
+     .access = 0U,
      .write_semantics = IOLINK_OD_WRITE_VOLATILE,
      .storage = IOLINK_OD_STORAGE_VOLATILE,
      .handler = IOLINK_OD_HANDLER_NONE,
@@ -247,11 +247,11 @@ static const iolink_od_entry_t k_octet_entry[] = {
      .name = "OctetParameter"},
 };
 
-/* 触发语义但没有 on_change：写入必须返回 FUNC_NOTAVAIL。 */
+/* 触发语义但没有 on_change：表项没有写方向，写入被拒绝。 */
 static const iolink_od_entry_t k_trigger_no_hook[] = {
     {.index = 0x0301U,
      .datatype = IOLINK_OD_DT_U8,
-     .access = IOLINK_OD_ACCESS_WO,
+     .access = 0U,
      .write_semantics = IOLINK_OD_WRITE_TRIGGER,
      .storage = IOLINK_OD_STORAGE_VOLATILE,
      .handler = IOLINK_OD_HANDLER_NONE,
@@ -262,16 +262,15 @@ static const iolink_od_entry_t k_trigger_no_hook[] = {
 
 /* 0..1 的小范围，用于验证 codec 的越界错误码。 */
 static const iolink_od_entry_t k_range_entry[] = {
-    IOLINK_OD_SCALAR_HANDLER(0x0302U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
-                             "RangeOnly", NULL, NULL),
+    IOLINK_OD_HANDLER_SCALAR(0x0302U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "RangeOnly", NULL, NULL, NULL,
+                             NULL),
 };
 
-/* HANDLER 表项缺少 read：读路径返回 NOT_HANDLED。 */
 static const iolink_od_entry_t k_no_read_entry[] = {
-    IOLINK_OD_SCALAR_HANDLER(0x0305U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
-                             "NoRead", NULL, NULL),
+    IOLINK_OD_HANDLER_SCALAR(0x0305U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "NoRead", NULL, single_write,
+                             NULL, NULL),
 };
 
 static int g_od_change_calls;
@@ -288,9 +287,9 @@ static void track_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_ent
 
 /* STORE/VOLATILE 写后仍要执行 on_change。 */
 static const iolink_od_entry_t k_change_entry[] = {
-    IOLINK_OD_SCALAR_HANDLER_EX(0x0303U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
-                                IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
-                                "WriteWithHook", single_read, single_write, NULL, track_change),
+    IOLINK_OD_HANDLER_SCALAR(0x0303U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "WriteWithHook", single_read,
+                             single_write, NULL, track_change),
 };
 
 static iolink_result_t failing_read(iolink_app_t* IOLINK_NULLABLE self,
@@ -439,9 +438,10 @@ static void test_od_value_layer_edges(void** state)
     iolink_app_t* read_cell_ref = (iolink_app_t * IOLINK_NULLABLE) & read_cell;
     handler_ctx.app = &app_cell;
     handler_ctx.self_ref = &read_cell_ref;
+    /* read == NULL 的 HANDLER 没有读方向：方向检查先于后端分发拒绝。 */
     assert_int_equal(
         iolink_od_read_value(&handler_ctx, &k_no_read_entry[0], 0U, buf, sizeof(buf)).code,
-        IOLINK_RESULT_NOT_HANDLED);
+        IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
     assert_int_equal(iolink_od_read_value(&handler_ctx, scalar, 0U, buf, 1U).code,
                      IOLINK_RESULT_INVALID);
 
@@ -463,8 +463,9 @@ static void test_od_value_layer_edges(void** state)
     /* write_value：空参数、TRIGGER 无钩子、无 app、写后钩子。 */
     assert_int_equal(iolink_od_write_value(TEST_NULL(iolink_od_ctx_t*), scalar, 0U, &one, 1U).code,
                      IOLINK_RESULT_INVALID);
+    /* 没有 on_change 的 TRIGGER 没有写方向：写请求按未授权拒绝。 */
     assert_int_equal(iolink_od_write_value(&ctx, &k_trigger_no_hook[0], 0U, &one, 1U).code,
-                     IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL);
+                     IOLINK_ISDU_ERROR_WRITE_PROTECTED);
 
     iolink_od_ctx_t no_app = {.self_ref = &no_cell};
     const uint8_t two_bytes[2] = {0U, 1U};
@@ -488,9 +489,9 @@ static void test_od_value_layer_missing_self_ref(void** state)
     (void) state;
     static uint16_t value = 1U;
     static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0230U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
-                                    0xFFFFU, 0U, "MissingSelfRef", &value, NULL, track_change),
+        IOLINK_OD_STORAGE_SCALAR(0x0230U, &value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "MissingSelfRef",
+                                 NULL, track_change),
     };
     const iolink_od_app_t app = {.entries = entries, .count = 1U};
     const iolink_od_ctx_t ctx = {.app = &app, .self_ref = NULL};
@@ -515,9 +516,9 @@ static void test_od_value_layer_null_cell(void** state)
     (void) state;
     static uint16_t value = 0U;
     static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0231U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
-                                    0xFFFFU, 0U, "NullSelfStorage", &value, NULL, track_change),
+        IOLINK_OD_STORAGE_SCALAR(0x0231U, &value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "NullSelfStorage",
+                                 NULL, track_change),
     };
     const iolink_od_app_t app = {.entries = entries, .count = 1U};
     iolink_app_t* cell = NULL;
@@ -611,13 +612,22 @@ static iolink_result_t shadow_read(iolink_app_t* IOLINK_NULLABLE self,
     return iolink_result_ok(1U);
 }
 
+/* 应用表刻意声明规范固定的 0x0024 与设备专用 0x0040：应用构造器拒绝
+ * 规范索引，所以这一条裸构造，用来验证分发仍走内建处理器。 */
 static const iolink_od_entry_t k_shadow_entries[] = {
-    IOLINK_OD_SCALAR_HANDLER(0x0024U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RO,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U,
-                             "ShadowDeviceStatus", shadow_read, NULL),
-    IOLINK_OD_SCALAR_HANDLER(0x0040U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RO,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U,
-                             "DeviceSpecificParam", shadow_read, NULL),
+    {.index = 0x0024U,
+     .datatype = IOLINK_OD_DT_U8,
+     .access = 0U,
+     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+     .storage = IOLINK_OD_STORAGE_VOLATILE,
+     .handler = IOLINK_OD_HANDLER_NONE,
+     .backend = IOLINK_OD_BACKEND_HANDLER,
+     .u.handler = {.read = shadow_read, .write = NULL},
+     .range_max = 0xFFU,
+     .name = "ShadowDeviceStatus"},
+    IOLINK_OD_HANDLER_SCALAR(0x0040U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U, "DeviceSpecificParam",
+                             shadow_read, NULL, NULL, NULL),
 };
 
 static void test_od_index_domain_routing(void** state)
@@ -705,10 +715,9 @@ static void test_od_truncated_requests_never_execute(void** state)
     (void) state;
     static uint16_t target = 0x1234U;
     static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0200U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
-                                    0xFFFFU, 0U, "TruncatedTarget", &target, NULL,
-                                    truncated_change),
+        IOLINK_OD_STORAGE_SCALAR(0x0200U, &target, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "TruncatedTarget",
+                                 NULL, truncated_change),
     };
     /* 每条向量都以自身的长度 nibble 声明帧长，末字节是合法 CHKPDU（异或为 0），
        因此只有 index/subindex 缺失，解析层必须拒绝。 */
@@ -787,9 +796,9 @@ static void test_od_storage_scalar_round_trip(void** state)
     (void) state;
     static uint16_t value = 0x1111U;
     static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_SCALAR_STORAGE(0x0200U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
-                                 0U, "StorageScalar", &value),
+        IOLINK_OD_STORAGE_SCALAR(0x0200U, &value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "StorageScalar", NULL,
+                                 NULL),
     };
     iolink_od_app_t app = {.entries = entries, .count = 1U};
     iolink_app_t* cell = NULL;
@@ -822,8 +831,9 @@ static void test_od_storage_string_round_trip(void** state)
     static uint8_t buffer[8];
     static uint8_t length;
     static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_BYTES_STORAGE(0x0201U, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                IOLINK_OD_STORAGE_VOLATILE, 8U, "StorageString", buffer, &length),
+        IOLINK_OD_STORAGE_BYTES(0x0201U, buffer, sizeof(buffer), &length, IOLINK_OD_ACCESS_RW,
+                                IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 8U,
+                                "StorageString", NULL, NULL),
     };
     iolink_od_app_t app = {.entries = entries, .count = 1U};
     iolink_app_t* cell = NULL;
@@ -893,21 +903,21 @@ static void test_od_write_hook_semantics(void** state)
     static uint16_t accepted_value = 0U;
     static uint8_t trigger_value = 7U;
     static const iolink_od_entry_t reject_entry[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0202U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
-                                    0xFFFFU, 0U, "RejectedByValidate", &rejected_value,
-                                    rejecting_write_validate, counting_change),
+        IOLINK_OD_STORAGE_SCALAR(0x0202U, &rejected_value, IOLINK_OD_ACCESS_RW,
+                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
+                                 0U, "RejectedByValidate", rejecting_write_validate,
+                                 counting_change),
     };
     static const iolink_od_entry_t accept_entry[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0203U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
-                                    0xFFFFU, 0U, "AcceptedByValidate", &accepted_value,
-                                    accepting_write_validate, counting_change),
+        IOLINK_OD_STORAGE_SCALAR(0x0203U, &accepted_value, IOLINK_OD_ACCESS_RW,
+                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
+                                 0U, "AcceptedByValidate", accepting_write_validate,
+                                 counting_change),
     };
     static const iolink_od_entry_t trigger_entry[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0204U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_WO,
-                                    IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
-                                    "TriggerOnlyHook", &trigger_value, NULL, counting_change),
+        IOLINK_OD_STORAGE_SCALAR(0x0204U, &trigger_value, IOLINK_OD_ACCESS_WO,
+                                 IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
+                                 "TriggerOnlyHook", NULL, counting_change),
     };
     iolink_app_t* cell = NULL;
     iolink_od_ctx_t ctx = {.self_ref = &cell};
@@ -984,19 +994,18 @@ static void test_od_restore_value_paths(void** state)
     static uint8_t string_buffer[8];
     static uint8_t string_length;
     static const iolink_od_entry_t entries[] = {
-        IOLINK_OD_SCALAR_STORAGE_EX(0x0210U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                    IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
-                                    0U, "RestoreStorage", &storage_value, restore_validate,
-                                    restore_change),
-        IOLINK_OD_SCALAR_HANDLER(0x0211U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
+        IOLINK_OD_STORAGE_SCALAR(0x0210U, &storage_value, IOLINK_OD_ACCESS_RW,
                                  IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
-                                 "RestoreHandler", NULL, restore_handler_write),
-        IOLINK_OD_SCALAR_HANDLER(0x0213U, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
-                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
-                                 "NoWriter", NULL, NULL),
-        IOLINK_OD_BYTES_STORAGE(0x0214U, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                IOLINK_OD_STORAGE_VOLATILE, 4U, "RestoreBytes", string_buffer,
-                                &string_length),
+                                 "RestoreStorage", restore_validate, restore_change),
+        IOLINK_OD_HANDLER_SCALAR(0x0211U, IOLINK_OD_DT_U16, 0U, IOLINK_OD_WRITE_STORE,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "RestoreHandler",
+                                 NULL, restore_handler_write, NULL, NULL),
+        IOLINK_OD_HANDLER_SCALAR(0x0213U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "NoWriter", NULL, NULL,
+                                 NULL, NULL),
+        IOLINK_OD_STORAGE_BYTES(0x0214U, string_buffer, sizeof(string_buffer), &string_length,
+                                IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
+                                IOLINK_OD_STORAGE_VOLATILE, 4U, "RestoreBytes", NULL, NULL),
     };
     test_env_init(&g_od_env, NULL);
     test_env_reset_params(&g_od_env);
@@ -1363,32 +1372,29 @@ static int reset_setup(void** state)
     g_reset_on_change_calls = 0U;
     g_reset_validate_calls = 0U;
 
-    g_reset_entries[0] = (iolink_od_entry_t) IOLINK_OD_SCALAR_STORAGE_EX(
-        RESET_VOL_SCALAR_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "VolScalar", &g_reset_vol_scalar, reset_validate,
-        reset_on_change);
-    g_reset_entries[1] = (iolink_od_entry_t) IOLINK_OD_BYTES_STORAGE_EX(
-        RESET_VOL_BYTES_IDX, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE,
-        RESET_VOL_BYTES_CAP, "VolBytes", g_reset_vol_bytes, &g_reset_vol_bytes_len, NULL,
-        reset_on_change);
+    g_reset_entries[0] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
+        RESET_VOL_SCALAR_IDX, &g_reset_vol_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "VolScalar", reset_validate, reset_on_change);
+    g_reset_entries[1] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
+        RESET_VOL_BYTES_IDX, g_reset_vol_bytes, RESET_VOL_BYTES_CAP, &g_reset_vol_bytes_len,
+        IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, RESET_VOL_BYTES_CAP,
+        "VolBytes", NULL, reset_on_change);
     /* 带上 `block_default` 需要结构体赋值，宏不暴露这个字段。 */
     g_reset_entries[1].block_default = k_reset_bytes_default;
-    g_reset_entries[2] = (iolink_od_entry_t) IOLINK_OD_SCALAR_STORAGE_EX(
-        RESET_DS_SCALAR_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_DS, 0U, 200U, 9U, "DsScalar", &g_reset_ds_scalar, NULL, reset_on_change);
-    g_reset_entries[3] = (iolink_od_entry_t) IOLINK_OD_SCALAR_HANDLER_EX(
-        RESET_HANDLER_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 3U, "HandlerScalar", reset_handler_read,
-        reset_handler_write, NULL, NULL);
+    g_reset_entries[2] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
+        RESET_DS_SCALAR_IDX, &g_reset_ds_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
+        IOLINK_OD_STORAGE_DS, 0U, 200U, 9U, "DsScalar", NULL, reset_on_change);
+    g_reset_entries[3] = (iolink_od_entry_t) IOLINK_OD_HANDLER_SCALAR(
+        RESET_HANDLER_IDX, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE,
+        0U, 200U, 3U, "HandlerScalar", reset_handler_read, reset_handler_write, NULL, NULL);
     /* TRIGGER：值不保存、动作由 on_change 实现。工厂复位不应凭空执行它。 */
-    g_reset_entries[4] = (iolink_od_entry_t) IOLINK_OD_SCALAR_STORAGE_EX(
-        RESET_TRIGGER_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_TRIGGER,
-        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "TriggerScalar", &g_reset_trigger_value, NULL,
-        reset_trigger_action);
+    g_reset_entries[4] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
+        RESET_TRIGGER_IDX, &g_reset_trigger_value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_TRIGGER,
+        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "TriggerScalar", NULL, reset_trigger_action);
     /* 只读 STORAGE：主站也写不了它，不是"可复位的参量"。 */
-    g_reset_entries[5] = (iolink_od_entry_t) IOLINK_OD_SCALAR_STORAGE_EX(
-        RESET_RO_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RO, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "RoScalar", &g_reset_ro_value, NULL, NULL);
+    g_reset_entries[5] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
+        RESET_RO_IDX, &g_reset_ro_value, IOLINK_OD_ACCESS_RO, IOLINK_OD_WRITE_STORE,
+        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "RoScalar", NULL, NULL);
     (void) g_reset_handler_value;
 
     g_reset_app.entries = g_reset_entries;
@@ -1504,9 +1510,18 @@ static void test_od_reset_reports_out_of_range_default(void** state)
 {
     (void) state;
     uint8_t value = 0x5AU;
-    iolink_od_entry_t entry = (iolink_od_entry_t) IOLINK_OD_SCALAR_STORAGE_EX(
-        RESET_VOL_SCALAR_IDX, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_VOLATILE, 0U, 10U, 200U, "BadDefault", &value, NULL, NULL);
+    iolink_od_entry_t entry = {.index = RESET_VOL_SCALAR_IDX,
+                               .datatype = IOLINK_OD_DT_U8,
+                               .access = IOLINK_OD_ACCESS_RW,
+                               .write_semantics = IOLINK_OD_WRITE_STORE,
+                               .storage = IOLINK_OD_STORAGE_VOLATILE,
+                               .handler = IOLINK_OD_HANDLER_NONE,
+                               .backend = IOLINK_OD_BACKEND_STORAGE,
+                               .u.storage = {.value = &value, .str_len = NULL},
+                               .range_min = 0U,
+                               .range_max = 10U,
+                               .scalar_default = 200U,
+                               .name = "BadDefault"};
     iolink_od_app_t app = {.entries = &entry, .count = 1U, .reset = NULL};
 
     const iolink_result_t failed = iolink_od_reset_app(&app, NULL);

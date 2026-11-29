@@ -546,15 +546,18 @@ void test_params_init(iolink_test_params_t* params, iolink_device_info_ctx_t* in
         (void) memcpy(params->app, def->application_tag, n);
         params->app_len = (uint8_t) n;
     }
-    params->entries[0] = (iolink_od_entry_t) IOLINK_OD_BYTES_STORAGE(
-        IOLINK_IDX_APPLICATION_TAG, IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_DS, 32U, "ApplicationSpecificTag", params->app, &params->app_len);
-    params->entries[1] = (iolink_od_entry_t) IOLINK_OD_BYTES_STORAGE(
-        IOLINK_IDX_FUNCTION_TAG, IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_DS, 32U, "FunctionTag", params->fun, &params->fun_len);
-    params->entries[2] = (iolink_od_entry_t) IOLINK_OD_BYTES_STORAGE(
-        IOLINK_IDX_LOCATION_TAG, IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_DS, 32U, "LocationTag", params->loc, &params->loc_len);
+    params->entries[0] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
+        IOLINK_IDX_APPLICATION_TAG, params->app, sizeof(params->app), &params->app_len,
+        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U,
+        "ApplicationSpecificTag", NULL, NULL);
+    params->entries[1] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
+        IOLINK_IDX_FUNCTION_TAG, params->fun, sizeof(params->fun), &params->fun_len,
+        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "FunctionTag",
+        NULL, NULL);
+    params->entries[2] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
+        IOLINK_IDX_LOCATION_TAG, params->loc, sizeof(params->loc), &params->loc_len,
+        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "LocationTag",
+        NULL, NULL);
     params->od.entries = params->entries;
     params->od.count = 3U;
 }

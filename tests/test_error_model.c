@@ -52,10 +52,23 @@ static int test_teardown(void** state)
 }
 
 /* DS 下载期间写入的 DS 参数：表项声明 storage=DS 后由 ISDU 层暂存，
-   长度上限来自表项的 block_len。这里没有值后端（只测暂存与镜像）。 */
+   长度上限来自表项的 block_len。这里不关心值本身（只测暂存与镜像），
+   但表项必须有写方向，否则方向检查会先于长度检查拒绝。 */
+static iolink_result_t ds_param_write(iolink_app_t* IOLINK_NULLABLE self,
+                                      const iolink_od_entry_t* entry, uint8_t subindex,
+                                      const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) subindex;
+    (void) data;
+    (void) len;
+    return iolink_result_ok(0U);
+}
+
 static const iolink_od_entry_t k_ds_param_entry[] = {
-    IOLINK_OD_BYTES_HANDLER(0x0100U, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                            IOLINK_OD_STORAGE_DS, 2U, "DsParameter", NULL, NULL),
+    IOLINK_OD_HANDLER_BYTES(0x0100U, 0U, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, 2U,
+                            "DsParameter", NULL, ds_param_write, NULL, NULL),
 };
 
 static const iolink_od_app_t k_ds_app = {
@@ -65,8 +78,8 @@ static const iolink_od_app_t k_ds_app = {
 
 /* 无长度上限的 DS 参数（block_len 0）：只用于镜像容量边界。 */
 static const iolink_od_entry_t k_ds_param_unbounded[] = {
-    IOLINK_OD_BYTES_HANDLER(0x0101U, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                            IOLINK_OD_STORAGE_DS, 0U, "DsUnbounded", NULL, NULL),
+    IOLINK_OD_HANDLER_BYTES(0x0101U, 0U, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, 0U,
+                            "DsUnbounded", NULL, ds_param_write, NULL, NULL),
 };
 
 static const iolink_od_app_t k_ds_app_unbounded = {
