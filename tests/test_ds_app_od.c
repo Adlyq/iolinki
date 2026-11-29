@@ -438,6 +438,149 @@ static void test_app_ds_single_direction_factory_reset(void** state)
     assert_int_equal(g_ro_ds_value, 0U);
 }
 
+/* -------------------------------------------------------------------------
+ * DS 内部模式：validate/on_change 仍执行，外部方向不因内部模式放宽
+ * ------------------------------------------------------------------------- */
+
+#define APP_HOOK_DS_IDX 0x0184U
+
+static uint8_t g_hook_block[8];
+static uint8_t g_hook_len;
+static int g_hook_validate_calls;
+static int g_hook_change_calls;
+static uint8_t g_hook_last_len;
+static bool g_hook_reject;
+
+static iolink_result_t hook_validate(iolink_app_t* IOLINK_NULLABLE self,
+                                     const iolink_od_entry_t* entry, const uint8_t* data,
+                                     size_t len)
+{
+    (void) self;
+    (void) entry;
+    g_hook_validate_calls++;
+    if (g_hook_reject && (len > 0U) && (data[0] == 0xEEU)) {
+        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
+    }
+    return iolink_result_ok(0U);
+}
+
+static void hook_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
+                        const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) data;
+    g_hook_change_calls++;
+    g_hook_last_len = (uint8_t) len;
+}
+
+static const iolink_od_entry_t k_hook_entries[] = {
+    IOLINK_OD_STORAGE_BYTES(APP_HOOK_DS_IDX, g_hook_block, sizeof(g_hook_block), &g_hook_len,
+                            IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS,
+                            sizeof(g_hook_block), "HookedStored", hook_validate, hook_change),
+};
+
+static void hook_counters_reset(void)
+{
+    g_hook_validate_calls = 0;
+    g_hook_change_calls = 0;
+    g_hook_last_len = 0xFFU;
+}
+
+/* DS 内部访问只跳过方向：apply_image 的预校验与提交各执行一次 validate，
+ * on_change 只在提交成功后通知一次；validate 拒绝时值/长度/通知都不变。
+ * factory reset 没有预校验阶段，只执行一次 validate + 一次 on_change。 */
+static void test_app_ds_internal_mode_keeps_hooks(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    iolink_od_app_t app = {.entries = k_hook_entries, .count = 1U};
+    static const uint8_t seed[2] = {0x11U, 0x22U};
+
+    g_hook_len = sizeof(seed);
+    (void) memcpy(g_hook_block, seed, sizeof(seed));
+    init_device_with_table(&dev, &app);
+    iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+    assert_non_null(ds);
+
+    /* 预校验拒绝：不写入、不改长度、不通知。 */
+    g_hook_reject = true;
+    hook_counters_reset();
+    const uint8_t rejected[7] = {0x01U, 0x84U, 0x00U, 0x03U, 0xEEU, 0x01U, 0x02U};
+    assert_int_equal(iolink_ds_apply_image(ds, rejected, sizeof(rejected)), -2);
+    assert_int_equal(g_hook_validate_calls, 1);
+    assert_int_equal(g_hook_change_calls, 0);
+    assert_int_equal(g_hook_len, sizeof(seed));
+    assert_memory_equal(g_hook_block, seed, sizeof(seed));
+
+    /* 合法镜像：预校验 + 提交各一次 validate，提交后通知一次并已落值。 */
+    g_hook_reject = false;
+    hook_counters_reset();
+    const uint8_t accepted[7] = {0x01U, 0x84U, 0x00U, 0x03U, 0x33U, 0x44U, 0x55U};
+    assert_int_equal(iolink_ds_apply_image(ds, accepted, sizeof(accepted)), 0);
+    assert_int_equal(g_hook_validate_calls, 2);
+    assert_int_equal(g_hook_change_calls, 1);
+    assert_int_equal(g_hook_last_len, 3U);
+    assert_int_equal(g_hook_len, 3U);
+    assert_memory_equal(g_hook_block, &accepted[4], 3U);
+
+    /* 出厂复位：直接写默认空串，没有预校验阶段。 */
+    hook_counters_reset();
+    assert_int_equal(iolink_ds_factory_reset(ds), 0);
+    assert_int_equal(g_hook_validate_calls, 1);
+    assert_int_equal(g_hook_change_calls, 1);
+    assert_int_equal(g_hook_last_len, 0U);
+    assert_int_equal(g_hook_len, 0U);
+}
+
+/* DOWNLOAD_START 只打开暂存，不放宽 ISDU/设备入口的方向：单向项的反方向
+ * 请求仍 0x23，且不会向暂存镜像追加记录。 */
+static void test_app_ds_download_start_keeps_external_direction(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    iolink_od_app_t app = {.entries = k_directional_entries, .count = 2U};
+    uint8_t resp[8] = {0U};
+    uint8_t buf[8] = {0U};
+
+    g_ro_ds_value = 0x1234U;
+    g_wo_ds_value = 0x5678U;
+    init_device_with_table(&dev, &app);
+    iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+    assert_non_null(ds);
+
+    assert_int_equal(iolink_ds_handle_param_command(ds, IOLINK_CMD_PARAM_DOWNLOAD_START, 0U), 0);
+    assert_true(iolink_ds_downloading(ds));
+    const size_t image_before = ds->image_len;
+
+    /* 只写项：设备 API 直接按表项方向拒绝；ISDU 在下载期间先被协议层的
+     * "参数读取锁定"拒绝（0x22，Table B.10），方向并未因内部模式放宽。 */
+    assert_int_equal(iolink_device_od_read(&dev.ctx, APP_WO_DS_IDX, 0U, buf, sizeof(buf)).code,
+                     IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+    assert_int_equal(app_read_object(&dev.ctx, APP_WO_DS_IDX, resp, sizeof(resp)), 2);
+    assert_int_equal(resp[0], 0x80U);
+    assert_int_equal(resp[1], IOLINK_ISDU_ERROR_SERVICE_NOT_AVAIL_DEV_CTRL);
+
+    /* 只读项：外部写在暂存前就被方向检查拒绝。 */
+    const uint8_t wire[2] = {0xAAU, 0xBBU};
+    assert_int_equal(iolink_device_od_write(&dev.ctx, APP_RO_DS_IDX, 0U, wire, sizeof(wire)).code,
+                     IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+    assert_int_equal(
+        app_write_object(&dev.ctx, APP_RO_DS_IDX, wire, sizeof(wire), resp, sizeof(resp)), 2);
+    assert_int_equal(resp[0], 0x80U);
+    assert_int_equal(resp[1], IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+
+    assert_int_equal(ds->image_len, image_before);
+    assert_int_equal(g_ro_ds_value, 0x1234U);
+    assert_int_equal(g_wo_ds_value, 0x5678U);
+
+    /* 结束传输后，只写项的读取门槛回到方向检查本身（0x23）。 */
+    iolink_ds_abort(ds);
+    assert_int_equal(app_read_object(&dev.ctx, APP_WO_DS_IDX, resp, sizeof(resp)), 2);
+    assert_int_equal(resp[0], 0x80U);
+    assert_int_equal(resp[1], IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+}
+
 /* 0x0040 是设备专用索引：应用表优先于内建错误统计。DS 成员判断必须基于
  * 与普通查表相同的解析结果，而不是另按标准表优先重查。 */
 static const iolink_od_entry_t k_override_entries[] = {
@@ -488,6 +631,10 @@ int main(void)
                                         ds_app_teardown),
         cmocka_unit_test_setup_teardown(test_app_ds_single_direction_factory_reset, ds_app_setup,
                                         ds_app_teardown),
+        cmocka_unit_test_setup_teardown(test_app_ds_internal_mode_keeps_hooks, ds_app_setup,
+                                        ds_app_teardown),
+        cmocka_unit_test_setup_teardown(test_app_ds_download_start_keeps_external_direction,
+                                        ds_app_setup, ds_app_teardown),
     };
 
     return cmocka_run_group_tests(tests, NULL, test_tx_all_asserted);
