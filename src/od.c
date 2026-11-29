@@ -121,7 +121,7 @@ iolink_od_find_app(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index, u
 }
 
 /** @brief 索引是否属于设备专用范围（B.2.27 Preferred / Extended Index）。 */
-static bool od_index_is_device_specific(uint16_t index)
+bool od_index_is_device_specific(uint16_t index)
 {
     return ((index >= 0x0040U) && (index <= 0x00FEU)) || (index >= 0x0100U);
 }
@@ -172,47 +172,36 @@ iolink_result_t iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app, uint1
  * `max_subindex == 0` 的语义是"没有额外元素"，不是"连自己都不可访问"。
  * 只有以 sub 0 为基的多元素表项才把 `0..max_subindex` 当作合法范围。
  */
+bool od_subindex_in_range(uint8_t entry_subindex, uint8_t max_subindex, uint8_t subindex)
+{
+    if (subindex == entry_subindex) {
+        return true;
+    }
+    return (entry_subindex == 0U) && (subindex <= max_subindex);
+}
+
 bool od_subindex_allowed(const iolink_od_entry_t* IOLINK_NULLABLE entry, uint8_t subindex)
 {
     if (entry == NULL) {
         return false;
     }
-    if (subindex == entry->subindex) {
-        return true;
-    }
-    return (entry->subindex == 0U) && (subindex <= entry->max_subindex);
+    return od_subindex_in_range(entry->subindex, entry->max_subindex, subindex);
 }
 
 size_t iolink_od_ds_count(void)
 {
-    size_t n = 0U;
-
-    for (size_t i = 0U; i < od_table_count(); i++) {
-        iolink_od_entry_t entry;
-        if (od_table_at(i, &entry) && ((entry.storage & IOLINK_OD_STORAGE_DS) != 0U)) {
-            n++;
-        }
-    }
-    return n;
+    /* 紧凑行不携带 storage：标准对象在表示上就不可能是 DS 成员，因此标准
+     * 表对 DS 参数集的贡献恒为 0。DS 项全部来自应用表（ds_count_app）。 */
+    return 0U;
 }
 
 iolink_result_t iolink_od_ds_at(size_t i, iolink_od_entry_t* out)
 {
-    size_t seen = 0U;
+    /* 同 iolink_od_ds_count()：标准表没有 DS 成员。 */
+    (void) i;
 
     if (out == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
-    }
-    for (size_t j = 0U; j < od_table_count(); j++) {
-        iolink_od_entry_t entry;
-        if (!od_table_at(j, &entry) || ((entry.storage & IOLINK_OD_STORAGE_DS) == 0U)) {
-            continue;
-        }
-        if (seen == i) {
-            *out = entry;
-            return iolink_result_ok(0U);
-        }
-        seen++;
     }
     return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
 }
@@ -254,14 +243,15 @@ iolink_od_ds_at_app(const iolink_od_app_t* IOLINK_NULLABLE app, size_t i)
 
 bool iolink_od_is_ds(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index, uint8_t subindex)
 {
-    /* DS 成员判断用与普通查表完全相同的解析：两套优先级会让"能读到"
-     * 与"属于 DS"在同一索引上给出不同答案。 */
-    iolink_od_entry_t entry;
+    /* DS 成员只来自应用表：标准表项恒为 VOLATILE，不含 DS 位。仍用与普通
+     * 查表相同的应用表解析（精确子索引优先），避免"能读到"与"属于 DS"
+     * 在同一索引上给出不同答案。 */
+    const iolink_od_entry_t* entry = iolink_od_find_app(app, index, subindex);
 
-    if (!iolink_result_succeeded(iolink_od_find(app, index, subindex, &entry))) {
+    if (entry == NULL) {
         return false;
     }
-    return ((entry.storage & IOLINK_OD_STORAGE_DS) != 0U) && (entry.subindex == subindex);
+    return ((entry->storage & IOLINK_OD_STORAGE_DS) != 0U) && (entry->subindex == subindex);
 }
 
 iolink_result_t iolink_od_decode(const iolink_od_entry_t* entry, const uint8_t* data, size_t len,

@@ -102,9 +102,8 @@ static const char* isdu_identification_string(const iolink_device_info_t* info, 
  *         返回 false（传输状态保持不变）。
  */
 bool isdu_read_identification_string(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info,
-                                     const iolink_od_entry_t* entry)
+                                     uint16_t index, uint8_t block_len)
 {
-    const uint16_t index = entry->index;
     const char* str_data = isdu_identification_string(info, index);
     if (index == IOLINK_IDX_PRODUCT_URI && str_data == NULL) {
         /* Table B.8/B.2.19：可选，且以存在关联 Profile 为条件；
@@ -118,7 +117,7 @@ bool isdu_read_identification_string(iolink_isdu_ctx_t* ctx, const iolink_device
 
     /* Table B.8/B.2.8-B.2.19：StringT 的 fixedLength 由表项 block_len 给出
        （ProductURI 100、SerialNumber 16、其余 64）。 */
-    size_t limit = (size_t) entry->block_len;
+    size_t limit = (size_t) block_len;
     size_t len_sz = strlen(str_data);
     if (len_sz > limit) {
         len_sz = limit;

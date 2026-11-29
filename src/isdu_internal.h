@@ -18,6 +18,7 @@
  */
 
 #include "iolinki/isdu.h"
+#include "od_internal.h"
 
 /** @name isdu.c */
 /** @{ */
@@ -91,7 +92,7 @@ void handle_error_stats(iolink_isdu_ctx_t* ctx);
 void isdu_read_error_count(iolink_isdu_ctx_t* ctx);
 #endif
 bool isdu_read_identification_string(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info,
-                                     const iolink_od_entry_t* entry);
+                                     uint16_t index, uint8_t block_len);
 void isdu_read_process_data(iolink_isdu_ctx_t* ctx, bool input);
 void isdu_read_profile_characteristic(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info);
 void isdu_write_u32_be(uint8_t* buf, size_t* idx, uint32_t value);
@@ -103,7 +104,7 @@ void isdu_read_device_status(iolink_isdu_ctx_t* ctx);
 /** @name isdu_ds.c */
 /** @{ */
 bool isdu_reject_ds_access(iolink_isdu_ctx_t* ctx);
-void isdu_serve_entry(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry);
+void isdu_serve_entry(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex);
 /** @} */
 
 #endif /* IOLINK_ISDU_INTERNAL_H */

@@ -70,65 +70,41 @@ static void ds_clear_upload_flag(iolink_ds_ctx_t* ctx)
 
 #define DS_RECORD_HEADER 4U /* index(2) + subindex(1) + length(1) */
 
-/* DS 参数集不单独维护：集合 = 标准表 + 应用表中带对应 storage 位的表项。 */
+/* DS 参数集只来自应用表：标准表项恒为 VOLATILE，不含 DS 位。 */
 
-/** @brief 标准表 + 应用表中带 @p mask 位的表项数量。 */
+/** @brief 应用表中带 @p mask 位的表项数量。 */
 static size_t ds_entry_count(const iolink_ds_ctx_t* ctx, uint8_t mask)
 {
-    size_t n = 0U;
-
-    for (size_t i = 0U; i < iolink_od_count(); i++) {
-        iolink_od_entry_t entry;
-        if (iolink_result_succeeded(iolink_od_at(i, &entry)) && ((entry.storage & mask) != 0U)) {
-            n++;
-        }
+    if ((ctx == NULL) || (ctx->od_app == NULL)) {
+        return 0U;
     }
-    if ((ctx != NULL) && (ctx->od_app != NULL)) {
-        for (size_t i = 0U; i < ctx->od_app->count; i++) {
-            if ((ctx->od_app->entries[i].storage & mask) != 0U) {
-                n++;
-            }
+    size_t n = 0U;
+    for (size_t i = 0U; i < ctx->od_app->count; i++) {
+        if ((ctx->od_app->entries[i].storage & mask) != 0U) {
+            n++;
         }
     }
     return n;
 }
 
-/** @brief 第 @p i 个带 @p mask 位的表项（标准表在前，应用表按表序）。 */
-static bool ds_entry_at(const iolink_ds_ctx_t* ctx, size_t i, uint8_t mask, iolink_od_entry_t* out)
+/** @brief 应用表中第 @p i 个带 @p mask 位的表项（按表序），不复制。 */
+static const iolink_od_entry_t* ds_entry_ptr(const iolink_ds_ctx_t* ctx, size_t i, uint8_t mask)
 {
-    /* 前置条件：`out != NULL`。公开入口 iolink_ds_param_entry() 已拒绝 NULL，
-     * 其余调用方都传本栈上的对象。 */
+    if ((ctx == NULL) || (ctx->od_app == NULL)) {
+        return NULL;
+    }
     size_t seen = 0U;
-
-    for (size_t j = 0U; j < iolink_od_count(); j++) {
-        iolink_od_entry_t entry;
-        if (!iolink_result_succeeded(iolink_od_at(j, &entry))) {
-            /* 编号与内容不一致：显式失败，不跳过该表项继续枚举。 */
-            return false;
-        }
-        if ((entry.storage & mask) == 0U) {
+    for (size_t j = 0U; j < ctx->od_app->count; j++) {
+        const iolink_od_entry_t* entry = &ctx->od_app->entries[j];
+        if ((entry->storage & mask) == 0U) {
             continue;
         }
         if (seen == i) {
-            *out = entry;
-            return true;
+            return entry;
         }
         seen++;
     }
-    if ((ctx != NULL) && (ctx->od_app != NULL)) {
-        for (size_t j = 0U; j < ctx->od_app->count; j++) {
-            const iolink_od_entry_t* entry = &ctx->od_app->entries[j];
-            if ((entry->storage & mask) == 0U) {
-                continue;
-            }
-            if (seen == i) {
-                *out = *entry;
-                return true;
-            }
-            seen++;
-        }
-    }
-    return false;
+    return NULL;
 }
 
 /** @brief 把暂存缓冲接到上下文（唯一设置 image 指针的位置）。 */
@@ -224,13 +200,13 @@ static iolink_result_t ds_params_get(iolink_ds_ctx_t* ctx, uint16_t index, uint8
     if (ctx == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    iolink_od_entry_t entry;
+    const iolink_od_entry_t* entry = iolink_od_find_app(ctx->od_app, index, subindex);
 
-    if (!iolink_result_succeeded(iolink_od_find(ctx->od_app, index, subindex, &entry))) {
+    if (entry == NULL) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
     const iolink_od_ctx_t od = ds_od_ctx(ctx);
-    return od_value_read(&od, &entry, subindex, buffer, max_len, OD_VALUE_ACCESS_DS);
+    return od_value_read(&od, entry, subindex, buffer, max_len, OD_VALUE_ACCESS_DS);
 }
 
 /** @brief 写入参数：是否持久化由表项的写语义决定。 */
@@ -240,13 +216,13 @@ static iolink_result_t ds_params_set(iolink_ds_ctx_t* ctx, uint16_t index, uint8
     if (ctx == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    iolink_od_entry_t entry;
+    const iolink_od_entry_t* entry = iolink_od_find_app(ctx->od_app, index, subindex);
 
-    if (!iolink_result_succeeded(iolink_od_find(ctx->od_app, index, subindex, &entry))) {
+    if (entry == NULL) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
     iolink_od_ctx_t od = ds_od_ctx(ctx);
-    return od_value_write(&od, &entry, subindex, data, len, OD_VALUE_ACCESS_DS);
+    return od_value_write(&od, entry, subindex, data, len, OD_VALUE_ACCESS_DS);
 }
 
 uint32_t iolink_ds_calc_checksum(const uint8_t* data, size_t len)
@@ -291,30 +267,30 @@ static int ds_serialize_entries(iolink_ds_ctx_t* ctx, uint8_t* out, size_t cap,
     uint32_t sum1 = 0U;
     uint32_t sum2 = 0U;
     const size_t count = ds_entry_count(ctx, storage_mask);
-    iolink_od_entry_t entry;
     for (size_t i = 0U; i < count; ++i) {
-        if (!ds_entry_at(ctx, i, storage_mask, &entry)) {
+        const iolink_od_entry_t* const entry = ds_entry_ptr(ctx, i, storage_mask);
+        if (entry == NULL) {
             break;
         }
-        if ((entry.backend == (uint8_t) IOLINK_OD_BACKEND_STORAGE) &&
-            (entry.datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) &&
-            (entry.u.storage.str_len != NULL)) {
-            const size_t current_len = (size_t) *entry.u.storage.str_len;
+        if ((entry->backend == (uint8_t) IOLINK_OD_BACKEND_STORAGE) &&
+            (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) &&
+            (entry->u.storage.str_len != NULL)) {
+            const size_t current_len = (size_t) *entry->u.storage.str_len;
 
             /* 当前长度已超出 block_len 或 capacity：不生成记录。 */
-            if (((entry.block_len != 0U) && (current_len > (size_t) entry.block_len)) ||
-                (current_len > entry.capacity)) {
+            if (((entry->block_len != 0U) && (current_len > (size_t) entry->block_len)) ||
+                (current_len > entry->capacity)) {
                 return -1;
             }
         }
-        const uint16_t index = entry.index;
-        const uint8_t subindex = entry.subindex;
+        const uint16_t index = entry->index;
+        const uint8_t subindex = entry->subindex;
         if ((pos + DS_RECORD_HEADER) > limit) {
             return -1; /* 镜像放不下 */
         }
         size_t value_cap = limit - pos - DS_RECORD_HEADER;
-        if ((entry.block_len != 0U) && (value_cap > (size_t) entry.block_len)) {
-            value_cap = (size_t) entry.block_len;
+        if ((entry->block_len != 0U) && (value_cap > (size_t) entry->block_len)) {
+            value_cap = (size_t) entry->block_len;
         }
 
         uint8_t header[DS_RECORD_HEADER];
@@ -446,25 +422,25 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
     static const uint8_t k_empty_default = 0U;
     const size_t count = ds_entry_count(ctx, IOLINK_OD_STORAGE_DS);
     int first_error = 0;
-    iolink_od_entry_t entry;
     for (size_t i = 0U; i < count; i++) {
-        if (!ds_entry_at(ctx, i, IOLINK_OD_STORAGE_DS, &entry)) {
+        const iolink_od_entry_t* const entry = ds_entry_ptr(ctx, i, IOLINK_OD_STORAGE_DS);
+        if (entry == NULL) {
             break;
         }
-        if ((entry.handler != (uint8_t) IOLINK_OD_HANDLER_NONE) ||
-            (entry.backend != (uint8_t) IOLINK_OD_BACKEND_STORAGE)) {
+        if ((entry->handler != (uint8_t) IOLINK_OD_HANDLER_NONE) ||
+            (entry->backend != (uint8_t) IOLINK_OD_BACKEND_STORAGE)) {
             /* 内建处理器与 HANDLER 后端由设备/应用复位：库不知道它们的
              * 出厂值。 */
             continue;
         }
-        if (entry.datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
+        if (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
             /* STORAGE 字节串的出厂默认值由 block_default 给出；没有显式
              * 默认值时清零为长度 0（空串），与表项初始化语义一致。 */
             const uint8_t* def =
-                (entry.block_default != NULL) ? entry.block_default : &k_empty_default;
-            const size_t def_len = (entry.block_default != NULL) ? (size_t) entry.block_len : 0U;
+                (entry->block_default != NULL) ? entry->block_default : &k_empty_default;
+            const size_t def_len = (entry->block_default != NULL) ? (size_t) entry->block_len : 0U;
             const iolink_result_t written =
-                od_value_write(&od, &entry, entry.subindex, def, def_len, OD_VALUE_ACCESS_DS);
+                od_value_write(&od, entry, entry->subindex, def, def_len, OD_VALUE_ACCESS_DS);
             if (!iolink_result_succeeded(written) && (first_error == 0)) {
                 first_error = (written.code > 0) ? (int) written.code : -1;
             }
@@ -472,7 +448,7 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
         }
         uint8_t wire[4] = {0U};
         const iolink_result_t encoded =
-            iolink_od_encode(&entry, entry.scalar_default, wire, sizeof(wire));
+            iolink_od_encode(entry, entry->scalar_default, wire, sizeof(wire));
         if (!iolink_result_succeeded(encoded)) {
             if (first_error == 0) {
                 first_error = (encoded.code > 0) ? (int) encoded.code : -1;
@@ -480,7 +456,7 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
             continue;
         }
         const iolink_result_t written =
-            od_value_write(&od, &entry, entry.subindex, wire, encoded.len, OD_VALUE_ACCESS_DS);
+            od_value_write(&od, entry, entry->subindex, wire, encoded.len, OD_VALUE_ACCESS_DS);
         if (!iolink_result_succeeded(written) && (first_error == 0)) {
             first_error = (written.code > 0) ? (int) written.code : -1;
         }
@@ -548,14 +524,11 @@ int iolink_ds_apply_image(iolink_ds_ctx_t* ctx, const uint8_t* data, size_t len)
             uint16_t index = (uint16_t) (((uint16_t) data[pos] << 8) | (uint16_t) data[pos + 1U]);
             uint8_t subindex = data[pos + 2U];
             const size_t rlen = (size_t) data[pos + 3U];
-            iolink_od_entry_t entry;
-            bool known = false;
-            if (ds_param_known(ctx, index, subindex)) {
-                known =
-                    iolink_result_succeeded(iolink_od_find(ctx->od_app, index, subindex, &entry));
-            }
-            if (known && !iolink_result_succeeded(iolink_od_check_value(
-                             &entry, hook_self, &data[pos + DS_RECORD_HEADER], rlen))) {
+            const iolink_od_entry_t* const entry = iolink_od_find_app(ctx->od_app, index, subindex);
+            if ((entry != NULL) && ((entry->storage & IOLINK_OD_STORAGE_DS) != 0U) &&
+                (entry->subindex == subindex) &&
+                !iolink_result_succeeded(
+                    iolink_od_check_value(entry, hook_self, &data[pos + DS_RECORD_HEADER], rlen))) {
                 return -2; /* 已知参数拒绝了该值：尚未写入任何参数 */
             }
             pos += DS_RECORD_HEADER + rlen;
@@ -910,12 +883,12 @@ iolink_result_t iolink_ds_stage_param(iolink_ds_ctx_t* ctx, uint16_t index, uint
     if ((len > 0U) && !iolink_buf_is_valid(data, len)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    iolink_od_entry_t entry;
-    if (!iolink_od_is_ds(ctx->od_app, index, subindex) ||
-        !iolink_result_succeeded(iolink_od_find(ctx->od_app, index, subindex, &entry))) {
+    const iolink_od_entry_t* const entry = iolink_od_find_app(ctx->od_app, index, subindex);
+    if ((entry == NULL) || ((entry->storage & IOLINK_OD_STORAGE_DS) == 0U) ||
+        (entry->subindex != subindex)) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
-    if ((entry.block_len > 0U) && (len > (size_t) entry.block_len)) {
+    if ((entry->block_len > 0U) && (len > (size_t) entry->block_len)) {
         ctx->download_invalid = true;
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
     }
@@ -1004,9 +977,11 @@ iolink_result_t iolink_ds_param_entry(iolink_ds_ctx_t* ctx, size_t i, iolink_od_
     if (!ds_has_binding(ctx)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    if (!ds_entry_at(ctx, i, IOLINK_OD_STORAGE_DS, out)) {
+    const iolink_od_entry_t* const entry = ds_entry_ptr(ctx, i, IOLINK_OD_STORAGE_DS);
+    if (entry == NULL) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
+    *out = *entry;
     return iolink_result_ok(0U);
 }
 

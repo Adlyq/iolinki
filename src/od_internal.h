@@ -55,14 +55,95 @@
 uint8_t od_entry_access(const iolink_od_entry_t* IOLINK_NULLABLE entry);
 
 /**
+ * @brief 标准对象表的一行（紧凑常量数据）。
+ *
+ * 内建项都是 handler 表项、存储语义恒为 VOLATILE、容量与默认值恒为零，
+ * 因此只需要这些字段；完整 @ref iolink_od_entry_t 由
+ * `od_table_at()`/`od_table_find()` 按需物化。
+ */
+typedef struct
+{
+    uint16_t index;          /**< ISDU 索引。 */
+    uint8_t max_subindex;    /**< 可接受的最大子索引。 */
+    uint8_t block_len;       /**< OctetString 协议长度上限（标量为 0）。 */
+    uint8_t datatype;        /**< codec ID。 */
+    uint8_t access;          /**< 权限位掩码。 */
+    uint8_t write_semantics; /**< IOLINK_OD_WRITE_*。 */
+    uint8_t handler;         /**< 内建处理器 ID。 */
+    const char* name;        /**< 对象名称（IODD/文档）。 */
+} od_table_row_t;
+
+/**
  * @brief 标准对象表的只读访问器（表数据在 `src/od_table.c`）。
  *
- * 表本身是紧凑常量数据；访问器把命中的行物化到调用方对象，查表优先级、
- * 枚举与值访问都在 `od.c`。
+ * `od_table_at_row()`/`od_table_find_row()` 返回表内稳定行指针，不物化；
+ * `od_table_at()`/`od_table_find()` 把命中的行复制到调用方对象。
  */
 size_t od_table_count(void);
 bool od_table_at(size_t i, iolink_od_entry_t* IOLINK_NONNULL out);
 bool od_table_find(uint16_t index, uint8_t subindex, iolink_od_entry_t* IOLINK_NONNULL out);
+
+bool od_table_at_row(size_t i, const od_table_row_t * IOLINK_NONNULL * IOLINK_NONNULL out);
+const od_table_row_t* IOLINK_NULLABLE od_table_find_row(uint16_t index);
+bool od_index_is_device_specific(uint16_t index);
+bool od_index_is_app_owned(uint16_t index);
+/**
+ * @brief ISDU/DS 查表结果的二选一视图：应用表项或标准表行。
+ *
+ * `app != NULL` 时 `app` 有效；否则 `row` 有效。视图只保存两个指针，
+ * 热路径不再为每次查表物化 52 B 的完整表项。
+ */
+typedef struct
+{
+    const iolink_od_entry_t* IOLINK_NULLABLE app; /**< 应用表项；标准对象为 NULL。 */
+    const od_table_row_t* IOLINK_NULLABLE row;    /**< 标准表行；应用对象为 NULL。 */
+} od_entry_view_t;
+
+/**
+ * @brief 解析 (index, subindex) 到“应用表项或标准行”的视图（唯一优先级点）。
+ *
+ * 内联：它只在 ISDU 请求路径上被调用，保持为独立函数会给每条请求增加一个
+ * 栈帧（`tools/stack_report.py` 按路径帧求和）。
+ */
+static inline bool od_find_view(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index,
+                                uint8_t subindex, od_entry_view_t* IOLINK_NONNULL out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    if (od_index_is_device_specific(index) || od_index_is_app_owned(index)) {
+        /* 设备专用索引由产品定义，标签数据也归应用：应用表优先，标准表里
+         * 同索引的内建厂商扩展（如 0x0040 错误统计）只作回落。 */
+        const iolink_od_entry_t* entry = iolink_od_find_app(app, index, subindex);
+        if (entry != NULL) {
+            out->app = entry;
+            out->row = NULL;
+            return true;
+        }
+        out->app = NULL;
+        out->row = od_table_find_row(index);
+        return out->row != NULL;
+    }
+    /* 规范固定索引不允许被应用表覆盖。 */
+    out->row = od_table_find_row(index);
+    if (out->row != NULL) {
+        out->app = NULL;
+        return true;
+    }
+    out->app = iolink_od_find_app(app, index, subindex);
+    return out->app != NULL;
+}
+
+/**
+ * @brief 解析一个 ISDU 索引为应用表项或标准表行（与 iolink_od_find 同优先级）。
+ *
+ * 设备专用索引与标签索引应用优先、标准表回落；规范固定索引标准表优先、
+ * 应用表回落。`out` 不收 NULL。
+ *
+ * @return 找到时返回 true，否则返回 false 且 @p out 内容未定义。
+ */
+bool od_find_view(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index, uint8_t subindex,
+                  od_entry_view_t* IOLINK_NONNULL out);
 
 /**
  * @brief 值访问的权限模式（库内部）。
@@ -153,6 +234,54 @@ static inline iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx,
 bool od_subindex_allowed(const iolink_od_entry_t* IOLINK_NULLABLE entry, uint8_t subindex);
 
 /**
+ * @brief 子索引范围判定的原始形式（表项与紧凑行共用）。
+ *
+ * @param entry_subindex 表项描述的子索引。
+ * @param max_subindex   表项声明的最大子索引。
+ * @param subindex       请求的子索引。
+ * @return 该子索引是否落在范围内。
+ */
+bool od_subindex_in_range(uint8_t entry_subindex, uint8_t max_subindex, uint8_t subindex);
+
+/** @name 视图字段访问器（`app != NULL` 取应用表项，否则取标准行） */
+/** @{ */
+static inline uint16_t od_view_index(const od_entry_view_t* IOLINK_NONNULL view)
+{
+    return (view->app != NULL) ? view->app->index : view->row->index;
+}
+
+static inline uint8_t od_view_handler(const od_entry_view_t* IOLINK_NONNULL view)
+{
+    return (view->app != NULL) ? view->app->handler : view->row->handler;
+}
+
+static inline uint8_t od_view_datatype(const od_entry_view_t* IOLINK_NONNULL view)
+{
+    return (view->app != NULL) ? view->app->datatype : view->row->datatype;
+}
+
+static inline uint8_t od_view_block_len(const od_entry_view_t* IOLINK_NONNULL view)
+{
+    return (view->app != NULL) ? view->app->block_len : view->row->block_len;
+}
+
+static inline uint8_t od_view_access(const od_entry_view_t* IOLINK_NONNULL view)
+{
+    return (view->app != NULL) ? od_entry_access(view->app) : view->row->access;
+}
+
+static inline bool od_view_subindex_allowed(const od_entry_view_t* IOLINK_NONNULL view,
+                                            uint8_t subindex)
+{
+    if (view->app != NULL) {
+        return od_subindex_in_range(view->app->subindex, view->app->max_subindex, subindex);
+    }
+    /* 标准行的 subindex 恒为 0。 */
+    return od_subindex_in_range(0U, view->row->max_subindex, subindex);
+}
+/** @} */
+
+/**
  * @brief 索引是否属于应用可提供的标准数据索引（三个标签 0x0018-0x001A）。
  *
  * 普通查表与初始化期自检共用同一判定，避免两处各写一份归属规则。
@@ -160,7 +289,6 @@ bool od_subindex_allowed(const iolink_od_entry_t* IOLINK_NULLABLE entry, uint8_t
  * @param index ISDU 索引。
  * @return 该索引的数据归应用时为 true。
  */
-bool od_index_is_app_owned(uint16_t index);
 
 /**
  * @brief 恢复一个值：执行 codec 的长度/范围检查，跳过 validate 与 on_change。

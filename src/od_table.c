@@ -27,19 +27,6 @@
 
 #include <string.h>
 
-/** @brief 内建表的一行：只有标准对象实际需要的数据。 */
-typedef struct
-{
-    uint16_t index;          /**< ISDU 索引。 */
-    uint8_t max_subindex;    /**< 可接受的最大子索引。 */
-    uint8_t block_len;       /**< OctetString 协议长度上限（标量为 0）。 */
-    uint8_t datatype;        /**< codec ID。 */
-    uint8_t access;          /**< 权限位掩码。 */
-    uint8_t write_semantics; /**< IOLINK_OD_WRITE_*。 */
-    uint8_t handler;         /**< 内建处理器 ID。 */
-    const char* name;        /**< 对象名称（IODD/文档）。 */
-} od_table_row_t;
-
 /* 表项顺序即 DS 参数集序列化顺序（标签在前）；0x0004-0x000B、0x001C-0x001F
  * 是 Table B.8 的保留索引，不建表项，读写自然落到 IDX_NOT_AVAIL。 */
 static const od_table_row_t k_od_rows[] = {
@@ -133,20 +120,38 @@ bool od_table_at(size_t i, iolink_od_entry_t* out)
     return true;
 }
 
-bool od_table_find(uint16_t index, uint8_t subindex, iolink_od_entry_t* out)
+bool od_table_at_row(size_t i, const od_table_row_t** out)
+{
+    if ((out == NULL) || (i >= od_table_count())) {
+        return false;
+    }
+    *out = &k_od_rows[i];
+    return true;
+}
+
+const od_table_row_t* od_table_find_row(uint16_t index)
 {
     /* 内建表每个索引只有一行，且该行的 subindex 恒为 0：任何请求子索引都
      * 落到这一行，子索引上界由 od_subindex_allowed() 判定（与拆分前一致）。 */
+    for (size_t i = 0U; i < od_table_count(); i++) {
+        if (k_od_rows[i].index == index) {
+            return &k_od_rows[i];
+        }
+    }
+    return NULL;
+}
+
+bool od_table_find(uint16_t index, uint8_t subindex, iolink_od_entry_t* out)
+{
     (void) subindex;
 
     if (out == NULL) {
         return false;
     }
-    for (size_t i = 0U; i < od_table_count(); i++) {
-        if (k_od_rows[i].index == index) {
-            od_row_materialize(&k_od_rows[i], out);
-            return true;
-        }
+    const od_table_row_t* row = od_table_find_row(index);
+    if (row == NULL) {
+        return false;
     }
-    return false;
+    od_row_materialize(row, out);
+    return true;
 }

@@ -265,12 +265,11 @@ static void isdu_handle_system_command_index(iolink_isdu_ctx_t* ctx)
  *
  * @return 允许继续处理时返回 true；否则已产生否定应答。
  */
-static bool isdu_entry_allowed(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry)
+static bool isdu_entry_allowed(iolink_isdu_ctx_t* ctx, const od_entry_view_t* view)
 {
-    /* 方向必须走 od_entry_access()：应用 HANDLER 表项的 access 只承载锁
-       策略，方向由 callbacks 推导，直接读 entry->access 会把它们全部当成
-       无方向而拒绝。 */
-    const uint8_t access = od_entry_access(entry);
+    /* 方向必须走视图访问器：应用 HANDLER 表项的 access 只承载锁策略，
+       方向由 callbacks 推导，直接读 access 会把它们全部当成无方向而拒绝。 */
+    const uint8_t access = od_view_access(view);
 
     if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_WRITE) {
         if ((access & IOLINK_OD_ACCESS_WRITE) == 0U) {
@@ -293,7 +292,7 @@ static bool isdu_entry_allowed(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* 
         return false;
     }
 
-    if (!od_subindex_allowed(entry, ctx->header.subindex)) {
+    if (!od_view_subindex_allowed(view, ctx->header.subindex)) {
         isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
         return false;
     }
@@ -354,13 +353,19 @@ static void isdu_serve_od_value(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t*
  * DataStorage 等）保留独立处理器；其余对象统一走 OD 值层。表项是唯一
  * 的索引→处理器映射，因此新增标准对象不需要改动本函数。
  */
-void isdu_serve_entry(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry)
+void isdu_serve_entry(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex)
 {
-    if (!isdu_entry_allowed(ctx, entry)) {
+    od_entry_view_t view;
+
+    if (!od_find_view(ctx->od, index, subindex, &view)) {
+        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+        return;
+    }
+    if (!isdu_entry_allowed(ctx, &view)) {
         return;
     }
 
-    switch ((iolink_od_handler_t) entry->handler) {
+    switch ((iolink_od_handler_t) od_view_handler(&view)) {
         case IOLINK_OD_HANDLER_DIRECT_PARAM_1:
         case IOLINK_OD_HANDLER_DIRECT_PARAM_2:
             handle_direct_parameters(ctx);
@@ -400,7 +405,8 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry)
                 isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
                 return;
             }
-            if (!isdu_read_identification_string(ctx, info, entry)) {
+            if (!isdu_read_identification_string(ctx, info, od_view_index(&view),
+                                                 od_view_block_len(&view))) {
                 isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
             }
             return;
@@ -439,7 +445,8 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry)
 #endif
 
         case IOLINK_OD_HANDLER_NONE:
-            isdu_serve_od_value(ctx, entry);
+            /* 标准行恒带内建 handler，走到值核心的只可能是应用表项。 */
+            isdu_serve_od_value(ctx, view.app);
             return;
 
         default:

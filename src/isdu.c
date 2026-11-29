@@ -785,17 +785,10 @@ static void handle_standard_commands(iolink_isdu_ctx_t* ctx)
         return;
     }
 #endif
-    /* 索引归属只在这里决定一次：`iolink_od_find()` 已是普通查表与 DS
-     * 成员解析共用的唯一解析点，本函数不再保留自己的优先级副本。
-     * 表项按需物化到本帧：查表结果不再是内建表里的稳定指针。 */
-    iolink_od_entry_t entry;
-
-    if (!iolink_result_succeeded(
-            iolink_od_find(ctx->od, ctx->header.index, ctx->header.subindex, &entry))) {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-        return;
-    }
-    isdu_serve_entry(ctx, &entry);
+    /* 索引归属只在这里决定一次：`od_find_view()` 已是普通查表与 DS
+     * 成员解析共用的唯一解析点。查找放在 isdu_serve_entry() 内部，使这条
+     * 路径不再需要在本帧保存视图（主站请求的热路径）。 */
+    isdu_serve_entry(ctx, ctx->header.index, ctx->header.subindex);
 }
 
 /* -------------------------------------------------------------------------
