@@ -20,8 +20,8 @@ def scalar(index="0x0100U", pointer="&u8", access="3U", semantics=STORE,
             f'{storage}, {low}, {high}, {default}, "Scalar", NULL, NULL)')
 
 
-def boolean(low="0U", high="1U", default="0U", semantics=STORE, pointer="&u8"):
-    return (f'IOLINK_OD_STORAGE_BOOL(0x0100U, {pointer}, 3U, {semantics}, {STORAGE}, '
+def boolean(low="0U", high="1U", default="0U", semantics=STORE, pointer="&u8", access="3U"):
+    return (f'IOLINK_OD_STORAGE_BOOL(0x0100U, {pointer}, {access}, {semantics}, {STORAGE}, '
             f'{low}, {high}, {default}, "Bool", NULL, NULL)')
 
 
@@ -86,6 +86,28 @@ def cases():
         ("index_narrowing", scalar(index="0x10040U"), "IOLINK_OD_DETAIL_FITS_U16(0x10040U)"),
         ("access_narrowing", scalar(access="0x101U"), "IOLINK_OD_DETAIL_FITS_U8(0x101U)"),
     ]
+    # 锁策略位：1 档（默认）合法；IOLINK_FEATURE_ACCESS_LOCKS=0 时镜像里没有
+    # 0x000C，构造器必须编译期拒绝，而不是留下永远放行的死配置。
+    result.extend([
+        ("lock_param_scalar_accepted", scalar(access="7U"), None),
+        ("lock_policy_handler_accepted",
+         handler(policy="IOLINK_OD_ACCESS_LOCK_PARAM"), None),
+        ("lock_param_scalar_rejected_trimmed", scalar(access="7U"),
+         "IOLINK_OD_DETAIL_LOCK_IMPL_OK(7U)", ("IOLINK_FEATURE_ACCESS_LOCKS=0",)),
+        ("lock_param_bool_rejected_trimmed", boolean(access="7U"),
+         "IOLINK_OD_DETAIL_LOCK_IMPL_OK(7U)", ("IOLINK_FEATURE_ACCESS_LOCKS=0",)),
+        ("lock_param_bytes_rejected_trimmed", byte_storage(access="7U"),
+         "IOLINK_OD_DETAIL_LOCK_IMPL_OK(7U)", ("IOLINK_FEATURE_ACCESS_LOCKS=0",)),
+        ("lock_policy_handler_rejected_trimmed",
+         handler(policy="IOLINK_OD_ACCESS_LOCK_PARAM"),
+         "IOLINK_OD_DETAIL_LOCK_IMPL_OK(IOLINK_OD_ACCESS_LOCK_PARAM)",
+         ("IOLINK_FEATURE_ACCESS_LOCKS=0",)),
+        ("lock_policy_handler_bytes_rejected_trimmed",
+         'IOLINK_OD_HANDLER_BYTES(0x0100U, IOLINK_OD_ACCESS_LOCK_PARAM, '
+         f'{STORE}, {STORAGE}, 8U, "HandlerBytes", NULL, NULL, NULL, NULL)',
+         "IOLINK_OD_DETAIL_LOCK_IMPL_OK(IOLINK_OD_ACCESS_LOCK_PARAM)",
+         ("IOLINK_FEATURE_ACCESS_LOCKS=0",)),
+    ])
     for index in ("0x0005U", "0x001DU", "0x00FFU"):
         result.append((f"reserved_{index}", scalar(index=index),
                        f"IOLINK_OD_DETAIL_INDEX_OK({index})"))
@@ -114,10 +136,13 @@ def run(compiler, standard, directory, target):
     if control.returncode:
         raise RuntimeError(f"compiler control failed: {compiler}/{standard}\n{control.stderr}")
     count = 0
-    for name, entry, rejected_rule in cases():
+    for case in cases():
+        name, entry, rejected_rule = case[0], case[1], case[2]
+        defines = case[3] if len(case) > 3 else ()
+        case_command = command + [f"-D{define}" for define in defines]
         source = (PREAMBLE + declarations + f"const iolink_od_entry_t entry = {entry};\n"
                   "int main(void) { return entry.datatype == IOLINK_OD_DT_COUNT; }\n")
-        result = compile_source(command, source, path)
+        result = compile_source(case_command, source, path)
         if rejected_rule is None:
             if result.returncode:
                 raise RuntimeError(f"{name}: expected acceptance\n{result.stderr}")
@@ -128,7 +153,7 @@ def run(compiler, standard, directory, target):
             attribution = (PREAMBLE + declarations +
                            f"typedef char rejected_{name}[!({rejected_rule}) ? 1 : -1];\n"
                            "int main(void) { return 0; }\n")
-            proof = compile_source(command, attribution, path)
+            proof = compile_source(case_command, attribution, path)
             if proof.returncode:
                 raise RuntimeError(f"{name}: intended constraint did not evaluate false\n{proof.stderr}")
         count += 1

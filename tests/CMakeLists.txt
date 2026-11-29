@@ -389,6 +389,12 @@ iolink_test(NAME test_trim_no_system_command
     SOURCES test_feature_trim_isdu.c
     LIBS iolink_no_system_command_fixture
     CMOCKA NO_HELPERS)
+iolink_trim_fixture(iolink_no_access_locks_fixture
+    IOLINK_FEATURE_ACCESS_LOCKS=0)
+iolink_test(NAME test_trim_no_access_locks
+    SOURCES test_feature_trim_isdu.c
+    LIBS iolink_no_access_locks_fixture
+    CMOCKA NO_HELPERS)
 
 # Portability Verification
 iolink_test(NAME test_locking SOURCES test_locking.c CMOCKA NO_HELPERS)
