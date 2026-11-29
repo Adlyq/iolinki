@@ -91,10 +91,11 @@ toolchains and only warns when the toolchain string differs:
   GNU-toolchain numbers and `IOLINKI_SIZE_TOOLCHAIN=gcc` reproduces them.
   The comparison is informational: `--check` prints `WARN` for every
   measurement above its tolerance and exits 0, so a growing image stays
-  visible without blocking a build. Only a stale baseline (a matrix row the
-  baseline does not describe, or the reverse) and a non-zero `.data` (an
-  initialised global) fail; `--selftest` proves the comparison still flags a
-  forged overrun.
+  visible without blocking a build. Only a stale or malformed baseline (a row
+  the matrix does not produce, a missing row, or a duplicate key) and a
+  non-zero `.data` (an initialised global) fail; `--selftest` proves a forged
+  overrun is flagged, a real shrink is accepted and a duplicate key is
+  rejected.
 - `tools/coverage_baseline.txt` is calibrated on clang's gcov output, which
   counts 5496 executable lines on this tree where gcc counts 4809. gcc reports
   91.0% and clang 90.7% on the same sources; the file records both denominators
