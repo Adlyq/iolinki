@@ -229,7 +229,17 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         }
     }
 
-    (void) iolink_od_restore_value(&ctx, entry, subindex, value, len);
+    const iolink_result_t restored = iolink_od_restore_value(&ctx, entry, subindex, value, len);
+
+    /* The restore path writes the length metadata too, so check it here: the
+     * bad-capacity case below clears the length on purpose and would hide a
+     * restore that stored a wrong value. */
+    if (g_block_len > sizeof(g_block)) {
+        abort();
+    }
+    if ((entry == &k_entries[2]) && iolink_result_succeeded(restored) && (g_block_len != len)) {
+        abort();
+    }
 
     /* 非法容量声明：非空输入必须被拒绝，且不更新长度元数据。 */
     iolink_od_ctx_t bad_ctx = {.app = &k_app, .self_ref = &cell};
