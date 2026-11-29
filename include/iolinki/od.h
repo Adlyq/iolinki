@@ -344,6 +344,16 @@ typedef enum
     (((policy_) == 0U) || ((policy_) == IOLINK_OD_ACCESS_LOCK_PARAM))
 
 /**
+ * @brief 锁策略位只在镜像编入 DeviceAccessLocks 时才有意义。
+ *
+ * `IOLINK_FEATURE_ACCESS_LOCKS=0` 时索引 `0x000C` 不在表里、锁位恒视为 0，
+ * 因此带 @ref IOLINK_OD_ACCESS_LOCK_PARAM 的表项是死配置（永远放行）。
+ * 这是构造期的错误，而不是运行期静默降级。
+ */
+#define IOLINK_OD_DETAIL_LOCK_IMPL_OK(access_) \
+    ((((access_) & (uint8_t) IOLINK_OD_ACCESS_LOCK_PARAM) == 0U) || IOLINK_FEATURE_ACCESS_LOCKS)
+
+/**
  * @brief HANDLER 标量的 datatype 必须是已知的标量类型（变长用 BYTES 构造器）。
  *
  * 下界检查不能省：无符号 `uint8_t` 与 `IOLINK_OD_DT_COUNT` 的比较在有符号
@@ -448,6 +458,7 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SCALAR_WIDTH_OK(ptr_)) +                            \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(access_)) +                                 \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_ACCESS_MASK_OK(access_)) +                          \
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_LOCK_IMPL_OK(access_)) +                            \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +               \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(low_)) +                                   \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(high_)) +                                  \
@@ -464,6 +475,7 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BOOL_WIDTH_OK(ptr_)) +                            \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(access_)) +                               \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_ACCESS_MASK_OK(access_)) +                        \
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_LOCK_IMPL_OK(access_)) +                          \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +             \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BOOL_RANGE_OK(low_, high_)) +                     \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(def_)) +                                 \
@@ -478,6 +490,7 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_INDEX_OK(index_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(access_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_ACCESS_MASK_OK(access_)) +                         \
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_LOCK_IMPL_OK(access_)) +                           \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +              \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BYTES_BOUND_OK(access_, block_len_)) +             \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BYTES_CAPACITY_OK(capacity_)) +                    \
@@ -489,6 +502,7 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_INDEX_OK(index_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(policy_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_ACCESS_POLICY_OK(policy_)) +                       \
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_LOCK_IMPL_OK(policy_)) +                           \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(datatype_)) +                              \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_HANDLER_DATATYPE_OK(datatype_)) +                  \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +              \
@@ -504,6 +518,7 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_INDEX_OK(index_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(policy_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_ACCESS_POLICY_OK(policy_)) +                       \
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_LOCK_IMPL_OK(policy_)) +                           \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +              \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BYTES_BOUND_OK(policy_, block_len_)) +             \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(block_len_)))

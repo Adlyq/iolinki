@@ -308,6 +308,7 @@ static int isdu_ds_factory_reset(iolink_isdu_ctx_t* ctx)
     return first_error;
 }
 
+#if IOLINK_FEATURE_ACCESS_LOCKS
 /** @brief Table 101 "Default"：把 DeviceAccessLocks 恢复为交付值。
  *
  * `Default` 指“复位到交付给客户时的初始值”，即设备身份里配置的
@@ -330,6 +331,7 @@ static void isdu_reset_access_locks(iolink_isdu_ctx_t* ctx)
     }
 #endif
 }
+#endif /* IOLINK_FEATURE_ACCESS_LOCKS */
 
 /** @brief 0x80-0x83：设备/应用复位、恢复出厂、back-to-box。
  *
@@ -353,7 +355,9 @@ static bool isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
                transfer 丢弃；Access locks = Default，且 DS behavior =
                DS_UPLOAD_REQ。锁先回到交付值，再决定上传事件是否被扣住。 */
             isdu_ds_abort_active(ctx);
+#if IOLINK_FEATURE_ACCESS_LOCKS
             isdu_reset_access_locks(ctx);
+#endif
             ctx->app_reset_pending = true;
             isdu_trigger_ds_upload_req(ctx);
             break;
@@ -377,8 +381,10 @@ static bool isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
                     return true;
                 }
             }
+#if IOLINK_FEATURE_ACCESS_LOCKS
             /* Table 101：Access locks = Default，先于 DS_UPLOAD_FLAG 清除。 */
             isdu_reset_access_locks(ctx);
+#endif
             isdu_clear_ds_upload_req(ctx);
             isdu_reset_error_counters(ctx);
             /* 参数已回到出厂默认值；通知应用以默认值重建自身状态。 */
@@ -408,8 +414,10 @@ static bool isdu_system_reset(iolink_isdu_ctx_t* ctx, uint8_t cmd)
                     return true;
                 }
             }
+#if IOLINK_FEATURE_ACCESS_LOCKS
             /* Table 101：Access locks = Default，先于 DS_UPLOAD_FLAG 清除。 */
             isdu_reset_access_locks(ctx);
+#endif
             isdu_clear_ds_upload_req(ctx);
             /* 交付值已恢复；通知应用恢复交付默认值。 */
             ctx->back_to_box_pending = true;
@@ -565,6 +573,7 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd)
  * 访问锁、详细状态、错误统计与直接参数
  * ------------------------------------------------------------------------- */
 
+#if IOLINK_FEATURE_ACCESS_LOCKS
 /** @brief 读或写 DeviceAccessLocks 参数（索引 0x000C）。 */
 void handle_access_locks(iolink_isdu_ctx_t* ctx)
 {
@@ -586,12 +595,14 @@ void handle_access_locks(iolink_isdu_ctx_t* ctx)
         ctx->response_len = 2U;
     }
     else {
-        /* 写：更新访问锁。位 4..15 为保留位，应
-           以 PAR_VALOUTOFRNG 拒绝（B.2.4 / SDCI_TC_0110）。 */
+        /* 写：更新访问锁。位 4..15 为保留位，应以 PAR_VALOUTOFRNG 拒绝
+           （B.2.4 / SDCI_TC_0110）。可写掩码是本构建实现的全四位
+           （IOLINK_ACCESS_LOCKS_IMPLEMENTED）：访问锁没有实例级裁剪入口，
+           因此这里不再按能力位逐位推导（原 isdu_locks_implemented() 已删除）。 */
         if (ctx->buffer_idx >= 2U) {
             uint16_t new_locks =
                 (uint16_t) (((uint16_t) ctx->buffer[0] << 8) | (uint16_t) ctx->buffer[1]);
-            if ((new_locks & (uint16_t) ~isdu_locks_implemented(ctx)) != 0U) {
+            if ((new_locks & (uint16_t) ~IOLINK_ACCESS_LOCKS_IMPLEMENTED) != 0U) {
                 isdu_respond_error(ctx, IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
                 return;
             }
@@ -611,6 +622,7 @@ void handle_access_locks(iolink_isdu_ctx_t* ctx)
     ctx->response_idx = 0U;
     ctx->state = ISDU_STATE_RESPONSE_READY;
 }
+#endif /* IOLINK_FEATURE_ACCESS_LOCKS */
 
 #if IOLINK_FEATURE_EVENTS
 /** @brief 处理 DetailedDeviceStatus（Table B.14）：3 字节条目的 ArrayT。

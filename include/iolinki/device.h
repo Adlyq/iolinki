@@ -206,6 +206,10 @@ typedef enum
     IOLINK_DEVICE_INIT_ERR_APP = -14,       /**< 未提供应用 trait（`config->app == NULL`） */
     IOLINK_DEVICE_INIT_ERR_DEVICE_INFO =
         -15, /**< 未提供设备身份（`config->device_info == NULL`） */
+    IOLINK_DEVICE_INIT_ERR_DEVICE_INFO_UNSUPPORTED =
+        -16, /**< 设备身份含本构建不支持的字段：`IOLINK_FEATURE_ACCESS_LOCKS=0` 且
+                  `device_info->access_locks != 0`（仅 `IOLINK_FEATURE_VALIDATE` 打开时检查，
+                  因为该构建没有索引 0x000C，锁位无从修改） */
 } iolink_device_init_result_t;
 
 /**

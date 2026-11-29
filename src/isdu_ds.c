@@ -378,9 +378,11 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry)
 #endif
             return;
 
+#if IOLINK_FEATURE_ACCESS_LOCKS
         case IOLINK_OD_HANDLER_ACCESS_LOCKS:
             handle_access_locks(ctx);
             return;
+#endif
 
         case IOLINK_OD_HANDLER_PROFILE: {
             const iolink_device_info_t* info = isdu_info(ctx);

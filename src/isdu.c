@@ -55,25 +55,6 @@ IOLINK_MAYBE_UNUSED bool isdu_cap(const iolink_isdu_ctx_t* ctx, iolink_caps_t bi
     return (ctx->caps != NULL) && iolink_caps_has(*ctx->caps, bit);
 }
 
-/** @brief 本实例实现了哪些 DeviceAccessLocks 位（0x000C 写校验的可写掩码）。 */
-uint16_t isdu_locks_implemented(const iolink_isdu_ctx_t* ctx)
-{
-    uint16_t mask = 0U;
-    if (isdu_cap_default_on(ctx, IOLINK_CAP_LOCK_PARAM)) {
-        mask |= IOLINK_LOCK_PARAM;
-    }
-    if (isdu_cap_default_on(ctx, IOLINK_CAP_LOCK_DS)) {
-        mask |= IOLINK_LOCK_DS;
-    }
-    if (isdu_cap_default_on(ctx, IOLINK_CAP_LOCK_LOCAL_PARAM)) {
-        mask |= IOLINK_LOCK_LOCAL_PARAM;
-    }
-    if (isdu_cap_default_on(ctx, IOLINK_CAP_LOCK_LOCAL_UI)) {
-        mask |= IOLINK_LOCK_LOCAL_UI;
-    }
-    return mask;
-}
-
 /* -------------------------------------------------------------------------
  * 文件导览
  *
@@ -222,11 +203,19 @@ const iolink_device_info_t* isdu_info(const iolink_isdu_ctx_t* ctx)
     return (info_ctx != NULL) ? iolink_device_info_ctx_get(info_ctx) : NULL;
 }
 
-/** @brief 该 ISDU 上下文的有效访问锁。 */
+/** @brief 该 ISDU 上下文的有效访问锁；`IOLINK_FEATURE_ACCESS_LOCKS=0` 时恒为未上锁。
+ *
+ * 0 档下索引 0x000C 不在表里，锁位没有任何主站可见的语义，因此锁判定整体
+ * 视为“未上锁”，而不是保留一个不可解锁的静态交付值。 */
 uint16_t isdu_access_locks(const iolink_isdu_ctx_t* ctx)
 {
+#if IOLINK_FEATURE_ACCESS_LOCKS
     const iolink_device_info_ctx_t* info_ctx = (ctx != NULL) ? ctx->device_info : NULL;
     return (info_ctx != NULL) ? iolink_device_info_ctx_get_access_locks(info_ctx) : 0U;
+#else
+    (void) ctx;
+    return 0U;
+#endif
 }
 
 /** @brief 将统一结果翻译为 ISDU 否定应答。

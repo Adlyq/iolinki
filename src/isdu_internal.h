@@ -26,7 +26,6 @@ bool isdu_cap_default_on(const iolink_isdu_ctx_t* ctx, iolink_caps_t bit);
 IOLINK_MAYBE_UNUSED bool isdu_cap(const iolink_isdu_ctx_t* ctx, iolink_caps_t bit);
 iolink_device_info_ctx_t* isdu_info_ctx(iolink_isdu_ctx_t* ctx);
 const iolink_device_info_t* isdu_info(const iolink_isdu_ctx_t* ctx);
-uint16_t isdu_locks_implemented(const iolink_isdu_ctx_t* ctx);
 /** @brief 以两字节否定应答终止 ISDU 服务。 */
 void isdu_respond_error(iolink_isdu_ctx_t* ctx, uint8_t error);
 /** @brief 将统一结果翻译为 ISDU 否定应答。 */
@@ -82,7 +81,9 @@ void isdu_write_abort(iolink_isdu_ctx_t* ctx);
 /** @{ */
 void dp_page1_ensure(iolink_isdu_ctx_t* ctx);
 bool dp_page1_main_context(const iolink_isdu_ctx_t* ctx);
+#if IOLINK_FEATURE_ACCESS_LOCKS
 void handle_access_locks(iolink_isdu_ctx_t* ctx);
+#endif
 void handle_detailed_device_status(iolink_isdu_ctx_t* ctx);
 void handle_direct_parameters(iolink_isdu_ctx_t* ctx);
 void handle_error_stats(iolink_isdu_ctx_t* ctx);

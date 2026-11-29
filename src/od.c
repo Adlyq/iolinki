@@ -56,7 +56,13 @@ static const iolink_od_entry_t k_od_table[] = {
      .subindex = 0U,
      .max_subindex = 16U,
      .datatype = IOLINK_OD_DT_OCTET_STRING,
+#if IOLINK_FEATURE_ACCESS_LOCKS
      .access = IOLINK_OD_ACCESS_RW_LOCKED,
+#else
+     /* 没有 DeviceAccessLocks 时 Parameter 锁位不存在，表项不再是"带锁的
+        可写对象"，否则权限里会留下永远放行的悬空 LOCK_PARAM。 */
+     .access = IOLINK_OD_ACCESS_RW,
+#endif
      .write_semantics = IOLINK_OD_WRITE_VOLATILE,
      .storage = IOLINK_OD_STORAGE_VOLATILE,
      .handler = IOLINK_OD_HANDLER_DIRECT_PARAM_2,
@@ -97,6 +103,7 @@ static const iolink_od_entry_t k_od_table[] = {
      .capacity = 0U,
      .name = "DataStorage"},
 
+#if IOLINK_FEATURE_ACCESS_LOCKS
     /* 0x000C：访问锁本身不受 Parameter 锁保护。 */
     {.index = IOLINK_IDX_DEVICE_ACCESS_LOCKS,
      .subindex = 0U,
@@ -114,6 +121,7 @@ static const iolink_od_entry_t k_od_table[] = {
      .scalar_default = 0U,
      .block_default = NULL,
      .name = "DeviceAccessLocks"},
+#endif /* IOLINK_FEATURE_ACCESS_LOCKS */
 
     /* 0x000D：ProfileCharacteristic 为 UIntegerT16 的 ArrayT（sub 0/1）。
        子索引边界由处理器校验：未配置 Profile 时优先回答 IDX_NOT_AVAIL。 */

@@ -210,6 +210,14 @@ static int device_config_validate(const iolink_device_config_t* config)
     if (od_validate_app(config->od) != OD_VALIDATE_OK) {
         return IOLINK_DEVICE_INIT_ERR_OD;
     }
+#if !IOLINK_FEATURE_ACCESS_LOCKS
+    /* 本构建没有 DeviceAccessLocks（0x000C）：ISDU 层把锁位恒视为 0，
+     * 而设备身份里的非零交付值无从修改。它只会变成一个主站看不见、
+     * 也解不开的静态状态，因此在触碰上下文之前直接拒绝。 */
+    if (config->device_info->access_locks != 0U) {
+        return IOLINK_DEVICE_INIT_ERR_DEVICE_INFO_UNSUPPORTED;
+    }
+#endif
 #endif
 
     {
@@ -360,11 +368,13 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
     iolink_ds_bind_sources(&ctx->dll.main.ds, config->od);
     /* 按当前参数集刷新 Size/Checksum，使 0x0003 在首次上传前有效。 */
     iolink_ds_refresh(&ctx->dll.main.ds);
+#if IOLINK_FEATURE_ACCESS_LOCKS
     /* 开机锁来自设备身份（索引 0x000C 的交付值）。DS 引擎不自行读取
      * device_info，因此在绑定完成后显式同步一次，使首次 State_Property
      * 与锁下的事件扣留从启动起就使用同一份锁状态。 */
     iolink_ds_apply_access_locks(&ctx->dll.main.ds,
                                  iolink_device_info_ctx_get_access_locks(&ctx->device_info));
+#endif
 #else
     ctx->dll.main.shared.b_isdu.ds_ctx = NULL;
 #endif
