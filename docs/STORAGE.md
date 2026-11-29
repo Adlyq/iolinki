@@ -179,7 +179,7 @@ NVM。`iolink_ds_serialize()` 把内容流式写入调用方缓冲（整包读�
 2. 无副作用预校验：对每条已知记录调用 `iolink_od_check_value()`（线长、范围、
    `validate` 钩子；标量线长不足同样在这里以 0x34 被拒绝）。任一记录被拒绝时以
    `PAR_SETINCONSIST`（0x41）结束，仍不写入任何参数。
-3. 应用：全部通过后按记录顺序调用 `iolink_od_write_value()`，逐条写后端并触发
+3. 应用：全部通过后按记录顺序写回后端，逐条写值并触发
    `on_change`。未知索引被跳过（替换设备可能没有备份中的全部参数）。
 4. 收尾：从设备当前值重新序列化，刷新 `Data_Storage_Size` 与
    `Parameter_Checksum`。若结果与主站不同，下一次 `iolink_ds_check()` 会再次请求

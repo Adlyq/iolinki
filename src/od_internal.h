@@ -26,20 +26,21 @@
  *
  * 这是**唯一的权限推导点**：ISDU 路由、普通值访问、复位筛选、初始化期
  * 校验以及其他所有权限消费者都必须调用它，不得各自解释
- * @ref iolink_od_entry_t::access。
+ * @ref iolink_od_entry_t::access 字段。
  *
  * 规则按后端区分：
  *  - STORAGE 表项与标准内建表项（`handler != NONE`，或
  *    `backend == IOLINK_OD_BACKEND_STORAGE`）：直接返回
- *    @ref iolink_od_entry_t::access —— 它已经是完整权限位掩码。
- *  - 应用 HANDLER 表项：方向从 callbacks 推导——`read != NULL` 给
- *    @ref IOLINK_OD_ACCESS_READ；STORE/VOLATILE 的 `write != NULL` 与
- *    TRIGGER 的 `on_change != NULL` 给 @ref IOLINK_OD_ACCESS_WRITE。锁位恒取
+ *    @ref iolink_od_entry_t::access 字段 —— 它已经是完整权限位掩码。
+ *  - 应用 HANDLER 表项：方向从 callbacks 推导——`read != NULL` 提供
+ *    @ref IOLINK_OD_ACCESS_READ 方向；STORE/VOLATILE 的 `write != NULL` 与
+ *    TRIGGER 的 `on_change != NULL` 提供 @ref IOLINK_OD_ACCESS_WRITE 方向。锁位恒取
  *    `access & IOLINK_OD_ACCESS_LOCK_PARAM`，因此 HANDLER 的 @c access 只
  *    需要携带锁策略。
  *
  * @param entry 表项；为 NULL 时返回 0（没有表项可推导）。
- * @return @ref IOLINK_OD_ACCESS_* 位掩码（可能为 0 —— 该表项没有任何方向）。
+ * @return 有效访问位掩码（`IOLINK_OD_ACCESS_READ` / `IOLINK_OD_ACCESS_WRITE` /
+ *         `IOLINK_OD_ACCESS_LOCK_PARAM` 的组合，可能为 0 —— 该表项没有任何方向）。
  */
 uint8_t od_entry_access(const iolink_od_entry_t* IOLINK_NULLABLE entry);
 
@@ -109,7 +110,8 @@ bool od_index_is_app_owned(uint16_t index);
 /**
  * @brief 恢复一个值：执行 codec 的长度/范围检查，跳过 validate 与 on_change。
  *
- * 供参数镜像加载与出厂复位使用。与普通写路径的差异是**有意保留**的：
+ * 供调用方在已知值合法的前提下恢复参数（例如参数镜像加载）。当前库内
+ * 没有调用者，单元测试直接覆盖其契约。与普通写路径的差异是**有意保留**的：
  *  - 不做访问方向检查（恢复不是主站访问，写只读对象的默认值不违背权限）；
  *  - 不调用应用 `validate`（值在写入时已经校验并持久化）；
  *  - 不调用 `on_change`（没有需要通知的新写入）。

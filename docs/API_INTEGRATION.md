@@ -842,7 +842,7 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 
 两段在 `validate` 上**并不相同**，写应用钩子时必须分清：
 
-- DS 集合走 `iolink_od_write_value()`，因此**会执行**应用自己的 `validate` 与
+- DS 集合走普通写路径（与主站写共用同一值访问核心），因此**会执行**应用自己的 `validate` 与
   `on_change`。把"默认值不合法"的判据只写在 `validate` 里，会让 0x82/0x83 意外
   回 `0x36`。
 - `VOLATILE` 段走 `od_storage_write()`，**跳过** `validate`（默认值是构造期常量，
@@ -1083,8 +1083,8 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
 函数。参数只在对象字典里描述一次，写入成功后由表项钩子通知应用；编码格式、存储介质
 和写入时机都由应用决定。完整约定与示例见 [STORAGE.md](STORAGE.md)。
 
-写路径（`iolink_od_write_value()`）固定为：线长/范围/`validate` → 语义动作 →
-`on_change` 通知。`iolink_od_write_value()` 的返回值使用 `iolink_result_t`
+写路径固定为：线长/范围/`validate` → 语义动作 →
+`on_change` 通知。写路径的返回值使用 `iolink_result_t`
 （`include/iolinki/result.h`）：
 
 - `code == 0`：成功，`len` 为读取的字节数（写操作为 0）；
@@ -1168,7 +1168,7 @@ DS 是对象字典的投影：参数集合就是标准表与应用表中 `storag
   DS 镜像。
 - **下载**：块下载期间写请求由 `iolink_ds_stage_param()` 暂存；`ParamDownloadEnd`
   先对整份镜像做无副作用预校验（记录结构、线长、范围、表项 `validate`），全部通过
-  后才逐条通过 `iolink_od_write_value()` 写回，每条记录触发该表项的 `on_change`。
+  后才逐条写回后端，每条记录触发该表项的 `on_change`。
   预校验失败时不会写入任何参数；逐条写回阶段仍可能因后端写入失败而中断，此时前缀
   记录已经生效，库不提供跨参数事务；`on_change` 只是提交后通知，不参与失败判定。
   未知索引会被跳过，以便替换设备缺少已备份参数时仍能恢复。

@@ -272,7 +272,7 @@ typedef enum
 /**
  * @brief 实参能否作为 `size_t` 容量：非负且未截断。
  *
- * 先在原类型域排除负值（见 @ref IOLINK_OD_DETAIL_NONNEGATIVE），再做一次
+ * 先在原类型域排除负值（见 @ref IOLINK_OD_DETAIL_NONNEGATIVE 宏），再做一次
  * `uintmax_t` 往返比较：`size_t` 与 `uintmax_t` 同为无符号域，转换是模运算，
  * 因此"往返相等"等价于"未截断"。这里不经过 `intmax_t`：当 `size_t` 与
  * `intmax_t` 同宽时（64 位宿主），超过 `INTMAX_MAX` 的合法容量会被有符号
@@ -337,7 +337,7 @@ typedef enum
 /**
  * @brief HANDLER 表项的 access 只承载主站 Parameter 锁策略。
  *
- * 方向位由回调推导（见 @ref od_entry_access），所以这里只接受"不锁"或
+ * 方向位由回调推导（不由 access 决定），所以这里只接受"不锁"或
  * "LOCK_PARAM"；携带 READ/WRITE 会被拒绝，而不是被静默忽略。
  */
 #define IOLINK_OD_DETAIL_ACCESS_POLICY_OK(policy_) \
@@ -519,9 +519,9 @@ typedef enum
  *
  * @note @ref iolink_od_entry_t::access 对两类表项含义不同：STORAGE 表项与
  *       标准内建表项保存**完整权限位掩码**（READ/WRITE + 可选的 LOCK_PARAM）；
- *       应用 HANDLER 表项只保存**锁策略**（0 或 @ref IOLINK_OD_ACCESS_LOCK_PARAM），
- *       读写方向由 callbacks 推导。唯一推导点是 @ref od_entry_access ，
- *       任何权限消费者都必须经它读取，不得自行解释本字段。
+ *       应用 HANDLER 表项只保存**锁策略**（0 或 @ref IOLINK_OD_ACCESS_LOCK_PARAM 这一位），
+ *       读写方向由 callbacks 推导。权限已内部化，任何权限消费者都必须经库内部
+ *       唯一的推导点读取，不得自行解释本字段。
  */
 struct iolink_od_entry
 {
@@ -632,8 +632,8 @@ struct iolink_od_entry
  * @param index_     ISDU 索引；必须是设备专用范围或标签 0x0018-0x001A。
  * @param ptr_       `uint8_t*` 应用变量地址。
  * @param access_    完整权限位掩码。
- * @param semantics_ @ref IOLINK_OD_WRITE_*。
- * @param storage_   @ref IOLINK_OD_STORAGE_*。
+ * @param semantics_ `IOLINK_OD_WRITE_*`。
+ * @param storage_   `IOLINK_OD_STORAGE_*`。
  * @param low_       下限（0 或 1）。
  * @param high_      上限（0 或 1）。
  * @param def_       默认值；非 TRIGGER 为 0 或 1，TRIGGER 只须能被 uint32_t 表示。
@@ -678,8 +678,8 @@ struct iolink_od_entry
  * @param capacity_  @p buffer_ 的真实容量（字节）。
  * @param length_ptr_ 当前长度变量（`uint8_t*`），读写都经它。
  * @param access_    完整权限位掩码。
- * @param semantics_ @ref IOLINK_OD_WRITE_*。
- * @param storage_   @ref IOLINK_OD_STORAGE_*。
+ * @param semantics_ `IOLINK_OD_WRITE_*`。
+ * @param storage_   `IOLINK_OD_STORAGE_*`。
  * @param block_len_ 协议长度上限；可写时必须非 0。
  * @param name_      对象名称。
  * @param validate_  写校验钩子，无则 NULL。
@@ -718,16 +718,16 @@ struct iolink_od_entry
  * HANDLER 必须显式声明 codec。
  *
  * `access_policy_` **只承载主站 Parameter 锁策略**：`0U` 或
- * @ref IOLINK_OD_ACCESS_LOCK_PARAM；带方向位会被编译期拒绝。有效方向由
- * callbacks 推导（见 @ref od_entry_access ）：`read_` 非 NULL 给 READ，
+ * @ref IOLINK_OD_ACCESS_LOCK_PARAM 这一位；带方向位会被编译期拒绝。有效方向由
+ * callbacks 推导（不由 access 决定）：`read_` 非 NULL 给 READ，
  * STORE/VOLATILE 的 `write_` 非 NULL 给 WRITE，TRIGGER 的 `change_` 非 NULL
  * 给 WRITE。
  *
  * @param index_         ISDU 索引；必须是设备专用范围或标签 0x0018-0x001A。
- * @param datatype_      @ref iolink_od_datatype_t（标量类型，非 OctetString）。
- * @param access_policy_ `0U` 或 @ref IOLINK_OD_ACCESS_LOCK_PARAM。
- * @param semantics_     @ref IOLINK_OD_WRITE_*。
- * @param storage_       @ref IOLINK_OD_STORAGE_*。
+ * @param datatype_      `iolink_od_datatype_t`（标量类型，非 OctetString）。
+ * @param access_policy_ `0U` 或 `IOLINK_OD_ACCESS_LOCK_PARAM`。
+ * @param semantics_     `IOLINK_OD_WRITE_*`。
+ * @param storage_       `IOLINK_OD_STORAGE_*`。
  * @param low_           下限（含）。
  * @param high_          上限（含）。
  * @param def_           默认值。
@@ -765,9 +765,9 @@ struct iolink_od_entry
  * @brief HANDLER 字节串：变长对象，读写经表项自己的 callbacks。
  *
  * @param index_         ISDU 索引；必须是设备专用范围或标签 0x0018-0x001A。
- * @param access_policy_ `0U` 或 @ref IOLINK_OD_ACCESS_LOCK_PARAM。
- * @param semantics_     @ref IOLINK_OD_WRITE_*。
- * @param storage_       @ref IOLINK_OD_STORAGE_*。
+ * @param access_policy_ `0U` 或 `IOLINK_OD_ACCESS_LOCK_PARAM`。
+ * @param semantics_     `IOLINK_OD_WRITE_*`。
+ * @param storage_       `IOLINK_OD_STORAGE_*`。
  * @param block_len_     协议长度上限（IODD fixedLength）。
  * @param name_          对象名称。
  * @param read_          读回调，无则 NULL。
