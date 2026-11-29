@@ -445,7 +445,12 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex)
 #endif
 
         case IOLINK_OD_HANDLER_NONE:
-            /* 标准行恒带内建 handler，走到值核心的只可能是应用表项。 */
+            /* 标准行恒带内建 handler，走到值核心的只可能是应用表项；表被
+             * 破坏时（标准行缺 handler）显式报错，不解引用空指针。 */
+            if (view.app == NULL) {
+                isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+                return;
+            }
             isdu_serve_od_value(ctx, view.app);
             return;
 
