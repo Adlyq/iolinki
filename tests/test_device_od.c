@@ -481,7 +481,7 @@ static void test_scalar_be_and_length_errors(void** state)
     static iolink_device_app_t app = {.self = NULL, .time_us = iolink_test_time_us};
     iolink_test_device_t dev;
     uint8_t buf[8] = {0U};
-    uint8_t narrow[1] = {0U};
+    uint8_t narrow[4] = {0U};
     iolink_result_t result;
 
     reset_state();
@@ -517,9 +517,14 @@ static void test_scalar_be_and_length_errors(void** state)
                      0);
     assert_int_equal(g_state.u32, 0xDEADBEEFU);
 
-    /* 输出容量小于线长 / 输出指针缺失：显式失败，不写超容量。 */
-    assert_int_equal(iolink_device_od_read(&dev.ctx, APP_U16_IDX, 0U, narrow, sizeof(narrow)).code,
+    /* 输出容量小于线长 / 输出指针缺失：显式失败，不写超容量。独立哨兵缓冲
+     * 证明库没有先复制一部分再报错。 */
+    (void) memset(narrow, 0xA5, sizeof(narrow));
+    assert_int_equal(iolink_device_od_read(&dev.ctx, APP_U16_IDX, 0U, narrow, 1U).code,
                      IOLINK_RESULT_INVALID);
+    for (size_t i = 0U; i < sizeof(narrow); i++) {
+        assert_int_equal(narrow[i], 0xA5U);
+    }
     assert_int_equal(iolink_device_od_read(&dev.ctx, APP_U16_IDX, 0U, TEST_NULL(uint8_t*), 2U).code,
                      IOLINK_RESULT_INVALID);
 
@@ -599,8 +604,13 @@ static void test_bool_and_bytes_bounds(void** state)
     assert_int_equal(result.code, 0);
     assert_int_equal(result.len, 4U);
     assert_memory_equal(buf, four, sizeof(four));
-    assert_int_equal(iolink_device_od_read(&dev.ctx, APP_BYTES_IDX, 0U, buf, 3U).code,
+    uint8_t tight[3];
+    (void) memset(tight, 0x6D, sizeof(tight));
+    assert_int_equal(iolink_device_od_read(&dev.ctx, APP_BYTES_IDX, 0U, tight, sizeof(tight)).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    for (size_t i = 0U; i < sizeof(tight); i++) {
+        assert_int_equal(tight[i], 0x6DU);
+    }
 
     /* 零长度写：data 在接口上可为 NULL，长度 0 的合法空串成功且长度为 0。 */
     result = iolink_device_od_write(&dev.ctx, APP_BYTES_IDX, 0U, TEST_NULL(const uint8_t*), 0U);

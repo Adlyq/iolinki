@@ -418,12 +418,18 @@ static void test_od_value_layer_edges(void** state)
     const iolink_od_entry_t* scalar = &k_single_entry[0];
     const iolink_od_entry_t* octet = &k_octet_entry[0];
 
-    /* default：空参数、块默认值拷贝与容量不足。 */
+    /* default：空参数、块默认值拷贝与容量不足。容量不足用独立哨兵缓冲，
+     * 并断言库没有先复制一部分再报错。 */
+    uint8_t short_out[8];
+    (void) memset(short_out, 0xA5, sizeof(short_out));
     assert_int_equal(iolink_od_default(TEST_NULL(const iolink_od_entry_t*), buf, sizeof(buf)).code,
                      IOLINK_RESULT_INVALID);
     assert_int_equal(iolink_od_default(octet, buf, sizeof(buf)).len, 4);
     assert_memory_equal(buf, k_block_default, sizeof(k_block_default));
-    assert_int_equal(iolink_od_default(octet, buf, 3U).code, IOLINK_RESULT_INVALID);
+    assert_int_equal(iolink_od_default(octet, short_out, 3U).code, IOLINK_RESULT_INVALID);
+    for (size_t i = 0U; i < sizeof(short_out); i++) {
+        assert_int_equal(short_out[i], 0xA5U);
+    }
 
     /* read_value：空参数、缺应用表、缺 read、后端失败、线长不符、超出容量。 */
     iolink_app_t* no_cell = (iolink_app_t * IOLINK_NULLABLE) NULL;
@@ -443,8 +449,14 @@ static void test_od_value_layer_edges(void** state)
     assert_int_equal(
         iolink_od_read_value(&handler_ctx, &k_no_read_entry[0], 0U, buf, sizeof(buf)).code,
         IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
-    assert_int_equal(iolink_od_read_value(&handler_ctx, scalar, 0U, buf, 1U).code,
+    /* 标量线长 2 > 容量 1：独立哨兵缓冲必须整体保持原值。 */
+    uint8_t narrow[4];
+    (void) memset(narrow, 0x5A, sizeof(narrow));
+    assert_int_equal(iolink_od_read_value(&handler_ctx, scalar, 0U, narrow, 1U).code,
                      IOLINK_RESULT_INVALID);
+    for (size_t i = 0U; i < sizeof(narrow); i++) {
+        assert_int_equal(narrow[i], 0x5AU);
+    }
 
     iolink_od_entry_t failing_entry = k_single_entry[0];
     failing_entry.u.handler.read = failing_read;
@@ -458,8 +470,15 @@ static void test_od_value_layer_edges(void** state)
 
     iolink_od_entry_t long_entry = k_octet_entry[0];
     long_entry.u.handler.read = long_read;
-    assert_int_equal(iolink_od_read_value(&handler_ctx, &long_entry, 0U, buf, 4U).code,
-                     IOLINK_RESULT_INVALID);
+    /* 后端声明的长度 cap+1 超过容量：拒绝，且没有字节落进哨兵缓冲。 */
+    uint8_t over_len[4];
+    (void) memset(over_len, 0x3C, sizeof(over_len));
+    assert_int_equal(
+        iolink_od_read_value(&handler_ctx, &long_entry, 0U, over_len, sizeof(over_len)).code,
+        IOLINK_RESULT_INVALID);
+    for (size_t i = 0U; i < sizeof(over_len); i++) {
+        assert_int_equal(over_len[i], 0x3CU);
+    }
 
     /* write_value：空参数、TRIGGER 无钩子、无 app、写后钩子。 */
     assert_int_equal(iolink_od_write_value(TEST_NULL(iolink_od_ctx_t*), scalar, 0U, &one, 1U).code,
@@ -1144,8 +1163,13 @@ static void test_od_storage_backend_edges(void** state)
     assert_int_equal(full.code, 0);
     assert_int_equal(full.len, 4U);
     assert_memory_equal(out, block, sizeof(block));
-    assert_int_equal(iolink_od_read_value(&ctx, &entries[2], 0U, out, 2U).code,
+    uint8_t tight[2];
+    (void) memset(tight, 0x6D, sizeof(tight));
+    assert_int_equal(iolink_od_read_value(&ctx, &entries[2], 0U, tight, sizeof(tight)).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    for (size_t i = 0U; i < sizeof(tight); i++) {
+        assert_int_equal(tight[i], 0x6DU);
+    }
 
     /* 输入超过 capacity 或 block_len：写入与恢复都不越过缓冲。 */
     const uint8_t too_long[5] = {0x11U, 0x22U, 0x33U, 0x44U, 0x55U};
