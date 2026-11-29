@@ -604,7 +604,14 @@ iolink_result_t iolink_od_check_value(const iolink_od_entry_t* entry,
 
     if (entry->datatype != (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
         uint32_t ignored = 0U;
-        const iolink_result_t decoded = iolink_od_decode(entry, data, len, &ignored);
+        iolink_result_t decoded;
+
+        if (data == NULL) {
+            /* 标量解码要求非空缓冲，即使长度为 0；这里显式给出与 decode
+               对 NULL 相同的错误，避免把可空的入参传进非空契约。 */
+            return iolink_result_error(IOLINK_RESULT_INVALID);
+        }
+        decoded = iolink_od_decode(entry, data, len, &ignored);
         if (!iolink_result_succeeded(decoded)) {
             return decoded;
         }
