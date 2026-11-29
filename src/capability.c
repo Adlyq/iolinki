@@ -184,12 +184,16 @@ iolink_caps_t iolink_caps_resolve(const iolink_phy_api_t* IOLINK_NULLABLE phy,
         }
 #endif
 
+#if IOLINK_FEATURE_SIO
+        /* 唤醒检测与 SIO 推挽只属于带 SIO 路径的档位：0 档删掉了整条
+         * SIO 进入/返回路径，这两位不得对外置位。 */
         if (phy->detect_wakeup != NULL) {
             caps |= IOLINK_CAP_WAKEUP;
         }
         if (phy->set_cq_line != NULL) {
             caps |= IOLINK_CAP_SIO_CQ;
         }
+#endif
         if (phy->request_service != NULL) {
             caps |= IOLINK_CAP_REQUEST_SERVICE;
         }

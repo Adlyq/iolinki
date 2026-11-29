@@ -427,6 +427,16 @@ iolink_test(NAME test_isdu_stage SOURCES test_isdu_stage.c
     INCLUDES ${CMAKE_SOURCE_DIR}/src
     CMOCKA NO_HELPERS)
 iolink_test(NAME test_sio_fallback SOURCES test_sio_fallback.c CMOCKA)
+# 纯 SDCI 档（IOLINK_FEATURE_SIO=0）：SIO 进入路径、唤醒检测与
+# T_WU/T_DSIO/T_FBD 被编译删除，FALLBACK 只保留 Type-0 的 CKS 应答。
+# 合同由独立构建的 fixture 固定，而不是只做预处理探针。
+add_library(iolink_no_sio_fixture STATIC ${IOLINK_SOURCES})
+target_include_directories(iolink_no_sio_fixture PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(iolink_no_sio_fixture PUBLIC IOLINK_FEATURE_SIO=0)
+iolink_test(NAME test_sio_trim
+    SOURCES test_sio_trim.c
+    LIBS iolink_no_sio_fixture
+    CMOCKA)
 iolink_test(NAME test_master_lost SOURCES test_master_lost.c CMOCKA)
 
 # Specification-table and identification coverage (IO-Link V1.1.5)

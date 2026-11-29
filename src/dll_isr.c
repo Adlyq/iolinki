@@ -632,18 +632,26 @@ static bool dll_isr_plan_action(iolink_dll_shared_t* ctx, const iolink_reply_pla
             return true;
         case IOLINK_REPLY_ACT_ENTER_PREOPERATE:
             dll_set_state_shared(ctx, IOLINK_DLL_STATE_PREOPERATE);
+#if IOLINK_FEATURE_SIO
+            /* 有效报文取消 T_DSIO（Table 47 T10 只约束首帧前）。纯 SDCI
+             * 档没有 T_DSIO，标志与主泵消费侧必须同时消失，否则
+             * pump_has_work() 会永远看到一次未消费的交接。 */
             ctx->i_isr_dsio_clear = 1U;
+#endif
             return true;
         case IOLINK_REPLY_ACT_RESET_STARTUP:
             dll_set_state_shared(ctx, IOLINK_DLL_STATE_STARTUP);
             return true;
         case IOLINK_REPLY_ACT_MASTER_COMMAND:
             if (cmd == IOLINK_CMD_FALLBACK) {
+#if IOLINK_FEATURE_SIO
                 /* T_FBD 的 64 位截止时间归主泵所有：只递请求。 */
                 if (dll_phy_has_wakeup(ctx)) {
                     ctx->i_isr_fallback_pending = 1U;
                     dll_set_state_shared(ctx, IOLINK_DLL_STATE_FALLBACK);
                 }
+#endif
+                /* 纯 SDCI 档没有 SIO 可回退：应答按计划发出，状态不变。 */
                 return true;
             }
             return dll_apply_master_command(ctx, cmd);

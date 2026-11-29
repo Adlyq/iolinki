@@ -99,13 +99,17 @@ static bool pump_timer_participates(iolink_timer_id_t id)
     switch (id) {
         case IOLINK_TIMER_MASTER_LOST:
         case IOLINK_TIMER_IDLE:
-        case IOLINK_TIMER_T_DSIO:
-        case IOLINK_TIMER_T_FBD:
         case IOLINK_TIMER_T_BYTE:
             return true; /* DEADLINE 类：有到期动作 */
         case IOLINK_TIMER_T_PD:
+            return true; /* WINDOW 类，但拦住邮箱推进 */
+#if IOLINK_FEATURE_SIO
+        case IOLINK_TIMER_T_DSIO:
+        case IOLINK_TIMER_T_FBD:
+            return true; /* DEADLINE 类：有到期动作 */
         case IOLINK_TIMER_T_WU:
             return true; /* WINDOW 类，但拦住邮箱推进 */
+#endif
         case IOLINK_TIMER_T_REN:
         case IOLINK_TIMER_T_CYCLE:
         case IOLINK_TIMER_T_A:
@@ -144,7 +148,9 @@ static bool pump_has_work(iolink_device_ctx_t* ctx)
     }
     /* 5. 一次性交接未消费。 */
     if ((dll->shared.i_isr_master_activity != 0U) || (dll->shared.i_isr_cycle_served != 0U) ||
+#if IOLINK_FEATURE_SIO
         (dll->shared.i_isr_dsio_clear != 0U) || (dll->shared.i_isr_fallback_pending != 0U) ||
+#endif
         (dll->shared.b_fallback_clear_request != 0U) || (dll->shared.i_isr_startup_pending != 0U) ||
         (dll->shared.b_isdu_restart_pending != 0U) ||
         (dll->shared.i_isr_device_startup_requested != 0U)) {
@@ -209,6 +215,7 @@ uint32_t device_pump_delay_ms(iolink_device_ctx_t* ctx)
                 return (rel <= 0) ? IOLINK_PUMP_NOW : pump_us_to_ms_ceil((uint64_t) rel);
             }
             break;
+#if IOLINK_FEATURE_SIO
         case IOLINK_DLL_BLOCK_T_WU:
             if (dll_timer_armed(dll, IOLINK_TIMER_T_WU)) {
                 const int64_t rel = (int64_t) (dll_timer_deadline(dll, IOLINK_TIMER_T_WU) - now_us);
@@ -223,6 +230,7 @@ uint32_t device_pump_delay_ms(iolink_device_ctx_t* ctx)
                 return (rel <= 0) ? IOLINK_PUMP_NOW : pump_us_to_ms_ceil((uint64_t) rel);
             }
             return IOLINK_PUMP_FOREVER;
+#endif
         case IOLINK_DLL_BLOCK_UNINIT:
             return IOLINK_PUMP_FOREVER;
         case IOLINK_DLL_BLOCK_NONE:

@@ -301,12 +301,14 @@ void dll_handle_fallback_command(iolink_dll_main_t* ctx)
     /* 没有唤醒检测器时，PHY 无法再次离开 SIO，因此
      * 不支持 FALLBACK 转换：应答该 Type-0 写而不改变
      * DL 模式。 */
+#if IOLINK_FEATURE_SIO
     if (dll_phy_has_wakeup(&ctx->shared)) {
         const uint32_t t_fbd_ms = dll_arm_t_fbd(ctx);
         IOLINK_LOG_WARN(&ctx->shared.c_log, "fallback command: SIO in %lu ms",
                         (unsigned long) t_fbd_ms);
         dll_set_state(ctx, IOLINK_DLL_STATE_FALLBACK);
     }
+#endif
 
     uint8_t resp[1];
     resp[0] = 0x00U;

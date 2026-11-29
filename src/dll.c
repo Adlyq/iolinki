@@ -266,6 +266,7 @@ const iolink_timer_contract_t* iolink_dll_timer_contract(uint8_t* IOLINK_NULLABL
     return g_timer_contract;
 }
 
+#if IOLINK_FEATURE_SIO
 /**
  * @brief 装载 T_FBD 截止时间（Table 47 T8/T9 + Table 43）。
  *
@@ -290,6 +291,7 @@ uint32_t dll_arm_t_fbd(iolink_dll_main_t* ctx)
                   dll_abs_deadline_us(dll_us_to_ms(dll_time_us(&ctx->shared)), t_fbd_ms));
     return t_fbd_ms;
 }
+#endif /* IOLINK_FEATURE_SIO */
 
 /* -------------------------------------------------------------------------
  * 状态转换与回调
@@ -555,6 +557,7 @@ int iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_
 
     ctx->t_byte_limit_us = dll_get_t_byte_limit_us(ctx);
 
+#if IOLINK_FEATURE_SIO
     /*
      * 初始线路模式取决于 PHY 能否观测到电气
      * C/Q 唤醒脉冲：
@@ -575,6 +578,11 @@ int iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_
     else {
         iolink_dll_set_sdci_mode(ctx);
     }
+#else
+    /* 纯 SDCI 档（IOLINK_FEATURE_SIO == 0）：没有 SIO 进入路径，链路从
+     * SDCI 开始，也不再依赖 PHY 是否上报唤醒。 */
+    iolink_dll_set_sdci_mode(ctx);
+#endif
     /* 初始状态（STARTUP）的计划：第一个应答由 ISR 提前给出。 */
     (void) iolink_dll_publish_reply_plans(ctx);
     return IOLINK_DLL_INIT_OK;
@@ -657,6 +665,7 @@ static void dll_apply_isr_consumed_frame(iolink_dll_main_t* ctx)
  */
 static void dll_apply_isr_deadline_requests(iolink_dll_main_t* ctx)
 {
+#if IOLINK_FEATURE_SIO
     if (ctx->shared.i_isr_fallback_pending != 0U) {
         ctx->shared.i_isr_fallback_pending = 0U;
         /* 仅在 DL 模式仍为 FALLBACK 时设置：后续命令可能
@@ -669,17 +678,22 @@ static void dll_apply_isr_deadline_requests(iolink_dll_main_t* ctx)
             (void) dll_arm_t_fbd(ctx);
         }
     }
+#endif
     if (ctx->shared.b_fallback_clear_request != 0U) {
         ctx->shared.b_fallback_clear_request = 0U;
+#if IOLINK_FEATURE_SIO
         /* 已应用非 FALLBACK 的命令：丢弃任何待处理的 T_FBD。 */
         if (dll_state_load(&ctx->shared) != IOLINK_DLL_STATE_FALLBACK) {
             dll_timer_cancel(ctx, IOLINK_TIMER_T_FBD);
         }
+#endif
     }
+#if IOLINK_FEATURE_SIO
     if (ctx->shared.i_isr_dsio_clear != 0U) {
         ctx->shared.i_isr_dsio_clear = 0U;
         dll_timer_cancel(ctx, IOLINK_TIMER_T_DSIO);
     }
+#endif
     if (ctx->shared.i_isr_cycle_served != 0U) {
         /* ISR 完全服务了一个 MasterCycle：计数归主上下文（ISR 只置标志），
          * 一个泵周期最多推进一次。
@@ -849,6 +863,7 @@ static void dll_timer_expire_idle(iolink_dll_main_t* ctx)
     ctx->shared.b_last_activity_ms = dll_time_ms(&ctx->shared);
 }
 
+#if IOLINK_FEATURE_SIO
 /**
  * @brief Table 47 T10：唤醒后在 T_DSIO 内没有有效报文会使
  * 设备返回 SIO。仅在仍等待第一条报文时适用。
@@ -886,6 +901,7 @@ static void dll_timer_expire_fbd(iolink_dll_main_t* ctx)
     dll_set_state(ctx, IOLINK_DLL_STATE_STARTUP);
     ctx->frame_index = 0U;
 }
+#endif /* IOLINK_FEATURE_SIO */
 
 /**
  * @brief 强制执行 t_PD 保护窗口。
@@ -906,6 +922,7 @@ static bool dll_check_t_pd(iolink_dll_main_t* ctx)
     return true;
 }
 
+#if IOLINK_FEATURE_SIO
 /**
  * @brief SIO：检测 C/Q 唤醒并启动通信窗口。
  *
@@ -937,6 +954,7 @@ static bool dll_handle_sio_wakeup(iolink_dll_main_t* ctx)
     }
     return true;
 }
+#endif /* IOLINK_FEATURE_SIO */
 
 /** @brief ST Timer A：帧内字节间隙会中止该帧并重新监听。 */
 static void dll_timer_sync_t_byte(iolink_dll_main_t* ctx)
@@ -974,6 +992,7 @@ static void dll_timer_expire_t_byte(iolink_dll_main_t* ctx)
     ctx->frame_index = 0U;
 }
 
+#if IOLINK_FEATURE_SIO
 /** @brief T_WU：在唤醒窗口内继续等待第一条报文。 */
 static bool dll_wakeup_window_active(iolink_dll_main_t* ctx)
 {
@@ -983,6 +1002,7 @@ static bool dll_wakeup_window_active(iolink_dll_main_t* ctx)
     }
     return false;
 }
+#endif /* IOLINK_FEATURE_SIO */
 
 /**
  * @brief 将 ISR 发布的帧移入主上下文并分发。
@@ -1057,12 +1077,14 @@ static void dll_timers_dispatch(iolink_dll_main_t* ctx, uint8_t phase)
             case IOLINK_TIMER_IDLE:
                 dll_timer_expire_idle(ctx);
                 break;
+#if IOLINK_FEATURE_SIO
             case IOLINK_TIMER_T_DSIO:
                 dll_timer_expire_dsio(ctx);
                 break;
             case IOLINK_TIMER_T_FBD:
                 dll_timer_expire_fbd(ctx);
                 break;
+#endif
             case IOLINK_TIMER_T_BYTE:
                 dll_timer_expire_t_byte(ctx);
                 break;
@@ -1163,15 +1185,19 @@ static void dll_process_body(iolink_dll_main_t* ctx)
         ctx->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_T_PD;
         return;
     }
+#if IOLINK_FEATURE_SIO
     if (dll_handle_sio_wakeup(ctx)) {
         ctx->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_SIO;
         return;
     }
+#endif
     dll_timers_dispatch(ctx, 1U);
+#if IOLINK_FEATURE_SIO
     if (dll_wakeup_window_active(ctx)) {
         ctx->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_T_WU;
         return;
     }
+#endif
 
     dll_consume_isr_mailbox(ctx);
 }

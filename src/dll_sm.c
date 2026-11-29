@@ -272,10 +272,12 @@ bool dll_handle_valid_frame(iolink_dll_main_t* ctx)
     const iolink_dll_sm_cell_t* cell = &g_dll_sm[(uint8_t) state][(uint8_t) event];
     if (cell->enter_state != DLL_SM_STATE_KEEP) {
         dll_set_state(ctx, (iolink_dll_state_t) cell->enter_state);
+#if IOLINK_FEATURE_SIO
         if (cell->enter_state == (uint8_t) IOLINK_DLL_STATE_PREOPERATE) {
             /* 有效报文取消 T_DSIO（Table 47 T10 只约束首帧前）。 */
             dll_timer_cancel(ctx, IOLINK_TIMER_T_DSIO);
         }
+#endif
     }
     return cell->action(ctx);
 }

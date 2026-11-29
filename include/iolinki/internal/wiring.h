@@ -52,8 +52,10 @@ typedef enum
     IOLINK_DLL_BLOCK_UNINIT = 4 /**< 上下文未绑定 PHY */
 } iolink_dll_block_t;
 
+#if IOLINK_FEATURE_SIO
 /** @brief 切换到 SIO 模式（协议状态机）。 */
 int iolink_dll_set_sio_mode(iolink_dll_main_t* ctx);
+#endif
 /** @brief 切换到 SDCI 模式（协议状态机）。 */
 int iolink_dll_set_sdci_mode(iolink_dll_main_t* ctx);
 

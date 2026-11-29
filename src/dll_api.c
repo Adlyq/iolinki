@@ -87,6 +87,7 @@ void iolink_dll_get_pd_length(const iolink_dll_main_t* ctx, uint8_t* IOLINK_NULL
     if (pd_out_len) *pd_out_len = ctx->shared.c_pd_out_len_current;
 }
 
+#if IOLINK_FEATURE_SIO
 int iolink_dll_set_sio_mode(iolink_dll_main_t* ctx)
 {
     if (ctx == NULL) return -1;
@@ -112,6 +113,7 @@ int iolink_dll_set_sio_mode(iolink_dll_main_t* ctx)
     IOLINK_CRITICAL_EXIT(crit);
     return 0;
 }
+#endif /* IOLINK_FEATURE_SIO */
 
 int iolink_dll_set_sdci_mode(iolink_dll_main_t* ctx)
 {

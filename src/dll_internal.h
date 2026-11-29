@@ -36,8 +36,10 @@
 
 void dll_set_state(iolink_dll_main_t* ctx, iolink_dll_state_t new_state);
 
+#if IOLINK_FEATURE_SIO
 /** @brief 装载 T_FBD 截止时间（FALLBACK 的两条入口共用的唯一实现）。 */
 uint32_t dll_arm_t_fbd(iolink_dll_main_t* ctx);
+#endif
 
 /** @brief 补做数据 ISR 单独完成的状态迁移对应的主上下文副作用。 */
 void dll_sync_isr_state_side_effects(iolink_dll_main_t* ctx);
