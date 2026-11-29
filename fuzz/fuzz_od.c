@@ -85,7 +85,29 @@ static const iolink_od_entry_t k_entries[] = {
         .backend = IOLINK_OD_BACKEND_STORAGE,
         .u.storage = {.value = g_block, .str_len = &g_block_len},
         .block_len = sizeof(g_block),
+        .capacity = sizeof(g_block),
         .name = "fuzz.block",
+    },
+};
+
+/* Deliberately invalid capacity declaration: the protocol limit is larger than
+ * the real buffer, so a non-empty write must be rejected instead of reaching
+ * the copy. Kept out of the legal table so the legal entries stay writable. */
+static const iolink_od_entry_t k_bad_capacity_entry[] = {
+    {
+        .index = 0x0043U,
+        .subindex = 0U,
+        .max_subindex = 0U,
+        .datatype = IOLINK_OD_DT_OCTET_STRING,
+        .access = IOLINK_OD_ACCESS_RW,
+        .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+        .storage = IOLINK_OD_STORAGE_VOLATILE,
+        .handler = IOLINK_OD_HANDLER_NONE,
+        .backend = IOLINK_OD_BACKEND_STORAGE,
+        .u.storage = {.value = g_block, .str_len = &g_block_len},
+        .block_len = sizeof(g_block),
+        .capacity = 2U,
+        .name = "fuzz.bad-capacity",
     },
 };
 
@@ -182,9 +204,45 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 
     iolink_app_t* cell = NULL;
     iolink_od_ctx_t ctx = {.app = &k_app, .self_ref = &cell};
-    (void) iolink_od_read_value(&ctx, entry, subindex, out, sizeof(out));
-    (void) iolink_od_write_value(&ctx, entry, subindex, value, len);
+    const iolink_result_t written = iolink_od_write_value(&ctx, entry, subindex, value, len);
+
+    if (iolink_result_succeeded(written)) {
+        /* A successful write must be observable through the read path: the copy
+         * is only reachable when the entry declares a real capacity. */
+        uint8_t echo[FUZZ_MAX_OUT];
+        const iolink_result_t read_back =
+            iolink_od_read_value(&ctx, entry, subindex, echo, sizeof(echo));
+
+        if (!iolink_result_succeeded(read_back)) {
+            abort();
+        }
+        if (entry == &k_entries[2]) {
+            if (read_back.len != len) {
+                abort();
+            }
+            if ((len > 0U) && (memcmp(echo, value, len) != 0)) {
+                abort();
+            }
+            if (g_block_len != len) {
+                abort();
+            }
+        }
+    }
+
     (void) iolink_od_restore_value(&ctx, entry, subindex, value, len);
+
+    /* 非法容量声明：非空输入必须被拒绝，且不更新长度元数据。 */
+    iolink_od_ctx_t bad_ctx = {.app = &k_app, .self_ref = &cell};
+    g_block_len = 0U;
+    const iolink_result_t bad_written =
+        iolink_od_write_value(&bad_ctx, &k_bad_capacity_entry[0], subindex, value, len);
+
+    if ((len > k_bad_capacity_entry[0].capacity) && iolink_result_succeeded(bad_written)) {
+        abort();
+    }
+    if ((len > k_bad_capacity_entry[0].capacity) && (g_block_len != 0U)) {
+        abort();
+    }
 
     if (g_block_len > sizeof(g_block)) {
         /* The OctetString length variable must never leave its buffer. */

@@ -415,7 +415,7 @@ static void test_bool_bounds(void** state)
 static void test_bytes_capacity_bounds(void** state)
 {
     (void) state;
-    static uint8_t buffer[4];
+    static uint8_t buffer[8];
     static uint8_t length;
     const iolink_od_entry_t no_capacity = {.index = 0x0114U,
                                            .datatype = IOLINK_OD_DT_OCTET_STRING,
@@ -428,18 +428,46 @@ static void test_bytes_capacity_bounds(void** state)
                                            .block_len = 4U,
                                            .name = "NoCapacity"};
     iolink_od_entry_t block_over_capacity = no_capacity;
-    iolink_od_entry_t initial_len_over = no_capacity;
+    /* 初始长度只越过 capacity（无协议上限），与下面的"只越过 block_len"分开。 */
+    iolink_od_entry_t initial_len_over_capacity = no_capacity;
+    /* 初始长度只越过 block_len：物理缓冲与声明容量都够 5 字节。 */
+    iolink_od_entry_t initial_len_over_block = no_capacity;
 
     block_over_capacity.capacity = 2U;
-    initial_len_over.capacity = sizeof(buffer);
+    /* 只读且不声明协议上限，容量 4 < 初始长度 5：只有容量这一条越界。 */
+    initial_len_over_capacity.access = IOLINK_OD_ACCESS_RO;
+    initial_len_over_capacity.block_len = 0U;
+    initial_len_over_capacity.capacity = 4U;
+    initial_len_over_block.block_len = 4U;
+    initial_len_over_block.capacity = sizeof(buffer);
     length = 5U;
 
     assert_int_equal(validate_one(&no_capacity), OD_VALIDATE_ERR_CAPACITY);
     assert_int_equal(validate_one(&block_over_capacity), OD_VALIDATE_ERR_CAPACITY);
-    assert_int_equal(validate_one(&initial_len_over), OD_VALIDATE_ERR_INITIAL_LEN);
+    assert_int_equal(validate_one(&initial_len_over_capacity), OD_VALIDATE_ERR_INITIAL_LEN);
+    assert_int_equal(validate_one(&initial_len_over_block), OD_VALIDATE_ERR_INITIAL_LEN);
 
-    length = 0U;
-    assert_int_equal(validate_one(&initial_len_over), OD_VALIDATE_OK);
+    length = 4U;
+    assert_int_equal(validate_one(&initial_len_over_capacity), OD_VALIDATE_OK);
+    assert_int_equal(validate_one(&initial_len_over_block), OD_VALIDATE_OK);
+}
+
+/* 非法 access：未知位、只读带锁、HANDLER 携带方向位都按 ACCESS_BITS 拒绝。 */
+static void test_access_bits(void** state)
+{
+    (void) state;
+    iolink_od_entry_t storage_unknown = k_valid_table[IDX_SCALAR];
+    iolink_od_entry_t storage_ro_locked = k_valid_table[IDX_SCALAR];
+    iolink_od_entry_t handler_direction = k_valid_table[IDX_HANDLER];
+
+    storage_unknown.access = (uint8_t) (IOLINK_OD_ACCESS_RW | 0x08U);
+    assert_int_equal(validate_one(&storage_unknown), OD_VALIDATE_ERR_ACCESS_BITS);
+
+    storage_ro_locked.access = (uint8_t) (IOLINK_OD_ACCESS_RO | IOLINK_OD_ACCESS_LOCK_PARAM);
+    assert_int_equal(validate_one(&storage_ro_locked), OD_VALIDATE_ERR_LOCK_BITS);
+
+    handler_direction.access = (uint8_t) (IOLINK_OD_ACCESS_LOCK_PARAM | IOLINK_OD_ACCESS_WRITE);
+    assert_int_equal(validate_one(&handler_direction), OD_VALIDATE_ERR_ACCESS_BITS);
 }
 
 /* 保留索引与 DS 多子索引：应用表不接受的声明必须在自检里报明确原因。 */
@@ -514,6 +542,7 @@ int main(void)
         cmocka_unit_test(test_trigger_rejects_write_and_missing_action),
         cmocka_unit_test(test_bool_bounds),
         cmocka_unit_test(test_bytes_capacity_bounds),
+        cmocka_unit_test(test_access_bits),
         cmocka_unit_test(test_reserved_and_ds_subindex),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

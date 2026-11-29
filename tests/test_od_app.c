@@ -1192,6 +1192,63 @@ static void test_od_storage_backend_edges(void** state)
                      IOLINK_RESULT_INVALID);
 }
 
+/* --- 容量上限与协议上限各自独立生效 -------------------------------- */
+
+/** @brief 当前长度分别只越过 capacity 或只越过 block_len 时都显式失败。 */
+static void test_od_bytes_capacity_and_block_len_are_independent(void** state)
+{
+    (void) state;
+    static uint8_t roomy[8] = {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U};
+    static uint8_t over_capacity_len = 5U;
+    static uint8_t over_block_len_len = 5U;
+    static const iolink_od_entry_t entries[] = {
+        /* 只读、无协议上限，物理缓冲够大，但声明容量 4 < 当前长度 5。 */
+        {.index = 0x0224U,
+         .datatype = IOLINK_OD_DT_OCTET_STRING,
+         .access = IOLINK_OD_ACCESS_RO,
+         .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+         .storage = IOLINK_OD_STORAGE_VOLATILE,
+         .handler = IOLINK_OD_HANDLER_NONE,
+         .backend = IOLINK_OD_BACKEND_STORAGE,
+         .u.storage = {.value = roomy, .str_len = &over_capacity_len},
+         .block_len = 0U,
+         .capacity = 4U,
+         .name = "OverCapacityOnly"},
+        /* 容量 8 够大，但协议上限 4 < 当前长度 5。 */
+        {.index = 0x0225U,
+         .datatype = IOLINK_OD_DT_OCTET_STRING,
+         .access = IOLINK_OD_ACCESS_RW,
+         .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+         .storage = IOLINK_OD_STORAGE_VOLATILE,
+         .handler = IOLINK_OD_HANDLER_NONE,
+         .backend = IOLINK_OD_BACKEND_STORAGE,
+         .u.storage = {.value = roomy, .str_len = &over_block_len_len},
+         .block_len = 4U,
+         .capacity = sizeof(roomy),
+         .name = "OverBlockLenOnly"},
+    };
+    iolink_od_app_t app = {.entries = entries, .count = 2U};
+    iolink_app_t* cell = NULL;
+    iolink_od_ctx_t ctx = {.app = &app, .self_ref = &cell};
+    uint8_t out[8];
+
+    (void) memset(out, 0xA5, sizeof(out));
+    assert_int_equal(iolink_od_read_value(&ctx, &entries[0], 0U, out, sizeof(out)).code,
+                     IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    for (size_t i = 0U; i < sizeof(out); i++) {
+        assert_int_equal(out[i], 0xA5U);
+    }
+    assert_int_equal(over_capacity_len, 5U);
+
+    (void) memset(out, 0xA5, sizeof(out));
+    assert_int_equal(iolink_od_read_value(&ctx, &entries[1], 0U, out, sizeof(out)).code,
+                     IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    for (size_t i = 0U; i < sizeof(out); i++) {
+        assert_int_equal(out[i], 0xA5U);
+    }
+    assert_int_equal(over_block_len_len, 5U);
+}
+
 /* --- 五构造器的字段契约 ------------------------------------------------ */
 
 static uint8_t g_field_u8 = 0x11U;
@@ -1277,6 +1334,60 @@ static void test_od_constructor_fields(void** state)
     assert_ptr_equal(entries[5].u.handler.write, single_write);
     assert_ptr_equal(entries[5].validate, accepting_write_validate);
     assert_ptr_equal(entries[5].on_change, counting_change);
+}
+
+/* --- HANDLER 字节串：锁策略、callbacks、独立协议上限 ------------------- */
+
+static uint8_t g_handler_bytes[6];
+
+static iolink_result_t handler_bytes_read(iolink_app_t* IOLINK_NULLABLE self,
+                                          const iolink_od_entry_t* entry, uint8_t* out, size_t cap)
+{
+    (void) self;
+    (void) entry;
+    if (cap < 1U) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+    out[0] = g_handler_bytes[0];
+    return iolink_result_ok(1U);
+}
+
+static iolink_result_t handler_bytes_write(iolink_app_t* IOLINK_NULLABLE self,
+                                           const iolink_od_entry_t* entry, uint8_t subindex,
+                                           const uint8_t* data, size_t len)
+{
+    (void) self;
+    (void) entry;
+    (void) subindex;
+    if (len > sizeof(g_handler_bytes)) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+    (void) memcpy(g_handler_bytes, data, len);
+    return iolink_result_ok(0U);
+}
+
+static void test_od_handler_bytes_fields(void** state)
+{
+    (void) state;
+    static const iolink_od_entry_t entries[] = {
+        IOLINK_OD_HANDLER_BYTES(0x0306U, IOLINK_OD_ACCESS_LOCK_PARAM, IOLINK_OD_WRITE_VOLATILE,
+                                IOLINK_OD_STORAGE_VOLATILE, 5U, "FieldHandlerBytes",
+                                handler_bytes_read, handler_bytes_write, accepting_write_validate,
+                                counting_change),
+    };
+
+    assert_int_equal(entries[0].datatype, IOLINK_OD_DT_OCTET_STRING);
+    assert_int_equal(entries[0].backend, IOLINK_OD_BACKEND_HANDLER);
+    assert_int_equal(entries[0].access, IOLINK_OD_ACCESS_LOCK_PARAM);
+    assert_int_equal(entries[0].block_len, 5U);
+    assert_int_equal(entries[0].capacity, 0U);
+    assert_ptr_equal(entries[0].u.handler.read, handler_bytes_read);
+    assert_ptr_equal(entries[0].u.handler.write, handler_bytes_write);
+    assert_ptr_equal(entries[0].validate, accepting_write_validate);
+    assert_ptr_equal(entries[0].on_change, counting_change);
+    assert_int_equal(od_entry_access(&entries[0]),
+                     IOLINK_OD_ACCESS_LOCK_PARAM | IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE);
+    assert_string_equal(entries[0].name, "FieldHandlerBytes");
 }
 
 /* --- 应用表复位钩子（SystemCommand 0x82 / 0x83） ------------------------- */
@@ -1745,6 +1856,9 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_restore_value_paths, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_storage_backend_edges, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_constructor_fields, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_handler_bytes_fields, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_bytes_capacity_and_block_len_are_independent,
+                                        od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_index_domain_routing, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_device_specific_fallback, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_truncated_requests_never_execute, od_setup,
