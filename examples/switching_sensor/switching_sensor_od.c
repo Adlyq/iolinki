@@ -73,7 +73,6 @@ static iolink_result_t ss_od_read(iolink_app_t* IOLINK_NULLABLE self,
     uint32_t value = 0U;
 
     if (!switching_sensor_value_get((const switching_sensor_t*) self, entry->index, &value)) {
-        /* 0x0103 为只写对象。 */
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
     return iolink_od_encode(entry, value, out, cap);
@@ -99,23 +98,21 @@ static iolink_result_t ss_od_write(iolink_app_t* IOLINK_NULLABLE self,
 /* 4 个参数 = 4 行表项。值存放在运行期的 switching_sensor_t 实例里，
  * 因此使用逐表项函数指针（STORAGE 只能绑定静态地址的变量）。 */
 static const iolink_od_entry_t k_switching_sensor_od[] = {
-    IOLINK_OD_SCALAR_HANDLER_EX(SWITCHING_SENSOR_IDX_THRESHOLD, IOLINK_OD_DT_U16,
-                                IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
-                                SWITCHING_SENSOR_DEFAULT_THRESHOLD, "Switch-on threshold x100",
-                                ss_od_read, ss_od_write, ss_validate, NULL),
-    IOLINK_OD_SCALAR_HANDLER_EX(SWITCHING_SENSOR_IDX_HYSTERESIS, IOLINK_OD_DT_U16,
-                                IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
-                                SWITCHING_SENSOR_DEFAULT_HYSTERESIS, "Hysteresis x100", ss_od_read,
-                                ss_od_write, ss_validate, NULL),
-    IOLINK_OD_SCALAR_HANDLER(SWITCHING_SENSOR_IDX_INVERSION, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_RW,
+    IOLINK_OD_HANDLER_SCALAR(SWITCHING_SENSOR_IDX_THRESHOLD, IOLINK_OD_DT_U16, 0U,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
+                             SWITCHING_SENSOR_DEFAULT_THRESHOLD, "Switch-on threshold x100",
+                             ss_od_read, ss_od_write, ss_validate, NULL),
+    IOLINK_OD_HANDLER_SCALAR(SWITCHING_SENSOR_IDX_HYSTERESIS, IOLINK_OD_DT_U16, 0U,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
+                             SWITCHING_SENSOR_DEFAULT_HYSTERESIS, "Hysteresis x100", ss_od_read,
+                             ss_od_write, ss_validate, NULL),
+    IOLINK_OD_HANDLER_SCALAR(SWITCHING_SENSOR_IDX_INVERSION, IOLINK_OD_DT_U8, 0U,
                              IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
-                             "Invert switching output", ss_od_read, ss_od_write),
-    IOLINK_OD_SCALAR_HANDLER_EX(SWITCHING_SENSOR_IDX_TEACH, IOLINK_OD_DT_U8, IOLINK_OD_ACCESS_WO,
-                                IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U,
-                                "Teach current value: write 1", ss_od_read, ss_od_write,
-                                ss_teach_validate, ss_teach),
+                             "Invert switching output", ss_od_read, ss_od_write, NULL, NULL),
+    IOLINK_OD_HANDLER_SCALAR(SWITCHING_SENSOR_IDX_TEACH, IOLINK_OD_DT_U8, 0U,
+                             IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U,
+                             "Teach current value: write 1", NULL, NULL, ss_teach_validate,
+                             ss_teach),
 };
 
 #define SS_OD_COUNT (sizeof(k_switching_sensor_od) / sizeof(k_switching_sensor_od[0]))

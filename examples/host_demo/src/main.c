@@ -82,15 +82,18 @@ static void host_tags_init(void)
     static const char default_tag[] = "DefaultTag";
     (void) memcpy(g_tags[0], default_tag, sizeof(default_tag) - 1U);
     g_tag_len[0] = (uint8_t) (sizeof(default_tag) - 1U);
-    g_tag_entries[0] = (iolink_od_entry_t) IOLINK_OD_BYTES_STORAGE(
-        IOLINK_IDX_APPLICATION_TAG, IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_DS, 32U, "ApplicationSpecificTag", g_tags[0], &g_tag_len[0]);
-    g_tag_entries[1] = (iolink_od_entry_t) IOLINK_OD_BYTES_STORAGE(
-        IOLINK_IDX_FUNCTION_TAG, IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_DS, 32U, "FunctionTag", g_tags[1], &g_tag_len[1]);
-    g_tag_entries[2] = (iolink_od_entry_t) IOLINK_OD_BYTES_STORAGE(
-        IOLINK_IDX_LOCATION_TAG, IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_DS, 32U, "LocationTag", g_tags[2], &g_tag_len[2]);
+    g_tag_entries[0] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
+        IOLINK_IDX_APPLICATION_TAG, g_tags[0], sizeof(g_tags[0]), &g_tag_len[0],
+        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U,
+        "ApplicationSpecificTag", NULL, NULL);
+    g_tag_entries[1] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
+        IOLINK_IDX_FUNCTION_TAG, g_tags[1], sizeof(g_tags[1]), &g_tag_len[1],
+        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "FunctionTag",
+        NULL, NULL);
+    g_tag_entries[2] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
+        IOLINK_IDX_LOCATION_TAG, g_tags[2], sizeof(g_tags[2]), &g_tag_len[2],
+        IOLINK_OD_ACCESS_RW_LOCKED, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 32U, "LocationTag",
+        NULL, NULL);
     g_tag_od.entries = g_tag_entries;
     g_tag_od.count = 3U;
 }
