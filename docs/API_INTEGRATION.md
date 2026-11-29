@@ -1370,7 +1370,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/data_storage.h` | `iolink_ds_size()` | 读取 Data_Storage_Size 值（Table B.10 subindex 03）。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_checksum()` | 读取 Parameter_Checksum 值（Table B.10 subindex 04）。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_param_count()` | DS 集合中的表项数量。 |
-| `include/iolinki/data_storage.h` | `iolink_ds_param_entry()` | 取 DS 集合中第 i 个表项。 |
+| `include/iolinki/data_storage.h` | `iolink_ds_param_entry()` | 取 DS 集合中第 i 个表项，物化到 out。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_request_upload()` | 发起数据存储上传请求（置位 DS_UPLOAD_FLAG，10.4.2）。 |
 | `include/iolinki/data_storage.h` | `iolink_ds_clear_upload()` | 清除待处理的数据存储上传请求（DS_UPLOAD_FLAG = false）。 |
 | `include/iolinki/device.h` | `iolink_device_init()` | 根据配置初始化设备上下文。 |
@@ -1474,11 +1474,11 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_encode()` | 把标量原生值编码为线上字节（大端）。 |
 | `include/iolinki/od.h` | `iolink_od_default()` | 读取表项默认值的线上字节。 |
 | `include/iolinki/od.h` | `iolink_od_count()` | 协议栈标准 OD 表项数量。 |
-| `include/iolinki/od.h` | `iolink_od_at()` | 取第 i 个标准表项；越界返回 NULL。 |
-| `include/iolinki/od.h` | `iolink_od_find()` | 按索引查表项：先标准表，再应用表。 |
+| `include/iolinki/od.h` | `iolink_od_at()` | 取第 i 个标准表项，物化到 out。 |
+| `include/iolinki/od.h` | `iolink_od_find()` | 按索引查表项：先标准表，再应用表，命中的表项复制到 out。 |
 | `include/iolinki/od.h` | `iolink_od_find_app()` | 只在应用表中查找表项。 |
 | `include/iolinki/od.h` | `iolink_od_ds_count()` | 标准表中 storage 为 DS 的表项数量。 |
-| `include/iolinki/od.h` | `iolink_od_ds_at()` | 取第 i 个标准 DS 表项；越界返回 NULL。 |
+| `include/iolinki/od.h` | `iolink_od_ds_at()` | 取第 i 个标准 DS 表项，物化到 out。 |
 | `include/iolinki/od.h` | `iolink_od_ds_count_app()` | 应用表中 storage 为 DS 的表项数量；app 为 NULL 时返回 0。 |
 | `include/iolinki/od.h` | `iolink_od_ds_at_app()` | 取第 i 个应用 DS 表项；越界返回 NULL。 |
 | `include/iolinki/od.h` | `iolink_od_is_ds()` | index/subindex 是否属于 DS 参数集（标准表优先，其次应用表）。 |

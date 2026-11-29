@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (OD lookup returns a copy)
+- `iolink_od_find`, `iolink_od_at`, `iolink_od_ds_at` and
+  `iolink_ds_param_entry` take the destination as an out parameter and return
+  `iolink_result_t` (`NULL` -> `IOLINK_RESULT_INVALID`, out-of-range or miss ->
+  `IOLINK_RESULT_NOT_HANDLED`, the destination is left untouched). The
+  pointer-returning versions are removed; `iolink_od_find_app` keeps returning
+  a pointer because application tables are real entry arrays. The standard
+  table moves to `src/od_table.c`.
+
 ### Fixed (reply-plan capacity is an explicit failure)
 - `IOLINK_REPLY_PLAN_SLOTS` below the structural minimum used to truncate the
   table silently: the lost plans were dropped as "plan miss" and the device
