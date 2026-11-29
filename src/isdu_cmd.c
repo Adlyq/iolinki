@@ -184,8 +184,38 @@ void isdu_read_device_status(iolink_isdu_ctx_t* ctx)
 }
 
 /* -------------------------------------------------------------------------
- * SystemCommand 与数据存储上传辅助函数
+ * 数据存储返回码映射（SystemCommand 与 0x0003 子索引共用）
  * ------------------------------------------------------------------------- */
+
+#if IOLINK_FEATURE_DATA_STORAGE
+/** @brief 将 iolink_ds_* 返回码映射为 ISDU 错误（Table C.1）。 */
+uint8_t isdu_ds_result_error(int ret, uint8_t fallback)
+{
+    switch (ret) {
+        case -1:
+            return IOLINK_ISDU_ERROR_SERVICE_TEMP_NOT_AVAIL; /* 0x20 */
+        case -2:
+            return IOLINK_ISDU_ERROR_WRITE_PROTECTED; /* 0x23 */
+        case -4:
+            return IOLINK_ISDU_ERROR_PARAM_INCONSISTENT; /* 0x41 */
+        case -5:
+            return IOLINK_ISDU_ERROR_PARAM_SET_INVALID; /* 0x40 */
+        case -6:
+            return IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL; /* 0x36 */
+        default:
+            return fallback;
+    }
+}
+#endif /* IOLINK_FEATURE_DATA_STORAGE */
+
+/* -------------------------------------------------------------------------
+ * SystemCommand 辅助函数
+ *
+ * IOLINK_FEATURE_SYSTEM_COMMAND=0 时整段编译期消失：这些函数只服务于
+ * handle_system_command() 的 switch 主体，入口退化为只回 FUNC_NOTAVAIL 的存根。
+ * ------------------------------------------------------------------------- */
+
+#if IOLINK_FEATURE_SYSTEM_COMMAND
 
 /** @brief 当复位恢复了出厂参数集时清除 DS_UPLOAD_FLAG。 */
 static void isdu_clear_ds_upload_req(iolink_isdu_ctx_t* ctx)
@@ -224,28 +254,6 @@ static void isdu_trigger_ds_upload_req(iolink_isdu_ctx_t* ctx)
     (void) ctx;
 #endif
 }
-
-/** @brief 执行 SystemCommand（复位、恢复出厂、数据存储命令）。 */
-#if IOLINK_FEATURE_DATA_STORAGE
-/** @brief 将 iolink_ds_* 返回码映射为 ISDU 错误（Table C.1）。 */
-uint8_t isdu_ds_result_error(int ret, uint8_t fallback)
-{
-    switch (ret) {
-        case -1:
-            return IOLINK_ISDU_ERROR_SERVICE_TEMP_NOT_AVAIL; /* 0x20 */
-        case -2:
-            return IOLINK_ISDU_ERROR_WRITE_PROTECTED; /* 0x23 */
-        case -4:
-            return IOLINK_ISDU_ERROR_PARAM_INCONSISTENT; /* 0x41 */
-        case -5:
-            return IOLINK_ISDU_ERROR_PARAM_SET_INVALID; /* 0x40 */
-        case -6:
-            return IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL; /* 0x36 */
-        default:
-            return fallback;
-    }
-}
-#endif /* IOLINK_FEATURE_DATA_STORAGE */
 
 /** @brief Table 101：在复位命令中清除设备诊断/状态。 */
 static void isdu_reset_diagnostics(iolink_isdu_ctx_t* ctx)
@@ -482,11 +490,15 @@ static bool isdu_system_ds(iolink_isdu_ctx_t* ctx, uint8_t cmd)
 }
 #endif /* IOLINK_FEATURE_DATA_STORAGE */
 
+#endif /* IOLINK_FEATURE_SYSTEM_COMMAND */
+
 void handle_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd)
 {
+#if IOLINK_FEATURE_SYSTEM_COMMAND
     IOLINK_LOG_INFO(ctx->log, "system command 0x%02X", (unsigned) cmd);
-    /* 能力位关闭时，所有命令统一回 FUNC_NOTAVAIL。拒绝分支常驻，
-     * 因此关位是运行时决定，不是构建期分裂。 */
+    /* 能力位关闭时，所有命令统一回 FUNC_NOTAVAIL。该拒绝分支与 switch 主体
+     * 一起常驻，因此实例级 `IOLINK_STACK_FLAG_NO_SYSTEM_COMMAND` 仍是运行时
+     * 决定。 */
     if (!isdu_cap_default_on(ctx, IOLINK_CAP_SYSTEM_COMMAND)) {
         (void) cmd;
         isdu_respond_error(ctx, IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL);
@@ -529,6 +541,12 @@ void handle_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd)
     ctx->response_len = 0U;
     ctx->response_idx = 0U;
     ctx->state = ISDU_STATE_RESPONSE_READY;
+#else
+    /* 构建期删除：switch 主体与其辅助函数都不在镜像里，所有命令统一回
+     * FUNC_NOTAVAIL，不产生任何副作用。 */
+    (void) cmd;
+    isdu_respond_error(ctx, IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL);
+#endif /* IOLINK_FEATURE_SYSTEM_COMMAND */
 }
 
 void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd)

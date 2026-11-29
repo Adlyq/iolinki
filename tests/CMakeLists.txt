@@ -376,6 +376,20 @@ iolink_test(NAME test_profile_abi SOURCES test_profile_abi.c CMOCKA)
 iolink_test(NAME test_m_sequence_types SOURCES test_m_sequence_types.c CMOCKA)
 iolink_test(NAME test_reentrant_device SOURCES test_reentrant_device.c CMOCKA)
 
+# ISDU 裁剪开关（SystemCommand / DeviceAccessLocks / ErrorCount）：完整套件
+# 断言这些对象存在，所以每个 0 档都要有自己的夹具构建和契约测试。
+function(iolink_trim_fixture name)
+    add_library(${name} STATIC ${IOLINK_SOURCES})
+    target_include_directories(${name} PUBLIC ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(${name} PUBLIC ${ARGN})
+endfunction()
+iolink_trim_fixture(iolink_no_system_command_fixture
+    IOLINK_FEATURE_SYSTEM_COMMAND=0)
+iolink_test(NAME test_trim_no_system_command
+    SOURCES test_feature_trim_isdu.c
+    LIBS iolink_no_system_command_fixture
+    CMOCKA NO_HELPERS)
+
 # Portability Verification
 iolink_test(NAME test_locking SOURCES test_locking.c CMOCKA NO_HELPERS)
 iolink_test(NAME test_config SOURCES test_config_verification.c CMOCKA)

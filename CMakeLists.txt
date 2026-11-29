@@ -25,7 +25,7 @@ include_directories(include)
 # (Data Storage and events off) expressed directly with the individual options
 # below. All default to the full stack.
 option(IOLINK_FEATURE_DATA_STORAGE "Compile Data Storage" ON)
-option(IOLINK_FEATURE_SYSTEM_COMMAND "Enable SystemCommand (runtime bit; the handler is always resident)" ON)
+option(IOLINK_FEATURE_SYSTEM_COMMAND "Compile SystemCommand (0x01-0x06, 0x80-0x83); OFF removes the handler body, 0x0002 answers FUNC_NOTAVAIL" ON)
 option(IOLINK_FEATURE_EVENTS "Compile the diagnostic event engine" ON)
 option(IOLINK_FEATURE_VALIDATE "Run the init-time configuration self-checks" ON)
 option(IOLINK_FEATURE_SIO "Compile SIO mode, wake-up detection and the FALLBACK timing path (non-conformant when OFF)" ON)
