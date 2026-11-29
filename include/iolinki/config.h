@@ -291,6 +291,37 @@ IOLINK_ASSUME_NONNULL_BEGIN
 #define IOLINK_FEATURE_EVENTS 1
 #endif
 /**
+ * @brief SIO 模式、唤醒检测与 FALLBACK(0x5A) 回退路径。
+ *
+ * 0 时删除 `iolink_dll_set_sio_mode()`、SIO 唤醒检测、T_WU/T_DSIO/T_FBD
+ * 三个定时器以及 FALLBACK 的 T_FBD 装载和 `STATE_FALLBACK` 迁移。
+ *
+ * 代价是设备只能是纯 SDCI 设备：不响应唤醒、链路中断后不回到 SIO。这是
+ * **非合规**档位，见 docs/feature-trimming.md。FALLBACK 的 Type-0 应答
+ * （CKS）仍保留：它属于 MasterCommand 的协议行为，与是否支持 SIO 无关。
+ */
+#ifndef IOLINK_FEATURE_SIO
+#define IOLINK_FEATURE_SIO 1
+#endif
+/**
+ * @brief DeviceAccessLocks（0x000C）与访问锁读写路径。
+ *
+ * Table B.8 把 0x000C 列为标准对象；关闭后该索引不再可访问，设备不再
+ * 符合规范。启用 Data Storage 的档位不应关闭它。
+ */
+#ifndef IOLINK_FEATURE_ACCESS_LOCKS
+#define IOLINK_FEATURE_ACCESS_LOCKS 1
+#endif
+/**
+ * @brief ErrorCount（0x0020）与错误计数。
+ *
+ * 规范将该对象标为 optional（见 docs/SPEC_CONFORMANCE.md），关闭不影响
+ * 合规性。
+ */
+#ifndef IOLINK_FEATURE_ERROR_COUNT
+#define IOLINK_FEATURE_ERROR_COUNT 1
+#endif
+/**
  * @brief 设备初始化期的配置自检（总开关）。
  *
  * 打开时，@ref iolink_device_init 在绑定任何子系统之前检查应用配置：

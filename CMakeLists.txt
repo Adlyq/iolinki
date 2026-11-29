@@ -28,6 +28,9 @@ option(IOLINK_FEATURE_DATA_STORAGE "Compile Data Storage" ON)
 option(IOLINK_FEATURE_SYSTEM_COMMAND "Enable SystemCommand (runtime bit; the handler is always resident)" ON)
 option(IOLINK_FEATURE_EVENTS "Compile the diagnostic event engine" ON)
 option(IOLINK_FEATURE_VALIDATE "Run the init-time configuration self-checks" ON)
+option(IOLINK_FEATURE_SIO "Compile SIO mode, wake-up detection and the FALLBACK timing path (non-conformant when OFF)" ON)
+option(IOLINK_FEATURE_ACCESS_LOCKS "Compile DeviceAccessLocks (0x000C) and the access-lock write path" ON)
+option(IOLINK_FEATURE_ERROR_COUNT "Compile ErrorCount (0x0020) and the error counters" ON)
 
 # Statistics counter model: IOLINK_STATS_SPLIT gives the data ISR its own
 # counter set (the public stats then sum both); empty keeps the config.h
@@ -146,7 +149,10 @@ foreach(_iolink_feature
     IOLINK_FEATURE_DATA_STORAGE
     IOLINK_FEATURE_SYSTEM_COMMAND
     IOLINK_FEATURE_EVENTS
-    IOLINK_FEATURE_VALIDATE)
+    IOLINK_FEATURE_VALIDATE
+    IOLINK_FEATURE_SIO
+    IOLINK_FEATURE_ACCESS_LOCKS
+    IOLINK_FEATURE_ERROR_COUNT)
     if(NOT ${_iolink_feature})
         target_compile_definitions(iolinki PUBLIC ${_iolink_feature}=0)
     endif()
