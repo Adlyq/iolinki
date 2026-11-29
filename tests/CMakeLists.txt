@@ -119,6 +119,9 @@ find_package(Python3 QUIET)
 if(Python3_FOUND)
     add_test(NAME dll_statemachine_gen_check
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_dll_statemachine.py --check)
+    add_test(NAME od_constructor_constraints
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/test_od_constructors.py
+                     --cc ${CMAKE_C_COMPILER})
 endif()
 
 # The full suite exercises the untrimmed stack, but the switches still change
