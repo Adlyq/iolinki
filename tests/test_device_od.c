@@ -300,17 +300,15 @@ static int isdu_write(iolink_device_ctx_t* ctx, uint16_t index, uint8_t subindex
  * 门控：初始化前后、失败重初始化、无应用 OD、空表与内建索引
  * ------------------------------------------------------------------------- */
 
-static void test_gates_before_init_and_missing_od(void** state)
+/* 合法初始化前状态：零初始化上下文。不得触碰应用变量或钩子。 */
+static void test_gates_before_init(void** state)
 {
     (void) state;
     iolink_device_ctx_t bare;
-    iolink_od_app_t empty = {0};
-    iolink_test_device_t dev;
     uint8_t buf[4] = {0U};
     const uint8_t wire[2] = {0x00U, 0x01U};
 
     reset_state();
-    /* 合法初始化前状态：零初始化上下文。不得触碰应用变量或钩子。 */
     (void) memset(&bare, 0, sizeof(bare));
     assert_int_equal(iolink_device_od_read(&bare, APP_U16_IDX, 0U, buf, sizeof(buf)).code,
                      IOLINK_RESULT_INVALID);
@@ -323,20 +321,48 @@ static void test_gates_before_init_and_missing_od(void** state)
     assert_int_equal(g_state.u16, 0x1111U);
     assert_int_equal(g_validate_calls, 0U);
     assert_int_equal(g_change_calls, 0U);
+}
 
-    /* 设备没有应用 OD 表：没有可访问的应用对象。 */
+/* 设备没有应用 OD 表：没有可访问的应用对象。每个用例一次真实 init，
+ * 使 setup_mock_phy() 的期望与本次 init 一一对应。 */
+static void test_gates_missing_od(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    uint8_t buf[4] = {0U};
+    const uint8_t wire[2] = {0x00U, 0x01U};
+
+    reset_state();
     assert_int_equal(init_device(&dev, NULL, NULL), IOLINK_DEVICE_INIT_OK);
     assert_int_equal(iolink_device_od_read(&dev.ctx, APP_U16_IDX, 0U, buf, sizeof(buf)).code,
                      IOLINK_RESULT_NOT_HANDLED);
     assert_int_equal(iolink_device_od_write(&dev.ctx, APP_U16_IDX, 0U, wire, sizeof(wire)).code,
                      IOLINK_RESULT_NOT_HANDLED);
+}
 
-    /* 空表（有表对象但没有表项）：与缺失表项同样是 NOT_HANDLED。 */
+/* 空表（有表对象但没有表项）：与缺失表项同样是 NOT_HANDLED。 */
+static void test_gates_empty_table(void** state)
+{
+    (void) state;
+    iolink_od_app_t empty = {0};
+    iolink_test_device_t dev;
+    uint8_t buf[4] = {0U};
+
+    reset_state();
     assert_int_equal(init_device(&dev, NULL, &empty), IOLINK_DEVICE_INIT_OK);
     assert_int_equal(iolink_device_od_read(&dev.ctx, APP_U16_IDX, 0U, buf, sizeof(buf)).code,
                      IOLINK_RESULT_NOT_HANDLED);
+}
 
-    /* 有应用表：未命中与标准内建索引都不代理。 */
+/* 有应用表：未命中、标准内建索引与输出参数/子索引边界都不落到内建表。 */
+static void test_gates_builtin_not_proxied(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    uint8_t buf[4] = {0U};
+    const uint8_t wire[2] = {0x00U, 0x01U};
+
+    reset_state();
     assert_int_equal(init_device(&dev, NULL, &k_app_od), IOLINK_DEVICE_INIT_OK);
     assert_int_equal(iolink_device_od_read(&dev.ctx, 0x00F0U, 0U, buf, sizeof(buf)).code,
                      IOLINK_RESULT_NOT_HANDLED);
@@ -739,7 +765,10 @@ static void test_local_write_bypasses_ds_staging(void** state)
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test(test_gates_before_init_and_missing_od),
+        cmocka_unit_test(test_gates_before_init),
+        cmocka_unit_test(test_gates_missing_od),
+        cmocka_unit_test(test_gates_empty_table),
+        cmocka_unit_test(test_gates_builtin_not_proxied),
         cmocka_unit_test(test_failed_reinit_revokes_binding),
         cmocka_unit_test(test_scalar_be_and_length_errors),
         cmocka_unit_test(test_bool_and_bytes_bounds),
