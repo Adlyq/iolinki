@@ -304,6 +304,8 @@ void dll_handle_fallback_command(iolink_dll_main_t* ctx)
 #if IOLINK_FEATURE_SIO
     if (dll_phy_has_wakeup(&ctx->shared)) {
         const uint32_t t_fbd_ms = dll_arm_t_fbd(ctx);
+        /* 日志编译关闭时宏会丢弃全部实参，装载的副作用必须保留。 */
+        (void) t_fbd_ms;
         IOLINK_LOG_WARN(&ctx->shared.c_log, "fallback command: SIO in %lu ms",
                         (unsigned long) t_fbd_ms);
         dll_set_state(ctx, IOLINK_DLL_STATE_FALLBACK);
