@@ -17,9 +17,10 @@
  *  - 线上格式与长度：标量大端、精确线长、UNDRUN/OVRRUN、容量不足、范围、
  *    BOOL 值域、字节串协议上限与真实容量；
  *  - 方向：RO 写与 WO 读都拒绝且无副作用；
- *  - 钩子：validate 拒绝无更新无通知、后端失败不通知、成功写通知一次、
- *    TRIGGER 恰好一次且不存值、钩子原样收到应用实例单元（含声明允许的
- *    NULL 实例）；
+ *  - 钩子：validate 拒绝无更新无通知、后端失败不通知（失败表项同样挂
+ *    on_change，断言不落空）、成功写通知一次且阶段顺序可观察（validate 见
+ *    旧值、后端完成后才通知、通知时新值已可见）、TRIGGER 恰好一次且不存值、
+ *    钩子原样收到应用实例单元（含声明允许的 NULL 实例）；
  *  - 主站 Parameter 锁与本地下发无关，本地写仍然成功；
  *  - 本地写不进 DS 下载暂存、不额外置上传请求。
  */
@@ -98,6 +99,46 @@ static iolink_app_t* IOLINK_NULLABLE g_handler_self;
 static uint16_t g_trigger_value_seen;
 static size_t g_trigger_len_seen;
 
+/* 写路径的阶段日志：钩子按发生顺序各记一个字符，序列本身就能证明先后与
+ * 次数，而不只是"某个回调被调用过"。 */
+enum
+{
+    PHASE_VALIDATE = 'V',
+    PHASE_BACKEND_WRITE = 'W',
+    PHASE_CHANGE = 'C'
+};
+
+#define PHASE_LOG_CAPACITY 8U
+
+static char g_phase_log[PHASE_LOG_CAPACITY];
+static size_t g_phase_log_len;
+
+/* 钩子执行时看到的值快照，用于证明 validate 在前、on_change 在后。 */
+static uint16_t g_validate_u16_seen;
+static uint16_t g_validate_handler_seen;
+static uint16_t g_change_u16_seen;
+static uint16_t g_change_handler_seen;
+static unsigned g_change_handler_write_calls_seen;
+
+static void phase_record(char phase)
+{
+    if (g_phase_log_len < PHASE_LOG_CAPACITY) {
+        g_phase_log[g_phase_log_len] = phase;
+    }
+    g_phase_log_len++;
+}
+
+static void phase_reset(void)
+{
+    (void) memset(g_phase_log, 0, sizeof(g_phase_log));
+    g_phase_log_len = 0U;
+    g_validate_u16_seen = 0U;
+    g_validate_handler_seen = 0U;
+    g_change_u16_seen = 0U;
+    g_change_handler_seen = 0U;
+    g_change_handler_write_calls_seen = 0U;
+}
+
 static iolink_result_t validate_allow(iolink_app_t* IOLINK_NULLABLE self,
                                       const iolink_od_entry_t* entry, const uint8_t* data,
                                       size_t len)
@@ -107,6 +148,9 @@ static iolink_result_t validate_allow(iolink_app_t* IOLINK_NULLABLE self,
     (void) len;
     g_validate_self = self;
     g_validate_calls++;
+    phase_record(PHASE_VALIDATE);
+    g_validate_u16_seen = g_state.u16;
+    g_validate_handler_seen = g_state.handler_value;
     return iolink_result_ok((uint16_t) len);
 }
 
@@ -119,6 +163,7 @@ static iolink_result_t validate_reject(iolink_app_t* IOLINK_NULLABLE self,
     (void) data;
     (void) len;
     g_validate_calls++;
+    phase_record(PHASE_VALIDATE);
     return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PARAM_SET_INVALID);
 }
 
@@ -130,6 +175,10 @@ static void change_record(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_en
     (void) len;
     g_change_self = self;
     g_change_calls++;
+    phase_record(PHASE_CHANGE);
+    g_change_u16_seen = g_state.u16;
+    g_change_handler_seen = g_state.handler_value;
+    g_change_handler_write_calls_seen = g_handler_write_calls;
 }
 
 static void trigger_action(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
@@ -166,6 +215,8 @@ static iolink_result_t handler_write(iolink_app_t* IOLINK_NULLABLE self,
     g_handler_self = self;
     g_handler_write_calls++;
     g_state.handler_value = (uint16_t) (((uint16_t) data[0] << 8U) | data[1]);
+    /* 后端写完成后才记阶段：on_change 看到的日志顺序因此能证明后端已落值。 */
+    phase_record(PHASE_BACKEND_WRITE);
     (void) len;
     return iolink_result_ok(0U);
 }
@@ -180,6 +231,7 @@ static iolink_result_t handler_write_fail(iolink_app_t* IOLINK_NULLABLE self,
     (void) data;
     (void) len;
     g_handler_fail_calls++;
+    phase_record(PHASE_BACKEND_WRITE);
     return iolink_result_error(HANDLER_WRITE_FAILURE);
 }
 
@@ -218,10 +270,10 @@ static const iolink_od_entry_t k_entries[] = {
                              "AppRanged", NULL, NULL),
     IOLINK_OD_HANDLER_SCALAR(APP_HANDLER_IDX, IOLINK_OD_DT_U16, 0U, IOLINK_OD_WRITE_VOLATILE,
                              IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "AppHandler",
-                             handler_read, handler_write, NULL, change_record),
+                             handler_read, handler_write, validate_allow, change_record),
     IOLINK_OD_HANDLER_SCALAR(APP_HANDLER_FAIL_IDX, IOLINK_OD_DT_U16, 0U, IOLINK_OD_WRITE_VOLATILE,
                              IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "AppHandlerFail", NULL,
-                             handler_write_fail, NULL, NULL),
+                             handler_write_fail, NULL, change_record),
     IOLINK_OD_STORAGE_BYTES(IOLINK_IDX_APPLICATION_TAG, g_state.tag, APP_TAG_CAPACITY,
                             &g_state.tag_len, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
                             IOLINK_OD_STORAGE_DS, APP_TAG_CAPACITY, "ApplicationSpecificTag", NULL,
@@ -261,6 +313,7 @@ static void reset_state(void)
     g_handler_self = NULL;
     g_trigger_value_seen = 0U;
     g_trigger_len_seen = 0U;
+    phase_reset();
     g_identity = *iolink_test_identity();
 }
 
@@ -549,11 +602,19 @@ static void test_bool_and_bytes_bounds(void** state)
     assert_int_equal(iolink_device_od_read(&dev.ctx, APP_BYTES_IDX, 0U, buf, 3U).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
 
-    /* 零长度写：长度为 0 的合法空串，成功且长度为 0。 */
-    result = iolink_device_od_write(&dev.ctx, APP_BYTES_IDX, 0U, four, 0U);
+    /* 零长度写：data 在接口上可为 NULL，长度 0 的合法空串成功且长度为 0。 */
+    result = iolink_device_od_write(&dev.ctx, APP_BYTES_IDX, 0U, TEST_NULL(const uint8_t*), 0U);
     assert_int_equal(result.code, 0);
     assert_int_equal(result.len, 0U);
     assert_int_equal(g_state.bytes_len, 0U);
+
+    /* 同一个 NULL 配非零长度是调用方误用：显式 INVALID，且不改当前长度。 */
+    g_state.bytes_len = 3U;
+    assert_int_equal(
+        iolink_device_od_write(&dev.ctx, APP_BYTES_IDX, 0U, TEST_NULL(const uint8_t*), 1U).code,
+        IOLINK_RESULT_INVALID);
+    assert_int_equal(g_state.bytes_len, 3U);
+    g_state.bytes_len = 0U;
 
     /* 当前长度超出真实容量：显式失败，不回到协议的 block_len 截断。 */
     g_state.bytes_len = APP_BYTES_CAPACITY + 1U;
@@ -606,7 +667,9 @@ static void test_direction_validate_and_notifications(void** state)
     assert_int_equal(g_change_calls, 1U);
     assert_ptr_equal(g_change_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
 
-    /* validate 拒绝：值不变、无后端动作、无 on_change。 */
+    /* validate 拒绝：值不变、无后端动作、无 on_change；阶段日志停在
+     * validate，说明拒绝发生在落值与通知之前。 */
+    phase_reset();
     g_validate_calls = 0U;
     g_change_calls = 0U;
     assert_int_equal(iolink_device_od_write(&dev.ctx, APP_REJECT_IDX, 0U, one, 2U).code,
@@ -614,29 +677,48 @@ static void test_direction_validate_and_notifications(void** state)
     assert_int_equal(g_validate_calls, 1U);
     assert_int_equal(g_state.rejected, 0U);
     assert_int_equal(g_change_calls, 0U);
+    assert_int_equal(g_phase_log_len, 1U);
+    assert_int_equal(g_phase_log[0], PHASE_VALIDATE);
 
-    /* 后端失败：错误原样上送，且不通知（HANDLER 的成功写才通知）。 */
+    /* 后端失败：错误原样上送；失败表项同样挂了 on_change，因此"通知零次"
+     * 是真实断言而不是空指针空检查。阶段日志只有一次后端写。 */
+    phase_reset();
     g_change_calls = 0U;
     assert_int_equal(iolink_device_od_write(&dev.ctx, APP_HANDLER_FAIL_IDX, 0U, one, 2U).code,
                      HANDLER_WRITE_FAILURE);
     assert_int_equal(g_handler_fail_calls, 1U);
     assert_int_equal(g_change_calls, 0U);
+    assert_int_equal(g_phase_log_len, 1U);
+    assert_int_equal(g_phase_log[0], PHASE_BACKEND_WRITE);
 
-    /* HANDLER 成功写：后端收到实例单元并落值，随后通知恰好一次。 */
+    /* HANDLER 成功写：阶段顺序 validate -> 后端写完 -> on_change。validate
+     * 快照到旧值，on_change 快照到新值，且通知时后端调用已完成一次。 */
+    phase_reset();
+    g_validate_calls = 0U;
+    g_change_calls = 0U;
     const uint8_t handler_wire[2] = {0x55U, 0xAAU};
     assert_int_equal(iolink_device_od_write(&dev.ctx, APP_HANDLER_IDX, 0U, handler_wire, 2U).code,
                      0);
     assert_int_equal(g_handler_write_calls, 1U);
     assert_ptr_equal(g_handler_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
     assert_int_equal(g_state.handler_value, 0x55AAU);
+    assert_int_equal(g_validate_calls, 1U);
     assert_int_equal(g_change_calls, 1U);
+    assert_int_equal(g_phase_log_len, 3U);
+    assert_int_equal(g_phase_log[0], PHASE_VALIDATE);
+    assert_int_equal(g_phase_log[1], PHASE_BACKEND_WRITE);
+    assert_int_equal(g_phase_log[2], PHASE_CHANGE);
+    assert_int_equal(g_validate_handler_seen, 0U);
+    assert_int_equal(g_change_handler_seen, 0x55AAU);
+    assert_int_equal(g_change_handler_write_calls_seen, 1U);
 
     /* HANDLER 读经表项回调，长度与 codec 一致。 */
     assert_int_equal(iolink_device_od_read(&dev.ctx, APP_HANDLER_IDX, 0U, buf, sizeof(buf)).len,
                      2U);
     assert_int_equal(be16(buf[0], buf[1]), 0x55AAU);
 
-    /* 成功 STORAGE 写：validate 与 on_change 各一次，顺序为先校验后落值通知。 */
+    /* 成功 STORAGE 写：同样的顺序，只是后端换成存储落值。 */
+    phase_reset();
     g_validate_calls = 0U;
     g_change_calls = 0U;
     const uint8_t validated[2] = {0x00U, 0x2AU};
@@ -645,6 +727,11 @@ static void test_direction_validate_and_notifications(void** state)
     assert_int_equal(g_change_calls, 1U);
     assert_ptr_equal(g_validate_self, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
     assert_int_equal(g_state.u16, 0x002AU);
+    assert_int_equal(g_phase_log_len, 2U);
+    assert_int_equal(g_phase_log[0], PHASE_VALIDATE);
+    assert_int_equal(g_phase_log[1], PHASE_CHANGE);
+    assert_int_equal(g_validate_u16_seen, 0x1111U);
+    assert_int_equal(g_change_u16_seen, 0x002AU);
 }
 
 static void test_trigger_runs_action_once_without_storing(void** state)
