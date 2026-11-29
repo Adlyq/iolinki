@@ -95,9 +95,11 @@ def compile_source(command, source, path):
                           env={**os.environ, "LC_ALL": "C"})
 
 
-def run(compiler, standard, directory):
+def run(compiler, standard, directory, target):
     command = [compiler, f"-std={standard}", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
                "-Wconversion", "-Wshadow", "-I", str(ROOT / "include"), "-fsyntax-only"]
+    if target:
+        command.append(f"--target={target}")
     path = directory / "constructor.c"
     declarations = ("uint8_t u8, bytes[512], used;\nuint16_t u16;\n"
                     "uint32_t u32;\nuint64_t u64;\n")
@@ -128,17 +130,23 @@ def run(compiler, standard, directory):
               "typedef char negative_size_rejected[!IOLINK_OD_DETAIL_FITS_SIZE(-1) ? 1 : -1];\n"
               "#if SIZE_MAX > INTMAX_MAX\n"
               "typedef char upper_half_ok[IOLINK_OD_DETAIL_FITS_SIZE((uintmax_t)INTMAX_MAX + 1U) ? 1 : -1];\n"
+              "#endif\n#if SIZE_MAX < UINTMAX_MAX\n"
+              "typedef char size_overflow_rejected[!IOLINK_OD_DETAIL_FITS_SIZE((uintmax_t)SIZE_MAX + 1U) ? 1 : -1];\n"
               "#endif\nint main(void) { return 0; }\n")
     result = compile_source(command, bounds, path)
     if result.returncode:
         raise RuntimeError(f"size_t helper bounds failed\n{result.stderr}")
-    print(f"{compiler}/{standard}: PASS ({count} constructors plus size_t helper bounds)")
+    print(f"{compiler}/{target or 'default'}/{standard}: "
+          f"PASS ({count} constructors plus size_t helper bounds)")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cc", action="append")
+    parser.add_argument("--target")
     args = parser.parse_args()
+    if args.target and not args.cc:
+        parser.error("--target requires an explicit --cc")
     try:
         with tempfile.TemporaryDirectory(prefix="iolinki-od-constructors-") as temporary:
             for name in args.cc or ["clang", "gcc"]:
@@ -146,7 +154,7 @@ def main():
                 if compiler is None:
                     raise RuntimeError(f"required compiler not found: {name}")
                 for standard in ("c99", "c11"):
-                    run(compiler, standard, Path(temporary))
+                    run(compiler, standard, Path(temporary), args.target)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"FAIL: {error}")
         return 1
