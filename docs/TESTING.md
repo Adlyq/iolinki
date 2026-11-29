@@ -173,17 +173,22 @@ installs the tools in the Docker image and the job setup, and
 
 ### 3. Run the Compile Matrix
 Every supported structural configuration must build. The matrix is defined once
-in `tools/matrix_configs.sh` as five configurations, one per axis that can break
+in `tools/matrix_configs.sh` as seven configurations, one per axis that can break
 the library: `host_default` (BYTE/BYTE), `host_frame` (FRAME/FRAME),
 `host_smp_split` (SMP fence, SPLIT stats, ISR logging), `host_trimmed`
-(Data Storage and the event engine compiled out) and `target_minimal` (SINGLE,
-BAREMETAL, Release). There is no second Release row: `build` and `gcc` cover the
+(Data Storage and the event engine compiled out), `target_minimal` (SINGLE,
+BAREMETAL, Release), `host_no_validate` (init self-check compiled out) and
+`host_minimal` (every trim switch off, minimum buffers, BAREMETAL). There is no
+second Release row: `build` and `gcc` cover the
 `-O3` compile diagnostics (`clang` and `gcc`), and running the suite at `-O3` is
 the CI `release-build` job.
 
 `host_trimmed` runs `tests/test_trimmed_contract.c`, which asserts the replies a
 trimmed stack still owes a master (missing DS index/commands, `0x0025` ->
-`IDX_NOTAVAIL`), so trimming proves behaviour, not only compilation. The
+`IDX_NOTAVAIL`), and `host_minimal` runs `tests/test_minimal_profile.c`, which
+pins the same idea for the fully trimmed profile (init, STARTUP->OPERATE, OD
+round-trips, PD exchange, and the `IDX_NOTAVAIL`/`FUNC_NOTAVAIL` answers), so
+trimming proves behaviour, not only compilation. The
 remaining legal-but-uninstantiated switch combinations stay covered by the
 syntax-only probes — including each feature switched off on its own, because
 `data_storage.c` and `isdu_ds.c` have their bodies compiled out by their own switch —

@@ -7,7 +7,7 @@
 # runnable subset and fails on a stale allowlist entry instead of silently
 # skipping a comparison that no longer exists.
 #
-# The matrix is **structure x platform**, not one entry per switch. Six
+# The matrix is **structure x platform**, not one entry per switch. Seven
 # configurations, one per axis that can actually break the library:
 #   C1 host_default  BYTE/BYTE, ISR + COMPILER fence, SHARED stats, full stack
 #   C2 host_frame    FRAME/FRAME, SHARED stats, full stack
@@ -16,9 +16,11 @@
 #   C5 target_minimal BYTE/BYTE, SINGLE (no critical-section symbols), no DS,
 #                    no events, BAREMETAL platform, Release
 #   C6 host_no_validate BYTE/BYTE, init-time OD self-check compiled out
+#   C7 host_minimal  BYTE/BYTE, every trim switch off, minimum buffers, BAREMETAL
 #
-# C1, C2, C3 and C6 run the full suite; C4 registers only the trimmed-behaviour
-# contract. C6 proves that a legal table keeps its init/read/write behaviour
+# C1, C2, C3, C6 and C7 run the full suite; C4 registers only the trimmed-behaviour
+# contract and C7 only the minimal-profile contract. C6 proves that a legal table
+# keeps its init/read/write behaviour
 # when the validator is absent instead of only that it compiles. The Release
 # build type is covered by `tools/gates.sh build` and `gcc`, so there is no
 # second Release row here. ISR logging rides on C3 because both axes are about
@@ -44,7 +46,7 @@
 # shellcheck disable=SC2034 # consumed by the scripts that source this file
 IOLINK_MATRIX_STRUCTURAL_CONFIGS=(
     host_default host_frame host_smp_split host_trimmed target_minimal
-    host_no_validate)
+    host_no_validate host_minimal)
 
 # Emit every build row: <callback> <name> <mode> <build-type> <tests> <cmake-extra> <cflags-extra>
 #
@@ -68,6 +70,16 @@ iolink_matrix_emit()
     # what a legal table does at init or on a read/write, so this row keeps the
     # whole suite instead of only compiling.
     "$cb" host_no_validate BYTE_BYTE Debug yes "-DIOLINK_FEATURE_VALIDATE=0" ""
+    # The minimal profile: every trim switch off at once, smallest buffers, and
+    # exactly the reply-plan slots the table needs (10 per state slice: 30 for
+    # Type-0, 40 for Type-1/2). It runs the minimal-profile contract test rather
+    # than the full suite, because most of the suite assumes the removed
+    # subsystems. BAREMETAL keeps the host examples out of the build: they
+    # declare IOLINK_OD_ACCESS_LOCK_PARAM, which ACCESS_LOCKS=0 rejects at
+    # compile time by design.
+    "$cb" host_minimal BYTE_BYTE Debug yes \
+        "-DIOLINK_FEATURE_DATA_STORAGE=OFF -DIOLINK_FEATURE_EVENTS=OFF -DIOLINK_FEATURE_VALIDATE=OFF -DIOLINK_FEATURE_SYSTEM_COMMAND=OFF -DIOLINK_FEATURE_SIO=OFF -DIOLINK_FEATURE_ACCESS_LOCKS=OFF -DIOLINK_FEATURE_ERROR_COUNT=OFF -DIOLINK_PLATFORM=BAREMETAL" \
+        "-DIOLINK_CONCURRENCY=IOLINK_CONCURRENCY_SINGLE -DIOLINK_ISDU_BUFFER_SIZE=64 -DIOLINK_PD_IN_MAX_SIZE=8 -DIOLINK_PD_OUT_MAX_SIZE=8 -DIOLINK_MBX_SLOTS=2 -DIOLINK_REPLY_PLAN_SLOTS=40"
 }
 
 # Configurations the differential gate rebuilds. It compares protocol reply

@@ -53,7 +53,7 @@ source of "why did my build not behave as configured" reports.
 | `IOLINK_CONCURRENCY` | ISR | SINGLE / SMP synchronisation primitives |
 | `IOLINK_STATS_MODE` | `IOLINK_STATS_SHARED` | `IOLINK_STATS_SPLIT`: per-context counter sets. `iolink_dll_shared_t` grows by 12 B (three `uint32_t`), while `sizeof(iolink_device_ctx_t)` grows by 8 B because existing padding absorbs the rest (host and Cortex-M0+ layouts; see `tests/test_ctx_sizes.c`) |
 
-The matrix uses five structural configurations, defined once in
+The matrix uses seven structural configurations, defined once in
 `tools/matrix_configs.sh`, one per axis that can break the library:
 
 | # | Name | ISR | Concurrency/stats | Trim | Platform |
@@ -63,16 +63,25 @@ The matrix uses five structural configurations, defined once in
 | C3 | `host_smp_split` | BYTE/BYTE | SMP/SMP barrier/SPLIT | full | LINUX Debug |
 | C4 | `host_trimmed` | BYTE/BYTE | ISR/SHARED | no DS, no events | LINUX Debug |
 | C5 | `target_minimal` | BYTE/BYTE | SINGLE/SHARED | no DS, no events | BAREMETAL Release |
+| C6 | `host_no_validate` | BYTE/BYTE | ISR/SHARED | no init self-check | LINUX Debug |
+| C7 | `host_minimal` | BYTE/BYTE | SINGLE/SHARED | every trim switch off, minimum buffers | BAREMETAL Debug |
 
 C3 also builds with `IOLINK_LOG_ENABLE_ISR=1`: ISR logging freezes the log sink
 at init, so it is exercised rather than only compiled.
 
-The full unit suite runs on C1, C2 and C3. C4 runs
+The full unit suite runs on C1, C2, C3 and C6. C4 runs
 `tests/test_trimmed_contract.c`, which asserts the replies a trimmed stack still
-owes a master (missing DS index/commands, `0x0025` -> `IDX_NOTAVAIL`); C5 is
-compile-only and the remaining cross-combinations are syntax-only probes.
-Trimming both subsystems in one configuration keeps the row count at five; the
-individual `IOLINK_FEATURE_*` switches are still compiled by their probes.
+owes a master (missing DS index/commands, `0x0025` -> `IDX_NOTAVAIL`); C7 runs
+`tests/test_minimal_profile.c`, which pins init, STARTUP->OPERATE, OD
+round-trips, PD exchange and the `IDX_NOTAVAIL`/`FUNC_NOTAVAIL` answers of every
+compiled-out object; C5 is compile-only and the remaining cross-combinations are
+syntax-only probes. Trimming several subsystems in one configuration keeps the
+row count down; the individual `IOLINK_FEATURE_*` switches are still compiled by
+their probes. C7 is BAREMETAL because the host examples declare
+`IOLINK_OD_ACCESS_LOCK_PARAM`, which `IOLINK_FEATURE_ACCESS_LOCKS=0` rejects at
+compile time by design. Its reply-plan capacity is 40 slots, the measured
+minimum for Type-1/2 (10 per state slice); below that, publish fails and init
+returns `IOLINK_DEVICE_INIT_ERR_PLAN`.
 
 ## Runtime capability bits
 
