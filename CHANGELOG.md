@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scalar range upper bound above its datatype codec (for example a U8 range
   above 255). BOOL keeps `OD_VALIDATE_ERR_BOOL_RANGE` precedence.
 
+- DS upload serialization, download application and factory reset reuse the
+  shared value core with an internal DS access mode: they bypass the
+  master-facing direction check (the image covers the whole DS set, including
+  read-only parameters) while keeping subindex, codec/capacity, `validate`,
+  backend and `on_change`. Master ISDU access keeps direction enforcement.
+
 ### Removed (application OD)
 - Remove the old entry constructors and their `_EX` variants, unused public
   builtin constructors, and the `flags` field. There are no compatibility aliases.

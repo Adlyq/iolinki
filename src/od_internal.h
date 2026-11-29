@@ -45,11 +45,25 @@
 uint8_t od_entry_access(const iolink_od_entry_t* IOLINK_NULLABLE entry);
 
 /**
- * @brief 通过表项读取一个值（库内部）。
+ * @brief 值访问的权限模式（库内部）。
+ *
+ * 外部访问执行表项的有效方向检查。DS 内部访问跳过方向：DS 镜像描述的是
+ * 整个参数集，上传读取与下载/复位写回都不代表主站对单个对象的外部访问
+ * 权限（例如只读参数仍会被备份和复位）。两种模式共用同一核心，子索引、
+ * codec/容量、validate、后端与 on_change 检查全部保留。
+ */
+typedef enum
+{
+    OD_VALUE_ACCESS_EXTERNAL = 0, /**< 外部访问：执行有效方向检查。 */
+    OD_VALUE_ACCESS_DS = 1        /**< DS 内部访问：跳过有效方向检查。 */
+} od_value_access_t;
+
+/**
+ * @brief 通过表项读取一个值（库内部读写核心）。
  *
  * 普通 entry-based 读写核心，供设备级 API、ISDU 与 DS 提交路径共用。
- * 方向、请求子索引、输入长度与 validate 都在这里统一执行；ISDU 只在其
- * 外层另加主站锁与协议状态规则。
+ * 方向（仅外部访问）、请求子索引、输入长度与 validate 都在这里统一执行；
+ * ISDU 只在其外层另加主站锁与协议状态规则。
  *
  * @param ctx      值访问上下文；`ctx` 或 `ctx->self_ref` 缺失时返回
  *                 `IOLINK_RESULT_INVALID`，不调用任何钩子。
@@ -57,29 +71,52 @@ uint8_t od_entry_access(const iolink_od_entry_t* IOLINK_NULLABLE entry);
  * @param subindex 请求的子索引；超出 `max_subindex` 时返回 0x12。
  * @param out      接收线上字节的缓冲区；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
  * @param cap      @p out 的容量。
+ * @param access   ::OD_VALUE_ACCESS_EXTERNAL 执行方向检查；
+ *                 ::OD_VALUE_ACCESS_DS 供 DS 内部路径使用。
  * @return 结果模型；成功时 `len` 为实际输出字节数。
  */
-iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                     uint8_t subindex, uint8_t* out, size_t cap);
+iolink_result_t od_value_read(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+                              uint8_t subindex, uint8_t* out, size_t cap,
+                              od_value_access_t access);
+
+/** @brief 外部访问的读入口；等价于以 ::OD_VALUE_ACCESS_EXTERNAL 调用核心。 */
+static inline iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx,
+                                                   const iolink_od_entry_t* entry,
+                                                   uint8_t subindex, uint8_t* out, size_t cap)
+{
+    return od_value_read(ctx, entry, subindex, out, cap, OD_VALUE_ACCESS_EXTERNAL);
+}
 
 /**
- * @brief 通过表项写入一个值（库内部）。
+ * @brief 通过表项写入一个值（库内部读写核心）。
  *
- * 顺序固定为：方向与子索引检查 -> 线长/范围/validate -> 语义动作 ->
- * on_change。TRIGGER 不写后端，只执行一次 on_change。方向检查在核心里，
- * 因此绕过 ISDU 的调用方同样得到 RO/WO 强制；主站 Parameter 锁只在 ISDU
- * 外层判定。
+ * 顺序固定为：方向（仅外部访问）与子索引检查 -> 线长/范围/validate ->
+ * 语义动作 -> on_change。TRIGGER 不写后端，只执行一次 on_change。方向检查
+ * 在外部模式的核心里，因此绕过 ISDU 的调用方同样得到 RO/WO 强制；DS 内部
+ * 路径跳过方向，但仍执行其余全部检查。主站 Parameter 锁只在 ISDU 外层判定。
  *
  * @param ctx      值访问上下文；缺失绑定时在任何写入或钩子之前失败。
  * @param entry    表项；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
  * @param subindex 请求的子索引；超出 `max_subindex` 时返回 0x12。
  * @param data     线上字节；`len > 0` 时不得为 NULL。
  * @param len      @p data 的字节数。
+ * @param access   ::OD_VALUE_ACCESS_EXTERNAL 执行方向检查；
+ *                 ::OD_VALUE_ACCESS_DS 供 DS 内部路径使用。
  * @return 结果模型；成功时 `len` 为 0。
  */
-iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                      uint8_t subindex, const uint8_t* IOLINK_NULLABLE data,
-                                      size_t len);
+iolink_result_t od_value_write(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+                               uint8_t subindex, const uint8_t* IOLINK_NULLABLE data, size_t len,
+                               od_value_access_t access);
+
+/** @brief 外部访问的写入口；等价于以 ::OD_VALUE_ACCESS_EXTERNAL 调用核心。 */
+static inline iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx,
+                                                    const iolink_od_entry_t* entry,
+                                                    uint8_t subindex,
+                                                    const uint8_t* IOLINK_NULLABLE data,
+                                                    size_t len)
+{
+    return od_value_write(ctx, entry, subindex, data, len, OD_VALUE_ACCESS_EXTERNAL);
+}
 
 /**
  * @brief 请求子索引是否落在表项声明的元素范围内（库内部）。

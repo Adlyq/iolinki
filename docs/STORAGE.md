@@ -138,6 +138,12 @@ DS 参数集完全由 OD 表派生：
 `iolink_ds_param_count()` / `iolink_ds_param_entry()` 暴露该集合，DS 的
 `Index_List` 也由它生成。
 
+DS 内部读（上传序列化）与写（下载应用、出厂复位）不执行表项的外部方向判定：
+DS 镜像覆盖整个 DS 集合，只读参数也会被备份和复位。这些路径仍复用同一个值访问
+核心，子索引、codec/长度/容量、`validate`、后端与 `on_change` 全部保留。主站对
+单个参数的 ISDU 访问仍按有效方向拒绝；没有读后端的 DS 表项（HANDLER 且
+`read == NULL`）在内部读取时仍返回 `NOT_HANDLED`，不会因为跳过方向而伪造值。
+
 ### 4.1 序列化与上传
 
 上传内容按记录实时生成：

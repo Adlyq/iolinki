@@ -761,8 +761,9 @@ static iolink_result_t od_storage_write(const iolink_od_entry_t* entry,
     return iolink_result_ok(0U);
 }
 
-iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                     uint8_t subindex, uint8_t* out, size_t cap)
+iolink_result_t od_value_read(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+                              uint8_t subindex, uint8_t* out, size_t cap,
+                              od_value_access_t access)
 {
     /* 必需绑定缺失在触碰任何应用变量/钩子之前显式失败。目标为 NULL 是
      * 声明允许的无实例值，不是缺失。 */
@@ -773,10 +774,12 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
     if (!od_subindex_allowed(entry, subindex)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
-    /* 方向检查必须留在共享核心里：设备级 API 与 DS 直接复用本函数，不再
-     * 经过 ISDU 的外层判定。ISDU 目前也会先查一次（`isdu_entry_allowed`），
+    /* 方向检查必须留在共享核心里：设备级 API 与 ISDU 的外部调用同样经过
+     * 这里。DS 内部路径（上传序列化）跳过方向，但保留子索引、codec/容量、
+     * validate 与后端检查。ISDU 目前也会先查一次（`isdu_entry_allowed`），
      * 但两处对同一方向的拒绝码相同（0x23），只是双重保险，不产生分歧。 */
-    if ((od_entry_access(entry) & IOLINK_OD_ACCESS_READ) == 0U) {
+    if ((access == OD_VALUE_ACCESS_EXTERNAL) &&
+        ((od_entry_access(entry) & IOLINK_OD_ACCESS_READ) == 0U)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
     }
     iolink_app_t* IOLINK_NULLABLE self = *ctx->self_ref;
@@ -814,8 +817,9 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
     return result;
 }
 
-iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                      uint8_t subindex, const uint8_t* data, size_t len)
+iolink_result_t od_value_write(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+                               uint8_t subindex, const uint8_t* data, size_t len,
+                               od_value_access_t access)
 {
     if ((ctx == NULL) || (ctx->self_ref == NULL) || (entry == NULL)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
@@ -823,10 +827,12 @@ iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_o
     if (!od_subindex_allowed(entry, subindex)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
-    /* 方向检查必须留在共享核心里（见 `iolink_od_read_value`）。只写对象
-     * 的写请求在这里仍然通过；只读对象的写请求由 ISDU 外层与这里各拒一次，
-     * 两者都是 0x23。 */
-    if ((od_entry_access(entry) & IOLINK_OD_ACCESS_WRITE) == 0U) {
+    /* 方向检查必须留在共享核心里（见 `od_value_read`）。只写对象的写请求
+     * 在这里仍然通过；只读对象的外部写请求由 ISDU 外层与这里各拒一次，
+     * 两者都是 0x23。DS 内部写回（下载应用与出厂复位）跳过方向，但仍执行
+     * 线长/范围/validate、后端写入与 on_change。 */
+    if ((access == OD_VALUE_ACCESS_EXTERNAL) &&
+        ((od_entry_access(entry) & IOLINK_OD_ACCESS_WRITE) == 0U)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_WRITE_PROTECTED);
     }
 

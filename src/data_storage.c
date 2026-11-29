@@ -221,7 +221,7 @@ static iolink_result_t ds_params_get(iolink_ds_ctx_t* ctx, uint16_t index, uint8
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
     const iolink_od_ctx_t od = ds_od_ctx(ctx);
-    return iolink_od_read_value(&od, entry, subindex, buffer, max_len);
+    return od_value_read(&od, entry, subindex, buffer, max_len, OD_VALUE_ACCESS_DS);
 }
 
 /** @brief 写入参数：是否持久化由表项的写语义决定。 */
@@ -236,7 +236,7 @@ static iolink_result_t ds_params_set(iolink_ds_ctx_t* ctx, uint16_t index, uint8
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
     iolink_od_ctx_t od = ds_od_ctx(ctx);
-    return iolink_od_write_value(&od, entry, subindex, data, len);
+    return od_value_write(&od, entry, subindex, data, len, OD_VALUE_ACCESS_DS);
 }
 
 uint32_t iolink_ds_calc_checksum(const uint8_t* data, size_t len)
@@ -443,7 +443,7 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
                 (entry->block_default != NULL) ? entry->block_default : &k_empty_default;
             const size_t def_len = (entry->block_default != NULL) ? (size_t) entry->block_len : 0U;
             const iolink_result_t written =
-                iolink_od_write_value(&od, entry, entry->subindex, def, def_len);
+                od_value_write(&od, entry, entry->subindex, def, def_len, OD_VALUE_ACCESS_DS);
             if (!iolink_result_succeeded(written) && (first_error == 0)) {
                 first_error = (written.code > 0) ? (int) written.code : -1;
             }
@@ -458,8 +458,8 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
             }
             continue;
         }
-        const iolink_result_t written =
-            iolink_od_write_value(&od, entry, entry->subindex, wire, encoded.len);
+        const iolink_result_t written = od_value_write(&od, entry, entry->subindex, wire,
+                                                       encoded.len, OD_VALUE_ACCESS_DS);
         if (!iolink_result_succeeded(written) && (first_error == 0)) {
             first_error = (written.code > 0) ? (int) written.code : -1;
         }

@@ -777,7 +777,9 @@ STORAGE 显式声明 RO/RW/WO 及合法的锁位组合；HANDLER 的 `access_pol
 `validate` 钩子 → 语义动作 → `on_change` 钩子；`TRIGGER` 语义只执行 `on_change`，
 值本身不保存。`on_change` 是提交后的通知，不能否决写入或回滚；`validate` 是唯一的
 拒绝点。跳过 `validate`/`on_change` 的恢复入口是库内部接口，不能作为应用写入口；
-DS 下载提交和 DS 出厂复位走普通共享写路径。
+DS 下载提交、DS 上传序列化与 DS 出厂复位走同一个共享值核心，但使用内部 DS 访问
+模式：跳过主站方向判定，保留子索引、线长/范围/`validate`、后端写入与 `on_change`。
+主站 ISDU 访问仍按有效方向判定。
 字节串显式声明真实 `capacity`、协议最大长度 `block_len` 和 `uint8_t` 当前长度变量；
 库只按长度复制原始字节，不添加 NUL。当前长度超界时显式失败，不截断、不更新长度。
 
