@@ -878,6 +878,12 @@ static inline uint16_t test_fault_poll_ms(const iolink_dll_main_t* dll)
     return dll->shared.c_fault_poll_ms;
 }
 
+/** @brief 覆盖 PHY 故障位轮询上限（白盒：驱动调度聚合用例）。 */
+static inline void test_set_fault_poll_ms(iolink_dll_main_t* dll, uint16_t ms)
+{
+    dll->shared.c_fault_poll_ms = ms;
+}
+
 /* =====================================================================
  * 日志汇点（c_log）
  * ===================================================================== */

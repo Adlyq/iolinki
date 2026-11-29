@@ -531,6 +531,187 @@ static void test_events_pending_disappear_contributes_deadline(void** state)
 }
 
 /* =========================================================================
+ * 决策矩阵（特征化）：`last_blocked` × 单个 timer → 返回值
+ *
+ * 这组用例先于表驱动重构写定，逐格钉住当前实现的返回值：每格只装载一个
+ * timer（截止时间 +2 ms），断言一个具体值而不是范围。重构可以改变代码形状，
+ * 不允许改变任何一格的语义；某格变化说明引入了语义变化，应当回退实现而不是
+ * 修改期望值。
+ * ========================================================================= */
+
+#define PM_FOREVER IOLINK_PUMP_FOREVER
+#define PM_2MS 2U
+
+/** @brief `last_blocked` 的每种取值（含未知值走 default 的格子）。 */
+typedef struct
+{
+    uint8_t block;
+    const char* name;
+} pump_block_case_t;
+
+#if IOLINK_FEATURE_SIO
+static const pump_block_case_t s_pump_blocks[] = {
+    {(uint8_t) IOLINK_DLL_BLOCK_NONE, "none"},     {(uint8_t) IOLINK_DLL_BLOCK_T_PD, "t_pd"},
+    {(uint8_t) IOLINK_DLL_BLOCK_SIO, "sio"},       {(uint8_t) IOLINK_DLL_BLOCK_T_WU, "t_wu"},
+    {(uint8_t) IOLINK_DLL_BLOCK_UNINIT, "uninit"}, {0xFFU, "unknown"},
+};
+
+/* 每行对应 s_pump_blocks[]，每列对应 IOLINK_TIMER_* 的枚举顺序。 */
+static const uint32_t s_pump_matrix[][IOLINK_TIMER_COUNT] = {
+    /* none */ {PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_FOREVER, PM_FOREVER,
+                PM_FOREVER},
+    /* t_pd */
+    {PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_FOREVER, PM_FOREVER, PM_FOREVER},
+    /* sio */
+    {PM_FOREVER, PM_FOREVER, PM_2MS, PM_FOREVER, PM_FOREVER, PM_FOREVER, PM_FOREVER, PM_FOREVER,
+     PM_FOREVER, PM_FOREVER},
+    /* t_wu */
+    {PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_FOREVER, PM_FOREVER, PM_FOREVER},
+    /* uninit */
+    {PM_FOREVER, PM_FOREVER, PM_FOREVER, PM_FOREVER, PM_FOREVER, PM_FOREVER, PM_FOREVER, PM_FOREVER,
+     PM_FOREVER, PM_FOREVER},
+    /* unknown */
+    {PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_2MS, PM_FOREVER, PM_FOREVER, PM_FOREVER},
+};
+
+static void test_last_blocked_timer_matrix(void** state)
+{
+    (void) state;
+    for (size_t row = 0U; row < sizeof(s_pump_blocks) / sizeof(s_pump_blocks[0]); row++) {
+        for (uint8_t id = 0U; id < (uint8_t) IOLINK_TIMER_COUNT; id++) {
+            iolink_device_ctx_t dev;
+            init_ctx(&dev);
+            dll_timer_arm(test_dll(&dev), (iolink_timer_id_t) id, s_now_us + 2000U);
+            test_dll(&dev)->last_blocked = s_pump_blocks[row].block;
+
+            const uint32_t delay = pump_probe_delay_ms(&dev);
+            if (delay != s_pump_matrix[row][id]) {
+                print_message("matrix mismatch: block=%s timer=%u delay=%u expected=%u",
+                              s_pump_blocks[row].name, (unsigned) id, (unsigned) delay,
+                              (unsigned) s_pump_matrix[row][id]);
+            }
+            assert_int_equal(delay, s_pump_matrix[row][id]);
+        }
+    }
+}
+#endif /* IOLINK_FEATURE_SIO */
+
+/** @brief 门控优先于积压；门控 timer 未装载时按各自语义回落。 */
+static void test_gate_precedes_backlog(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+
+    /* t_PD 窗口内即使有积压，也只报窗口剩余时间（不自旋、不睡死）。 */
+    init_ctx(&dev);
+    test_set_isr_master_activity(test_dll(&dev), 1U);
+    dll_timer_arm(test_dll(&dev), IOLINK_TIMER_T_PD, s_now_us + 2000U);
+    test_dll(&dev)->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_T_PD;
+    assert_int_equal(pump_probe_delay_ms(&dev), PM_2MS);
+
+    /* t_PD 未装载：门控不回落成 FOREVER，积压判据仍报 NOW。 */
+    init_ctx(&dev);
+    test_set_isr_master_activity(test_dll(&dev), 1U);
+    test_dll(&dev)->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_T_PD;
+    assert_int_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_NOW);
+
+#if IOLINK_FEATURE_SIO
+    /* SIO 没有 T_DSIO 时靠端口唤醒：积压也不能报 NOW。 */
+    init_ctx(&dev);
+    test_set_isr_master_activity(test_dll(&dev), 1U);
+    test_dll(&dev)->last_blocked = (uint8_t) IOLINK_DLL_BLOCK_SIO;
+    assert_int_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_FOREVER);
+#endif
+}
+
+/** @brief 微秒→毫秒的逐值边界：到期、亚毫秒、取整与精确毫秒。 */
+static void test_delay_conversion_edges(void** state)
+{
+    (void) state;
+    static const struct
+    {
+        int64_t delta_us;
+        uint32_t expected;
+    } cases[] = {
+        {-1000, IOLINK_PUMP_NOW},
+        {0, IOLINK_PUMP_NOW},
+        {-1, IOLINK_PUMP_NOW},
+        {1U, 1U},
+        {999, 1U},
+        {1000, 1U},
+        {1001, 2U},
+        {1999, 2U},
+        {2000, 2U},
+        {250000, 250U},
+    };
+
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        iolink_device_ctx_t dev;
+        init_ctx(&dev);
+        const uint64_t deadline = (uint64_t) ((int64_t) s_now_us + cases[i].delta_us);
+        dll_timer_arm(test_dll(&dev), IOLINK_TIMER_MASTER_LOST, deadline);
+
+        const uint32_t delay = pump_probe_delay_ms(&dev);
+        if (delay != cases[i].expected) {
+            print_message("conversion mismatch: delta_us=%lld delay=%u expected=%u",
+                          (long long) cases[i].delta_us, (unsigned) delay,
+                          (unsigned) cases[i].expected);
+        }
+        assert_int_equal(delay, cases[i].expected);
+    }
+}
+
+/** @brief 上界饱和在 `IOLINK_PUMP_FOREVER / 2`，且该值本身不等于 FOREVER。 */
+static void test_delay_saturation_boundary(void** state)
+{
+    (void) state;
+    const uint64_t ceiling = (uint64_t) (IOLINK_PUMP_FOREVER / 2U);
+    const uint64_t full = ceiling * 1000U;
+    assert_int_not_equal((uint32_t) ceiling, IOLINK_PUMP_FOREVER);
+
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+    dll_timer_arm(test_dll(&dev), IOLINK_TIMER_MASTER_LOST,
+                  (uint64_t) ((int64_t) s_now_us + (int64_t) full - 1000));
+    assert_int_equal(pump_probe_delay_ms(&dev), (uint32_t) ceiling - 1U);
+
+    init_ctx(&dev);
+    dll_timer_arm(test_dll(&dev), IOLINK_TIMER_MASTER_LOST,
+                  (uint64_t) ((int64_t) s_now_us + (int64_t) full - 999));
+    assert_int_equal(pump_probe_delay_ms(&dev), (uint32_t) ceiling);
+
+    init_ctx(&dev);
+    dll_timer_arm(test_dll(&dev), IOLINK_TIMER_MASTER_LOST,
+                  (uint64_t) ((int64_t) s_now_us + (int64_t) full));
+    assert_int_equal(pump_probe_delay_ms(&dev), (uint32_t) ceiling);
+}
+
+/** @brief PHY 故障采样上限：显式配置参与聚合，0 表示不参与。 */
+static void test_fault_poll_ceiling_participates(void** state)
+{
+    (void) state;
+    iolink_device_ctx_t dev;
+    init_ctx(&dev);
+    test_set_fault_poll_ms(test_dll(&dev), 7U);
+    assert_int_equal(pump_probe_delay_ms(&dev), 7U);
+
+    init_ctx(&dev);
+    test_set_fault_poll_ms(test_dll(&dev), 0U);
+    assert_int_equal(pump_probe_delay_ms(&dev), IOLINK_PUMP_FOREVER);
+
+    /* 参与取最小：timer 更早时用 timer，更晚时用采样上限。 */
+    init_ctx(&dev);
+    test_set_fault_poll_ms(test_dll(&dev), 5U);
+    dll_timer_arm(test_dll(&dev), IOLINK_TIMER_MASTER_LOST, s_now_us + 2000U);
+    assert_int_equal(pump_probe_delay_ms(&dev), 2U);
+
+    init_ctx(&dev);
+    test_set_fault_poll_ms(test_dll(&dev), 5U);
+    dll_timer_arm(test_dll(&dev), IOLINK_TIMER_MASTER_LOST, s_now_us + 20000U);
+    assert_int_equal(pump_probe_delay_ms(&dev), 5U);
+}
+
+/* =========================================================================
  * 抗自旋保险
  * ========================================================================= */
 
@@ -618,6 +799,13 @@ int main(void)
         cmocka_unit_test(test_fault_poll_default_off),
         cmocka_unit_test(test_events_without_due_action_do_not_wake),
         cmocka_unit_test(test_events_pending_disappear_contributes_deadline),
+#if IOLINK_FEATURE_SIO
+        cmocka_unit_test(test_last_blocked_timer_matrix),
+#endif
+        cmocka_unit_test(test_gate_precedes_backlog),
+        cmocka_unit_test(test_delay_conversion_edges),
+        cmocka_unit_test(test_delay_saturation_boundary),
+        cmocka_unit_test(test_fault_poll_ceiling_participates),
         cmocka_unit_test(test_spin_guard_downgrades_repeated_pending),
         cmocka_unit_test(test_spin_guard_ignores_gate_expiry),
         cmocka_unit_test(test_service_lag_tracks_unconsumed_cycles),
