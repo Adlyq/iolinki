@@ -121,8 +121,51 @@ PROBE
     fi
 done
 
+# Compile-out switches have no profile anchor (the layout is identical in both
+# directions), so their contract is "the symbol is gone from the object". Each
+# case first proves the default build defines it: without that control a typo in
+# the symbol name makes both directions pass and the gate becomes decoration.
+COMPILED_OUT_CASES=(
+    "sio_off|-DIOLINK_FEATURE_SIO=0|src/dll_api.c|iolink_dll_set_sio_mode"
+    "access_locks_off|-DIOLINK_FEATURE_ACCESS_LOCKS=0|src/isdu_cmd.c|handle_access_locks"
+    "error_count_off|-DIOLINK_FEATURE_ERROR_COUNT=0|src/isdu_cmd.c|isdu_read_error_count"
+    "system_command_off|-DIOLINK_FEATURE_SYSTEM_COMMAND=0|src/isdu_cmd.c|isdu_system_reset"
+)
+
+for entry in "${COMPILED_OUT_CASES[@]}"; do
+    IFS='|' read -r name cflags src symbol <<<"$entry"
+    # nm without -g: the SystemCommand block only leaves static symbols behind,
+    # so the probe has to see local symbols as well.
+    if ! "$CC_BIN" "${CFLAGS_BASE[@]}" -c "$ROOT/$src" -o "$TMP/co_${name}_on.o" \
+        >"$TMP/co_${name}_on.log" 2>&1; then
+        echo "profile gate: FAIL ($name: default build did not compile $src)" >&2
+        cat "$TMP/co_${name}_on.log" >&2
+        fail=1
+        continue
+    fi
+    if ! nm --defined-only "$TMP/co_${name}_on.o" 2>/dev/null | grep -q " $symbol\$"; then
+        echo "profile gate: FAIL ($name: '$symbol' is not defined by the default build)" >&2
+        fail=1
+        continue
+    fi
+    # shellcheck disable=SC2086 # intentional word splitting of the -D list
+    if ! "$CC_BIN" "${CFLAGS_BASE[@]}" $cflags -c "$ROOT/$src" -o "$TMP/co_${name}_off.o" \
+        >"$TMP/co_${name}_off.log" 2>&1; then
+        echo "profile gate: FAIL ($name: trimmed build did not compile $src)" >&2
+        cat "$TMP/co_${name}_off.log" >&2
+        fail=1
+        continue
+    fi
+    if nm --defined-only "$TMP/co_${name}_off.o" 2>/dev/null | grep -q " $symbol\$"; then
+        echo "profile gate: FAIL ($name: '$symbol' survived the switch)" >&2
+        fail=1
+        continue
+    fi
+done
+
 if [ "$fail" -ne 0 ]; then
     echo "profile gate: FAIL" >&2
     exit 1
 fi
-echo "profile gate         PASS (${#NEGATIVE_CASES[@]} mismatched profiles rejected)"
+echo "profile gate         PASS (${#NEGATIVE_CASES[@]} mismatched profiles rejected," \
+    "${#COMPILED_OUT_CASES[@]} compile-out switches proven)"
