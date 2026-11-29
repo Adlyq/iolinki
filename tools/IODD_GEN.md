@@ -58,6 +58,12 @@ before invoking the tool. A missing compiler, a failing `-I`/`-D`, or a field th
 compiler cannot fold into a constant is reported as an error, never replaced by a
 default value.
 
+The source is preprocessed once with the caller's flags, and the AST and the field
+probes both read that same preprocessed translation unit. `-O` and any
+`__OPTIMIZE__`-style conditional therefore follow the caller's configuration in
+both channels; the probes are optimized only afterwards, which cannot change a
+preprocessing decision.
+
 ## Included descriptions
 
 - `examples/reference_device/device.json` and `.xml`: counter/button/LED application;
@@ -118,29 +124,45 @@ attribute that reaches the IODD:
 
 Access rights are derived the same way the library derives them:
 
-- STORAGE entries declare the full direction mask in `access` (`READ`, `WRITE` and
-  their locked variants), so `accessRights` is `ro`, `rw` or `wo` from that mask.
+- STORAGE entries declare the full direction mask in `access`, so `accessRights` is
+  `ro`, `rw` or `wo` from that mask. Only the five complete masks
+  `RO`/`WO`/`RW`/`WO_LOCKED`/`RW_LOCKED` are accepted; bits outside
+  `READ`/`WRITE`/`LOCK_PARAM`, `LOCK_PARAM` without `WRITE`, and a mask with no
+  direction are rejected with their own reason instead of being exported as `ro`.
 - HANDLER entries pass only the Parameter lock policy (`0U` or
-  `IOLINK_OD_ACCESS_LOCK_PARAM`). Read access comes from a non-NULL read callback;
-  write access comes from a non-NULL write callback, or — for
-  `IOLINK_OD_WRITE_TRIGGER` — from a non-NULL `on_change` action. A TRIGGER entry
-  with a write callback is a contradiction and is rejected, as is a TRIGGER entry
-  without an action or a HANDLER entry with no direction at all.
+  `IOLINK_OD_ACCESS_LOCK_PARAM`). Any other value — including a direction or an
+  unknown bit — is rejected rather than masked away. Read access comes from a
+  non-NULL read callback; write access comes from a non-NULL write callback, or —
+  for `IOLINK_OD_WRITE_TRIGGER` — from a non-NULL `on_change` action. A TRIGGER
+  entry with a write callback is a contradiction and is rejected, as is a TRIGGER
+  entry without an action, a TRIGGER entry that declares data storage, and a
+  HANDLER entry with no direction at all.
+- An entry with no write direction that still binds `validate`/`on_change` is
+  rejected: those hooks could never run (the initialization self-check reports the
+  same table as a read-only hook).
 - The Parameter lock itself is not an IODD attribute; it stays a protocol property.
+
+Scalar bounds are checked against the declared codec as well: `low <= high` and
+`high` within the U8/U16/U32/Boolean maximum.
 
 The exported `defaultValue` is the entry's `scalar_default`: it must lie inside the
 declared range unless the entry is TRIGGER (whose default value is not stored).
 Byte strings have no default content and therefore no `defaultValue`.
 
-Types come from compiler semantics, not from source text: fixed-width typedefs,
-objects declared in headers, struct member pointers (`&state.counter`), macro aliases
-for indices/names and `#if`-selected entries are all resolved under the given
-`--cc`/`--target`/`--cflag` configuration. Callback NULL-ness must be a constant
-expression the compiler can fold — `NULL`, `0`, a cast such as
-`((iolink_od_change_fn) NULL)`, or a macro expanding to one of those. A table the
-compiler cannot fold, a table without a constant initializer, duplicate indices
-within one source or across the given `--od` sources, and entries the runtime would
-reject are all errors: the tool never emits a guessed datatype, range or direction.
+Entry names come from the `name` field, not from scanning the entry's source text:
+the compiler folds the field's characters, so a literal, `"xName" + 1`, a `const`
+array (optionally with an offset), a macro alias or a constant conditional yields
+the resulting string. A name whose contents are only known at run time cannot be
+folded and is an explicit error, never a guess. Types and other fields work the
+same way: fixed-width typedefs, objects declared in headers, struct member pointers
+(`&state.counter`), macro aliases for indices and `#if`-selected entries are
+resolved under the given `--cc`/`--target`/`--cflag` configuration. Callback
+NULL-ness must be a constant expression the compiler can fold — `NULL`, `0`, a cast
+such as `((iolink_od_change_fn) NULL)`, or a macro expanding to one of those. A
+table the compiler cannot fold, a table without a constant initializer, duplicate
+indices within one source or across the given `--od` sources, and entries the
+runtime would reject are all errors: the tool never emits a guessed datatype, range
+or direction.
 
 Process data supports one unconditional input/output record, unsigned/signed
 integer fields and one-bit booleans. Conditional layouts, events, translations,

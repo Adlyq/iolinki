@@ -167,5 +167,254 @@ class OdIoddExport(unittest.TestCase):
         self.assertNotIn('defaultValue', variables[0])
 
 
+EXPORT_INCLUDE = ['-I' + str(ROOT / 'include')]
+
+# 负例直接写裸常量结构体：宏的编译期断言先拦住它们，就测不到提取规则本身。
+EXPORT_STUBS = (
+    'static iolink_result_t stub_read(iolink_app_t* self, const iolink_od_entry_t* entry,\n'
+    '                                 uint8_t* out, size_t cap)\n'
+    '{\n'
+    '    (void) self;\n'
+    '    (void) entry;\n'
+    '    (void) out;\n'
+    '    (void) cap;\n'
+    '    return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);\n'
+    '}\n'
+    'static iolink_result_t stub_write(iolink_app_t* self, const iolink_od_entry_t* entry,\n'
+    '                                  uint8_t subindex, const uint8_t* data, size_t len)\n'
+    '{\n'
+    '    (void) self;\n'
+    '    (void) entry;\n'
+    '    (void) subindex;\n'
+    '    (void) data;\n'
+    '    (void) len;\n'
+    '    return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);\n'
+    '}\n'
+    'static iolink_result_t stub_validate(iolink_app_t* self, const iolink_od_entry_t* entry,\n'
+    '                                     const uint8_t* data, size_t len)\n'
+    '{\n'
+    '    (void) self;\n'
+    '    (void) entry;\n'
+    '    (void) data;\n'
+    '    (void) len;\n'
+    '    return iolink_result_ok(0U);\n'
+    '}\n'
+    'static void stub_change(iolink_app_t* self, const iolink_od_entry_t* entry,\n'
+    '                        const uint8_t* data, size_t len)\n'
+    '{\n'
+    '    (void) self;\n'
+    '    (void) entry;\n'
+    '    (void) data;\n'
+    '    (void) len;\n'
+    '}\n'
+    'static uint16_t g_value;\n'
+    'static uint32_t g_word;\n'
+    'static uint8_t g_flag;\n'
+)
+
+
+def bare_entry(fields):
+    return '{' + ', '.join(f'.{name} = {value}' for name, value in fields.items()) + '}'
+
+
+def bare_scalar(**overrides):
+    fields = {
+        'index': '0x0100U',
+        'datatype': 'IOLINK_OD_DT_U16',
+        'access': 'IOLINK_OD_ACCESS_RW',
+        'write_semantics': 'IOLINK_OD_WRITE_VOLATILE',
+        'storage': 'IOLINK_OD_STORAGE_VOLATILE',
+        'backend': 'IOLINK_OD_BACKEND_STORAGE',
+        'u.storage': '{.value = (uint8_t *) &g_value}',
+        'range_min': '0U',
+        'range_max': '10U',
+        'scalar_default': '0U',
+        'name': '"T"',
+    }
+    fields.update(overrides)
+    return bare_entry(fields)
+
+
+def bare_handler(**overrides):
+    fields = {
+        'index': '0x0100U',
+        'datatype': 'IOLINK_OD_DT_U8',
+        'access': '0U',
+        'write_semantics': 'IOLINK_OD_WRITE_VOLATILE',
+        'storage': 'IOLINK_OD_STORAGE_VOLATILE',
+        'backend': 'IOLINK_OD_BACKEND_HANDLER',
+        'u.handler': '{.read = stub_read, .write = stub_write}',
+        'range_min': '0U',
+        'range_max': '10U',
+        'scalar_default': '0U',
+        'name': '"T"',
+    }
+    fields.update(overrides)
+    return bare_entry(fields)
+
+
+class OdIoddExtractionRules(unittest.TestCase):
+    """提取规则必须与初始化期自检一致，且只接受编译器能确定的值。"""
+
+    def extract_source(self, text, *, extra='', cflags=(), target=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'od.c'
+            path.write_text(text)
+            config = iodd_extract.BuildConfig(CC, target or TARGET,
+                                              EXPORT_INCLUDE + list(cflags))
+            return iodd_extract.extract(path, config)
+
+    def extract_entries(self, *entries, extra='', cflags=(), target=None):
+        text = ('#include "iolinki/od.h"\n' + EXPORT_STUBS + extra +
+                'static const iolink_od_entry_t t[] = {\n' + ',\n'.join(entries) + '\n};\n')
+        return self.extract_source(text, extra='', cflags=cflags, target=target)
+
+    def test_storage_access_mask_accepts_exactly_the_permission_combinations(self):
+        for mask, rights in {'1U': 'ro', '2U': 'wo', '3U': 'rw', '6U': 'wo',
+                             '7U': 'rw'}.items():
+            with self.subTest(mask=mask):
+                variable, = self.extract_entries(bare_scalar(access=mask))
+                self.assertEqual(variable['accessRights'], rights)
+
+    def test_storage_access_mask_rejections_name_the_broken_rule(self):
+        cases = {
+            '5U': 'LOCK_PARAM without WRITE',
+            '4U': 'LOCK_PARAM without WRITE',
+            '9U': 'bits outside READ, WRITE and LOCK_PARAM',
+            '8U': 'bits outside READ, WRITE and LOCK_PARAM',
+            '0U': 'no access direction',
+        }
+        for mask, reason in cases.items():
+            with self.subTest(mask=mask):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError, reason):
+                    self.extract_entries(bare_scalar(access=mask))
+
+    def test_handler_access_is_only_the_parameter_lock_policy(self):
+        variable, = self.extract_entries(bare_handler(access='4U', **{'u.handler': '{.read = stub_read}'}))
+        self.assertEqual(variable['accessRights'], 'ro')
+        for policy in ('8U', '1U', '6U'):
+            with self.subTest(policy=policy):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError,
+                                            'Parameter lock policy'):
+                    self.extract_entries(bare_handler(access=policy))
+
+    def test_read_only_entries_reject_write_hooks(self):
+        for entry in (bare_scalar(access='1U', validate='stub_validate'),
+                      bare_scalar(access='1U', on_change='stub_change'),
+                      bare_handler(access='0U', **{'u.handler': '{.read = stub_read}',
+                                                   'validate': 'stub_validate'})):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError,
+                                            'read-only but binds'):
+                    self.extract_entries(entry)
+
+    def test_trigger_entries_do_not_store_and_need_an_action(self):
+        with self.assertRaisesRegex(iodd_extract.ExtractionError,
+                                    'TRIGGER entry declares storage DS'):
+            self.extract_entries(bare_scalar(write_semantics='IOLINK_OD_WRITE_TRIGGER',
+                                             storage='IOLINK_OD_STORAGE_DS',
+                                             on_change='stub_change'))
+        with self.assertRaisesRegex(iodd_extract.ExtractionError,
+                                    'TRIGGER entry has no on_change action'):
+            self.extract_entries(bare_scalar(write_semantics='IOLINK_OD_WRITE_TRIGGER'))
+        with self.assertRaisesRegex(iodd_extract.ExtractionError,
+                                    'TRIGGER entry declares a write callback'):
+            self.extract_entries(bare_handler(write_semantics='IOLINK_OD_WRITE_TRIGGER',
+                                              on_change='stub_change'))
+        variable, = self.extract_entries(
+            bare_scalar(write_semantics='IOLINK_OD_WRITE_TRIGGER', range_min='1U',
+                        range_max='1U', scalar_default='0U', on_change='stub_change'))
+        self.assertEqual(variable['accessRights'], 'rw')
+        self.assertNotIn('defaultValue', variable)
+
+    def test_scalar_bounds_follow_the_codec(self):
+        cases = (
+            (bare_scalar(datatype='IOLINK_OD_DT_U8', range_max='0x100U'),
+             'upper bound 256 exceeds the U8 maximum 255'),
+            (bare_scalar(range_min='10U', range_max='5U'),
+             'lower bound 10 exceeds upper bound 5'),
+            (bare_scalar(datatype='IOLINK_OD_DT_BOOL', range_max='2U'),
+             'upper bound 2 exceeds the BOOL maximum 1'),
+            (bare_scalar(range_max='10U', scalar_default='50U'), 'default value 50 outside'),
+        )
+        for entry, reason in cases:
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError, reason):
+                    self.extract_entries(entry)
+
+    def test_unknown_field_codes_are_rejected(self):
+        for overrides, reason in [
+            ({'storage': '2U'}, 'unknown storage code'),
+            ({'datatype': '7U'}, 'unknown datatype code'),
+            ({'write_semantics': '3U'}, 'unknown write semantics'),
+            ({'backend': '2U'}, 'unknown backend'),
+        ]:
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError, reason):
+                    self.extract_entries(bare_scalar(**overrides))
+
+    def test_entry_name_is_read_from_the_name_field(self):
+        extra = ('static const char k_name[] = "ArrayName";\n'
+                 '#define ENTRY_NAME "MacroName"\n')
+        decoy = ('{.index = 0x0104U, .datatype = IOLINK_OD_DT_U16, '
+                 '.access = IOLINK_OD_ACCESS_RW, .write_semantics = IOLINK_OD_WRITE_VOLATILE, '
+                 '.storage = IOLINK_OD_STORAGE_VOLATILE, .backend = IOLINK_OD_BACKEND_STORAGE, '
+                 '.u.storage = {.value = (uint8_t *) &g_value}, '
+                 '.block_default = (const uint8_t *) "decoy", .range_min = 0U, '
+                 '.range_max = 10U, .name = "Real"}')
+        variables = self.extract_entries(
+            bare_scalar(index='0x0100U', name='"xName" + 1'),
+            bare_scalar(index='0x0101U', name='k_name + 5'),
+            bare_scalar(index='0x0102U', name='ENTRY_NAME'),
+            bare_scalar(index='0x0103U', name='(0 ? "Wrong" : "Chosen")'),
+            decoy,
+            extra=extra)
+        self.assertEqual([v['name'] for v in variables],
+                         ['Name', 'Name', 'MacroName', 'Chosen', 'Real'])
+
+    def test_entry_name_must_be_a_compile_time_string(self):
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'not a compile-time string'):
+            self.extract_entries(bare_scalar(name='g_external_name'),
+                                 extra='extern char g_external_name[];\n')
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'the entry name is NULL'):
+            self.extract_entries(bare_scalar(name='NULL'))
+
+    def test_extraction_uses_the_caller_preprocessing_configuration(self):
+        source = (
+            '#include "iolinki/od.h"\n'
+            'static uint16_t g_value;\n'
+            'static uint8_t g_flag;\n'
+            'static const iolink_od_entry_t t[] = {\n'
+            '#if defined(__OPTIMIZE__)\n'
+            '    IOLINK_OD_STORAGE_BOOL(0x0100U, &g_flag, IOLINK_OD_ACCESS_RW,\n'
+            '                           IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
+            '                           0U, 1U, 0U, "Optimized", NULL, NULL),\n'
+            '#else\n'
+            '    IOLINK_OD_STORAGE_SCALAR(0x0101U, &g_value, IOLINK_OD_ACCESS_RW,\n'
+            '                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
+            '                             0U, 100U, 0U, "Plain", NULL, NULL),\n'
+            '#endif\n'
+            '};\n')
+        plain = self.extract_source(source, cflags=['-O0'])
+        optimized = self.extract_source(source, cflags=['-O2'])
+        self.assertEqual([(v['index'], v['datatype'], v['bitLength'], v['name']) for v in plain],
+                         [(0x0101, 'UIntegerT', 16, 'Plain')])
+        self.assertEqual(
+            [(v['index'], v['datatype'], v['bitLength'], v['name']) for v in optimized],
+            [(0x0100, 'BooleanT', 1, 'Optimized')])
+
+    def test_target_abi_does_not_change_the_export(self):
+        entries = (
+            bare_scalar(index='0x0100U', datatype='IOLINK_OD_DT_U8', range_max='0xFFU',
+                        **{'u.storage': '{.value = (uint8_t *) &g_flag}'}),
+            bare_scalar(index='0x0101U', datatype='IOLINK_OD_DT_U32', range_max='0xFFFFFFFFU',
+                        **{'u.storage': '{.value = (uint8_t *) &g_word}'}),
+        )
+        arm = self.extract_entries(*entries)
+        host = self.extract_entries(*entries, target='x86_64-unknown-linux-gnu')
+        self.assertEqual(arm, host)
+        self.assertEqual([v['bitLength'] for v in arm], [8, 32])
+
+
 if __name__ == '__main__':
     unittest.main()

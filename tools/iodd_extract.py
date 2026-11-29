@@ -2,9 +2,9 @@
 """从 C 对象字典表提取 IODD 变量描述。
 
 C 表是参数元数据的唯一事实源。提取只使用编译器给出的语义：Clang AST 提供
-表变量、元素划分与字段布局，编译器常量折叠提供字段值。两者都必须来自调用
-方显式给出的编译配置（`--cc`、`--target`、`--cflag`）；本模块不读取
-`compile_commands.json`，也不把宿主 ABI 当作目标 ABI。
+表变量、元素划分与字段布局，编译器常量折叠提供字段值与名称字符。两者都来自
+同一个按调用方显式编译配置（`--cc`、`--target`、`--cflag`）预处理过的翻译
+单元；本模块不读取 `compile_commands.json`，也不把宿主 ABI 当作目标 ABI。
 
 任何无法由编译器确定的值都是显式错误：不做正则解析、不猜类型、不把
 "不是字面 NULL" 当作非空、不把表达式文本当作值。
@@ -18,6 +18,7 @@ from pathlib import Path
 ENTRY_TYPE = 'iolink_od_entry_t'
 
 SCALAR_WIDTHS = {'U8': 8, 'U16': 16, 'U32': 32}
+SCALAR_MAXIMUMS = {'U8': 0xFF, 'U16': 0xFFFF, 'U32': 0xFFFFFFFF, 'BOOL': 1}
 
 # 这些名字来自公共头 include/iolinki/od.h；值由编译器求值，不在本文件写死。
 DT_CONSTANTS = {
@@ -41,8 +42,10 @@ BACKEND_CONSTANTS = {
     'IOLINK_OD_BACKEND_STORAGE': 'STORAGE',
     'IOLINK_OD_BACKEND_HANDLER': 'HANDLER',
 }
-
-C_ESCAPES = {'n': '\n', 't': '\t', 'r': '\r', '0': '\0', '\\': '\\', '"': '"', "'": "'"}
+STORAGE_CONSTANTS = {
+    'IOLINK_OD_STORAGE_VOLATILE': 'VOLATILE',
+    'IOLINK_OD_STORAGE_DS': 'DS',
+}
 
 
 class ExtractionError(ValueError):
@@ -70,7 +73,6 @@ class BuildConfig:
         self.cc = str(cc)
         self.target = str(target)
         self.cflags = tuple(str(flag) for flag in cflags)
-
 
 
 def _run(command, what):
@@ -145,41 +147,6 @@ class _Ast:
             'reach a definition of the entry type')
 
 
-def _first_string_literal(node):
-    for child in _walk(node):
-        if child.get('kind') == 'StringLiteral':
-            return child.get('value')
-    return None
-
-
-def _unescape(literal, where):
-    text = literal[1:-1]
-    result, index = [], 0
-    while index < len(text):
-        char = text[index]
-        if char != '\\':
-            result.append(char)
-            index += 1
-            continue
-        index += 1
-        if index >= len(text):
-            raise ExtractionError(f'{where}: unterminated escape in the entry name')
-        escape = text[index]
-        if escape in C_ESCAPES:
-            result.append(C_ESCAPES[escape])
-            index += 1
-        elif escape == 'x':
-            digits = re.match(r'[0-9A-Fa-f]+', text[index + 1:])
-            if not digits:
-                raise ExtractionError(f'{where}: malformed \\x escape in the entry name')
-            result.append(chr(int(digits.group(0), 16)))
-            index += 1 + len(digits.group(0))
-        else:
-            raise ExtractionError(
-                f'{where}: unsupported escape "\\{escape}" in the entry name; use a plain string')
-    return ''.join(result)
-
-
 def _field_paths(record, prefix=()):
     """把记录布局展开成 (字段路径, 名称) 列表。
 
@@ -208,10 +175,11 @@ def _field_paths(record, prefix=()):
     return paths
 
 
-VALUE_FIELDS = ('index', 'datatype', 'access', 'write_semantics', 'backend', 'block_len',
-                'capacity', 'range_min', 'range_max', 'scalar_default')
+VALUE_FIELDS = ('index', 'datatype', 'access', 'write_semantics', 'storage', 'backend',
+                'block_len', 'capacity', 'range_min', 'range_max', 'scalar_default')
 HANDLER_FIELDS = ('u_handler_read', 'u_handler_write')
 NULLABLE_FIELDS = ('name', 'validate', 'on_change')
+
 
 def _accessor(node, path):
     text = f'({node})'
@@ -223,8 +191,8 @@ def _accessor(node, path):
 def _probe_calls(layout, tables):
     """为每个字段生成 (探针名, C 表达式)。
 
-    值字段求值，指针字段只求值 NULL/非 NULL——那是编译器对初始化器的判定，
-    不是对表达式文本的解释。
+    值字段求值，指针字段求值 NULL/非 NULL——那是编译器对初始化器的判定，
+    不是对表达式文本的解释。名称长度同样由编译器折叠，供随后逐字符读取。
     """
     probes = []
     for table_index, table in enumerate(tables):
@@ -238,53 +206,127 @@ def _probe_calls(layout, tables):
                 elif name in NULLABLE_FIELDS or name in HANDLER_FIELDS:
                     probes.append((f'{prefix}_{element}_{name}_null',
                                    f'({_accessor(entry, path)} == 0) ? 1ULL : 0ULL'))
-    for label in list(DT_CONSTANTS) + list(SEMANTICS_CONSTANTS) + list(ACCESS_CONSTANTS) + \
-            list(BACKEND_CONSTANTS):
-        probes.append((f'iolinki_iodd_const_{label}', f'(unsigned long long) ({label})'))
+                    if name == 'name':
+                        probes.append((f'{prefix}_{element}_name_length',
+                                       f'({_accessor(entry, path)} == 0) ? 0ULL : '
+                                       f'(unsigned long long) __builtin_strlen('
+                                       f'{_accessor(entry, path)})'))
     return probes
 
 
-PROBE_DEFINE = re.compile(
-    r'^define [^\n]*@(iolinki_[A-Za-z0-9_]+)\(\)[^\n]*\n(?:[^\n]*\n)*?\s*ret i\d+ (-?\d+)',
-    re.M)
+CONSTANT_NAMES = list(DT_CONSTANTS) + list(SEMANTICS_CONSTANTS) + list(ACCESS_CONSTANTS) + \
+    list(BACKEND_CONSTANTS) + list(STORAGE_CONSTANTS)
 
 
-def _evaluate(config, source, layout, tables):
-    """让编译器在目标 ABI 下折叠每个字段；未折叠成常量的字段显式失败。"""
-    probes = _probe_calls(layout, tables)
-    lines = [f'#include "{source}"', '']
-    # 每个探针都是外部链接函数：编译器必须保留它，字段值因此以 `ret` 常量出现。
-    for name, expression in probes:
-        lines.append(f'unsigned long long {name}(void) {{ return {expression}; }}')
-    with tempfile.TemporaryDirectory(prefix='iolinki-iodd-probe-') as temporary:
-        path = Path(temporary) / 'probe.c'
-        path.write_text('\n'.join(lines) + '\n')
-        output = Path(temporary) / 'probe.ll'
-        command = [config.cc, '-std=c99', '--target=' + config.target,
-                   '-O2', '-w', '-S', '-emit-llvm', '-o', str(output), str(path)]
-        command[1:1] = list(config.cflags)
-        _run(command, 'probing the C object dictionary')
-        text = output.read_text()
-    values = {}
-    for match in PROBE_DEFINE.finditer(text):
-        values[match.group(1)] = int(match.group(2))
-    missing = [name for name, _ in probes if name not in values]
+def _constant_values(config, workdir):
+    """求公共头里的常量值。
+
+    表所在的翻译单元已经预处理过，宏定义不再保留；常量因此从同一份
+    调用方配置（include/define 相同）直接编译公共头得到，仍由编译器给值。
+    """
+    lines = ['#include "iolinki/od.h"', '']
+    for label in CONSTANT_NAMES:
+        lines.append(f'unsigned long long iolinki_iodd_const_{label}(void) '
+                     f'{{ return (unsigned long long) ({label}); }}')
+    path = workdir / 'constants.c'
+    path.write_text('\n'.join(lines) + '\n')
+    output = workdir / 'constants.ll'
+    command = [config.cc, '-std=c99', '--target=' + config.target, '-w', '-S', '-emit-llvm',
+               '-o', str(output), str(path)]
+    command[1:1] = list(config.cflags)
+    _run(command, 'reading the public OD constants')
+    values = _probe_values(output.read_text())
+    missing = [name for name in CONSTANT_NAMES if f'iolinki_iodd_const_{name}' not in values]
     if missing:
         raise ExtractionError(
-            'the compiler did not treat these entry fields as compile-time constants under the '
-            'given configuration: ' + ', '.join(missing[:6]) + (' ...' if len(missing) > 6 else ''))
+            'the compiler did not expose these public OD constants under the given '
+            'configuration: ' + ', '.join(missing[:6]))
     return values
 
 
-def _ast_tree(config, source):
+PROBE_HEAD = re.compile(r'^define [^\n]*@(iolinki_[A-Za-z0-9_]+)\([^)]*\)[^\n]*$', re.M)
+PROBE_RETURN = re.compile(r'^\s*ret i\d+ (-?\d+)\s*$', re.M)
+
+
+def _probe_values(text):
+    """解析每个探针函数体里的常量 `ret`。
+
+    逐函数切分而不是跨行匹配：未折叠的探针会留下调用和寄存器返回值，跨行
+    正则会把下一个函数的 `ret` 算到前一个探针上。
+    """
+    values = {}
+    heads = list(PROBE_HEAD.finditer(text))
+    for position, head in enumerate(heads):
+        end = heads[position + 1].start() if position + 1 < len(heads) else len(text)
+        returned = PROBE_RETURN.search(text, head.end(), end)
+        if returned:
+            values[head.group(1)] = int(returned.group(1))
+    return values
+
+
+def _preprocess(config, source, workdir):
+    """按调用方 flags 预处理一次，作为 AST 与求值的共同输入。"""
+    output = workdir / 'od.i'
+    command = [config.cc, '-std=c99', '--target=' + config.target, '-E', '-o', str(output),
+               str(source)]
+    command[1:1] = list(config.cflags)
+    _run(command, 'preprocessing the C object dictionary')
+    return output
+
+
+def _ast_tree(config, preprocessed):
     command = [config.cc, '-std=c99', '--target=' + config.target, '-w',
-               '-fsyntax-only', '-Xclang', '-ast-dump=json', str(source)]
+               '-fsyntax-only', '-Xclang', '-ast-dump=json', str(preprocessed)]
     command[1:1] = list(config.cflags)
     try:
         tree = json.loads(_run(command, 'parsing the C object dictionary'))
     except json.JSONDecodeError as error:
         raise ExtractionError('the compiler did not produce a readable AST') from error
     return _Ast(tree)
+
+
+def _evaluate(config, preprocessed, probes, workdir, label):
+    """让编译器在目标 ABI 下折叠每个探针；返回已折叠值和未折叠的探针名。
+
+    输入已经是按调用方 flags 预处理过的固定翻译单元，`-O2` 只作用于这份
+    输入，因此不会改变任何 `#if` 或 `__OPTIMIZE__` 的选择。
+    """
+    lines = [preprocessed.read_text().rstrip('\n')]
+    # 每个探针都是外部链接函数：编译器必须保留它，字段值因此以 `ret` 常量出现。
+    for name, expression in probes:
+        lines.append(f'unsigned long long {name}(void) {{ return {expression}; }}')
+    path = workdir / f'{label}.i'
+    path.write_text('\n'.join(lines) + '\n')
+    output = workdir / f'{label}.ll'
+    command = [config.cc, '-std=c99', '--target=' + config.target, '-O2', '-w', '-S',
+               '-emit-llvm', '-o', str(output), str(path)]
+    command[1:1] = list(config.cflags)
+    _run(command, 'probing the C object dictionary')
+    text = output.read_text()
+    values = _probe_values(text)
+    missing = [name for name, _ in probes if name not in values]
+    return values, missing
+
+
+def _require_probes(values, missing, tables, source):
+    """未折叠的探针都是显式失败；名称长度的失败单独说明原因。"""
+    if not missing:
+        return
+    lengths = [probe for probe in missing if probe.endswith('_name_length')]
+    others = [probe for probe in missing if not probe.endswith('_name_length')]
+    if others:
+        raise ExtractionError(
+            'the compiler did not treat these entry fields as compile-time constants under the '
+            'given configuration: ' + ', '.join(others[:6]) + (' ...' if len(others) > 6 else ''))
+    for probe in lengths:
+        match = re.fullmatch(r'iolinki_iodd_probe_(\d+)_(\d+)_name_length', probe)
+        table_index, element = int(match.group(1)), int(match.group(2))
+        where = f"{source}: {tables[table_index]['symbol']}[{element}]"
+        if values.get(f'iolinki_iodd_probe_{table_index}_{element}_name_null'):
+            raise ExtractionError(f'{where}: the entry name is NULL; an IODD variable needs a text')
+        raise ExtractionError(
+            f'{where}: the entry name is not a compile-time string; the compiler did not fold its '
+            'length, so a runtime buffer cannot be exported')
 
 
 def _constants(values):
@@ -297,7 +339,8 @@ def _constants(values):
     semantics = {lookup(name): label for name, label in SEMANTICS_CONSTANTS.items()}
     access = {name[len('IOLINK_OD_ACCESS_'):]: lookup(name) for name in ACCESS_CONSTANTS}
     backends = {lookup(name): label for name, label in BACKEND_CONSTANTS.items()}
-    return datatypes, semantics, access, backends
+    storages = {lookup(name): label for name, label in STORAGE_CONSTANTS.items()}
+    return datatypes, semantics, access, backends, storages
 
 
 def _access_rights(mask, access, where):
@@ -313,11 +356,88 @@ def _access_rights(mask, access, where):
         'give it a read callback, a write callback or a TRIGGER action')
 
 
-def _entry_name(element, where):
-    literal = _first_string_literal(element)
-    if literal is None:
-        raise ExtractionError(f'{where}: the entry name is not a string literal')
-    return _unescape(literal, where)
+def _storage_mask(mask, access, where):
+    """STORAGE 的完整权限掩码：只有 1/2/3/6/7 合法（与初始化自检一致）。"""
+    known = access['READ'] | access['WRITE'] | access['LOCK_PARAM']
+    if mask & ~known:
+        raise ExtractionError(
+            f'{where}: STORAGE access 0x{mask:02X} sets bits outside READ, WRITE and LOCK_PARAM; '
+            'the field holds the full permission mask (RO, WO, RW, WO_LOCKED or RW_LOCKED)')
+    if (mask & access['LOCK_PARAM']) and not (mask & access['WRITE']):
+        raise ExtractionError(
+            f'{where}: STORAGE access 0x{mask:02X} sets LOCK_PARAM without WRITE; the Parameter '
+            'lock protects write access, so a read-only lock is a dead attribute')
+    if not mask & (access['READ'] | access['WRITE']):
+        raise ExtractionError(
+            f'{where}: the entry has no access direction, so it can never be read or written; '
+            'give it a read direction, a write direction or a TRIGGER action')
+    return mask
+
+
+def _handler_mask(policy, values, prefix, access, write_semantics, where):
+    """HANDLER 的 access 只承载锁策略；方向由 callbacks（TRIGGER 由动作）推导。"""
+    if policy & ~access['LOCK_PARAM']:
+        raise ExtractionError(
+            f'{where}: HANDLER access 0x{policy:02X} is not the Parameter lock policy; only 0 or '
+            'LOCK_PARAM belongs there, the direction comes from the callbacks')
+    mask = policy & access['LOCK_PARAM']
+    if not values[prefix + '_u_handler_read_null']:
+        mask |= access['READ']
+    if write_semantics == 'TRIGGER':
+        if not values[prefix + '_u_handler_write_null']:
+            raise ExtractionError(
+                f'{where}: a TRIGGER entry declares a write callback; the action is '
+                'on_change, so that write backend would never run')
+        if values[prefix + '_on_change_null']:
+            raise ExtractionError(
+                f'{where}: a TRIGGER entry has no on_change action, so it could never '
+                'be triggered (the write direction is derived from on_change)')
+        mask |= access['WRITE']
+    elif not values[prefix + '_u_handler_write_null']:
+        mask |= access['WRITE']
+    return mask
+
+
+def _name_probes(tables, lengths):
+    probes = []
+    for table_index, table in enumerate(tables):
+        for element in range(len(table['elements'])):
+            for offset in range(lengths[(table_index, element)]):
+                probes.append((f'iolinki_iodd_name_{table_index}_{element}_{offset}',
+                               f'(unsigned long long) (unsigned char) '
+                               f'({table["symbol"]}[{element}].name[{offset}])'))
+    return probes
+
+
+def _names(config, preprocessed, tables, lengths, workdir, source):
+    """读取 name 字段指向的字符串内容。
+
+    只按编译器折叠出的字符取值：字面量、`+` 偏移、const 数组、宏别名与常量
+    条件选择都落在同一份预处理结果里；运行期才确定的缓冲无法折叠，显式失败。
+    """
+    names = {}
+    for table_index, table in enumerate(tables):
+        for element in range(len(table['elements'])):
+            names[(table_index, element)] = ''
+    probes = _name_probes(tables, lengths)
+    if not probes:
+        return names
+    values, missing = _evaluate(config, preprocessed, probes, workdir, 'names')
+    if missing:
+        match = re.fullmatch(r'iolinki_iodd_name_(\d+)_(\d+)_(\d+)', missing[0])
+        table_index, element, offset = (int(match.group(1)), int(match.group(2)),
+                                        int(match.group(3)))
+        where = f"{source}: {tables[table_index]['symbol']}[{element}]"
+        raise ExtractionError(
+            f'{where}: the entry name is not a compile-time string; the compiler did not fold '
+            f'name[{offset}], so a runtime buffer cannot be exported')
+    for table_index, table in enumerate(tables):
+        for element in range(len(table['elements'])):
+            length = lengths[(table_index, element)]
+            names[(table_index, element)] = ''.join(
+                chr(values[f'iolinki_iodd_name_{table_index}_{element}_{offset}'])
+                for offset in range(length))
+    return names
 
 
 def _variable(index, name, kind, bit_length, access_rights, lower=None, upper=None):
@@ -335,6 +455,16 @@ def _variable(index, name, kind, bit_length, access_rights, lower=None, upper=No
         variable['lowerValue'] = lower
         variable['upperValue'] = upper
     return variable
+
+
+def _range_bounds(values, prefix, kind, where):
+    low, high = values[prefix + '_range_min'], values[prefix + '_range_max']
+    if low > high:
+        raise ExtractionError(f'{where}: lower bound {low} exceeds upper bound {high}')
+    maximum = SCALAR_MAXIMUMS[kind]
+    if high > maximum:
+        raise ExtractionError(f'{where}: upper bound {high} exceeds the {kind} maximum {maximum}')
+    return low, high
 
 
 def _apply_default(variable, kind, default, semantics, where):
@@ -377,88 +507,98 @@ def extract(source, config):
     """读取一个 OD 源的 `const iolink_od_entry_t[]` 表，返回 IODD 变量描述。
 
     输出只由编译器给出的值构成：字段名来自真实的 `FieldDecl` 布局，字段值来自
-    编译器在目标 ABI 下的常量折叠。任何一步无法确定都是异常，不是默认值。
+    编译器在目标 ABI 下的常量折叠，名称内容来自对 `name` 字段的逐字符折叠。
+    任何一步无法确定都是异常，不是默认值。
     """
     source = Path(source).resolve()
     if not source.is_file():
         raise ExtractionError(f'OD source not found: {source}')
-    ast = _ast_tree(config, source)
-    layout = ast.layout()
-    tables = _tables(ast, source)
-    values = _evaluate(config, source, layout, tables)
-    datatypes, semantics, access, backends = _constants(values)
-    variables, seen = [], set()
-    for table_index, table in enumerate(tables):
-        for element, node in enumerate(table['elements']):
-            prefix = f'iolinki_iodd_probe_{table_index}_{element}'
-            where = f"{source}: {table['symbol']}[{element}]"
-            index = values[prefix + '_index']
-            if not 16 <= index <= 65535:
-                raise ExtractionError(f'{where}: variable index {index} out of range')
-            if index in seen:
-                raise ExtractionError(f'{where}: duplicate variable index {index}')
-            seen.add(index)
-            backend = backends.get(values[prefix + '_backend'])
-            if backend is None:
-                raise ExtractionError(
-                    f'{where}: unknown backend {values[prefix + "_backend"]}')
-            write_semantics = semantics.get(values[prefix + '_write_semantics'])
-            if write_semantics is None:
-                raise ExtractionError(
-                    f'{where}: unknown write semantics {values[prefix + "_write_semantics"]}')
-            kind = datatypes.get(values[prefix + '_datatype'])
-            if kind is None:
-                raise ExtractionError(
-                    f'{where}: unknown datatype code {values[prefix + "_datatype"]}')
-            mask = values[prefix + '_access']
-            if backend == 'HANDLER':
-                # 与 `src/od.c:od_entry_access` 相同的规则：access 只承载锁策略，
-                # 方向由 callbacks 推导；TRIGGER 的动作是 on_change。
-                if mask & (access['READ'] | access['WRITE']):
+    with tempfile.TemporaryDirectory(prefix='iolinki-iodd-') as temporary:
+        workdir = Path(temporary)
+        preprocessed = _preprocess(config, source, workdir)
+        ast = _ast_tree(config, preprocessed)
+        layout = ast.layout()
+        tables = _tables(ast, source)
+        values, missing = _evaluate(config, preprocessed, _probe_calls(layout, tables),
+                                    workdir, 'values')
+        _require_probes(values, missing, tables, source)
+        values.update(_constant_values(config, workdir))
+        datatypes, semantics, access, backends, storages = _constants(values)
+        entries, lengths, seen = [], {}, set()
+        for table_index, table in enumerate(tables):
+            for element, node in enumerate(table['elements']):
+                prefix = f'iolinki_iodd_probe_{table_index}_{element}'
+                where = f"{source}: {table['symbol']}[{element}]"
+                index = values[prefix + '_index']
+                if not 16 <= index <= 65535:
+                    raise ExtractionError(f'{where}: variable index {index} out of range')
+                if index in seen:
+                    raise ExtractionError(f'{where}: duplicate variable index {index}')
+                seen.add(index)
+                backend = backends.get(values[prefix + '_backend'])
+                if backend is None:
                     raise ExtractionError(
-                        f'{where}: a HANDLER entry carries direction bits in access; only the '
-                        'lock policy belongs there')
-                mask = mask & access['LOCK_PARAM']
-                if not values[prefix + '_u_handler_read_null']:
-                    mask |= access['READ']
-                action = values[prefix + '_u_handler_write_null']
+                        f'{where}: unknown backend {values[prefix + "_backend"]}')
+                write_semantics = semantics.get(values[prefix + '_write_semantics'])
+                if write_semantics is None:
+                    raise ExtractionError(
+                        f'{where}: unknown write semantics {values[prefix + "_write_semantics"]}')
+                storage = storages.get(values[prefix + '_storage'])
+                if storage is None:
+                    raise ExtractionError(
+                        f'{where}: unknown storage code {values[prefix + "_storage"]}')
+                kind = datatypes.get(values[prefix + '_datatype'])
+                if kind is None:
+                    raise ExtractionError(
+                        f'{where}: unknown datatype code {values[prefix + "_datatype"]}')
+                policy = values[prefix + '_access']
+                if backend == 'STORAGE':
+                    mask = _storage_mask(policy, access, where)
+                else:
+                    mask = _handler_mask(policy, values, prefix, access, write_semantics, where)
                 if write_semantics == 'TRIGGER':
-                    if not action:
-                        raise ExtractionError(
-                            f'{where}: a TRIGGER entry declares a write callback; the action is '
-                            'on_change, so that write backend would never run')
-                    if values[prefix + '_on_change_null']:
+                    if backend == 'STORAGE' and values[prefix + '_on_change_null']:
                         raise ExtractionError(
                             f'{where}: a TRIGGER entry has no on_change action, so it could never '
-                            'be triggered (the write direction is derived from on_change)')
-                    action = values[prefix + '_on_change_null']
-                if not action:
-                    mask |= access['WRITE']
-            name = _entry_name(node, where)
-            if kind == 'OCTET_STRING':
-                block_len = values[prefix + '_block_len']
-                if not 1 <= block_len <= 232:
-                    raise ExtractionError(
-                        f'{where}: OctetString block length {block_len} outside 1..232')
-                if backend == 'STORAGE':
-                    capacity = values[prefix + '_capacity']
-                    if capacity < block_len:
+                            'be triggered')
+                    if storage != 'VOLATILE':
                         raise ExtractionError(
-                            f'{where}: declared capacity {capacity} is below the protocol block '
-                            f'length {block_len}')
-                variable = _variable(index, name, kind, block_len * 8,
-                                     _access_rights(mask, access, where))
-            else:
-                bit_length = SCALAR_WIDTHS.get(kind, 1)
-                low, high = values[prefix + '_range_min'], values[prefix + '_range_max']
-                if kind == 'BOOL' and (low > high or high > 1):
+                            f'{where}: a TRIGGER entry declares storage {storage}; a trigger '
+                            'performs an action and stores no value')
+                writable = (mask & access['WRITE']) != 0
+                hooks = (not values[prefix + '_validate_null']) or \
+                    (not values[prefix + '_on_change_null'])
+                if not writable and hooks:
                     raise ExtractionError(
-                        f'{where}: BooleanT range [{low}, {high}] exceeds the 0..1 domain')
-                if low > high:
-                    raise ExtractionError(f'{where}: lower bound {low} exceeds upper bound {high}')
-                variable = _variable(index, name, kind, bit_length,
-                                     _access_rights(mask, access, where), low, high)
-                _apply_default(variable, kind, values[prefix + '_scalar_default'],
-                               write_semantics, where)
+                        f'{where}: the entry is read-only but binds validate/on_change write '
+                        'hooks, which would never run')
+                access_rights = _access_rights(mask, access, where)
+                if values[prefix + '_name_null']:
+                    raise ExtractionError(
+                        f'{where}: the entry name is NULL; an IODD variable needs a text')
+                lengths[(table_index, element)] = values[prefix + '_name_length']
+                if kind == 'OCTET_STRING':
+                    block_len = values[prefix + '_block_len']
+                    if not 1 <= block_len <= 232:
+                        raise ExtractionError(
+                            f'{where}: OctetString block length {block_len} outside 1..232')
+                    if backend == 'STORAGE':
+                        capacity = values[prefix + '_capacity']
+                        if capacity < block_len:
+                            raise ExtractionError(
+                                f'{where}: declared capacity {capacity} is below the protocol '
+                                f'block length {block_len}')
+                    variable = _variable(index, None, kind, block_len * 8, access_rights)
+                else:
+                    bit_length = SCALAR_WIDTHS.get(kind, 1)
+                    low, high = _range_bounds(values, prefix, kind, where)
+                    variable = _variable(index, None, kind, bit_length, access_rights, low, high)
+                    _apply_default(variable, kind, values[prefix + '_scalar_default'],
+                                   write_semantics, where)
+                entries.append((table_index, element, variable))
+        names = _names(config, preprocessed, tables, lengths, workdir, source)
+        variables = []
+        for table_index, element, variable in entries:
+            variable['name'] = names[(table_index, element)]
             variables.append(variable)
     return variables
