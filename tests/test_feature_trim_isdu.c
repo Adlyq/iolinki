@@ -162,6 +162,26 @@ static void test_device_access_locks_unavailable(void** state)
 }
 #endif
 
+#if !IOLINK_FEATURE_ERROR_COUNT
+/* --- 0 档：ErrorCount 与厂商错误统计都不可访问 --------------------------- */
+
+static void test_error_counters_unavailable(void** state)
+{
+    (void) state;
+    static const uint16_t indexes[] = {IOLINK_IDX_ERROR_COUNT, IOLINK_IDX_ERROR_STATS};
+
+    for (size_t i = 0U; i < (sizeof(indexes) / sizeof(indexes[0])); i++) {
+        iolink_isdu_ctx_t ctx;
+        uint8_t out[8] = {0};
+
+        assert_int_equal(iolink_isdu_init(&ctx, &no_instance_cell), 0);
+        assert_int_equal(read_object(&ctx, indexes[i], 0U, out, sizeof(out)), 2);
+        assert_int_equal(out[0], 0x80U);
+        assert_int_equal(out[1], IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+    }
+}
+#endif
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -171,6 +191,9 @@ int main(void)
 #endif
 #if !IOLINK_FEATURE_ACCESS_LOCKS
         cmocka_unit_test(test_device_access_locks_unavailable),
+#endif
+#if !IOLINK_FEATURE_ERROR_COUNT
+        cmocka_unit_test(test_error_counters_unavailable),
 #endif
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

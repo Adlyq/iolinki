@@ -406,9 +406,11 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry)
             return;
         }
 
+#if IOLINK_FEATURE_ERROR_COUNT
         case IOLINK_OD_HANDLER_ERROR_COUNT:
             isdu_read_error_count(ctx);
             return;
+#endif
 
         case IOLINK_OD_HANDLER_DEVICE_STATUS:
             isdu_read_device_status(ctx);
@@ -430,9 +432,11 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* entry)
             isdu_read_process_data(ctx, false);
             return;
 
+#if IOLINK_FEATURE_ERROR_COUNT
         case IOLINK_OD_HANDLER_ERROR_STATS:
             handle_error_stats(ctx);
             return;
+#endif
 
         case IOLINK_OD_HANDLER_NONE:
             isdu_serve_od_value(ctx, entry);

@@ -251,6 +251,7 @@ static const iolink_od_entry_t k_od_table[] = {
      .capacity = 0U,
      .name = "ProductURI"},
 
+#if IOLINK_FEATURE_ERROR_COUNT
     /* 0x0020：ErrorCount（自复位以来的错误计数，2 字节）。 */
     {.index = IOLINK_IDX_ERROR_COUNT,
      .subindex = 0U,
@@ -268,6 +269,7 @@ static const iolink_od_entry_t k_od_table[] = {
      .scalar_default = 0U,
      .block_default = NULL,
      .name = "ErrorCount"},
+#endif /* IOLINK_FEATURE_ERROR_COUNT */
 
     /* 0x0024：DeviceStatus（单字节）。 */
     {.index = IOLINK_IDX_DEVICE_STATUS,
@@ -327,7 +329,8 @@ static const iolink_od_entry_t k_od_table[] = {
      .capacity = 0U,
      .name = "ProcessDataOutput"},
 
-    /* 0x0040：厂商错误统计（4 个大端计数器）。 */
+#if IOLINK_FEATURE_ERROR_COUNT
+    /* 0x0040：厂商错误统计（4 个大端计数器，与 0x0020 同一套 DLL 计数）。 */
     {.index = IOLINK_IDX_ERROR_STATS,
      .subindex = 0U,
      .max_subindex = 0U,
@@ -340,6 +343,7 @@ static const iolink_od_entry_t k_od_table[] = {
      .block_len = 16U,
      .capacity = 0U,
      .name = "VendorErrorStatistics"},
+#endif /* IOLINK_FEATURE_ERROR_COUNT */
 };
 
 #define OD_TABLE_COUNT (sizeof(k_od_table) / sizeof(k_od_table[0]))

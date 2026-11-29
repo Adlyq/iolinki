@@ -86,8 +86,10 @@ void handle_access_locks(iolink_isdu_ctx_t* ctx);
 #endif
 void handle_detailed_device_status(iolink_isdu_ctx_t* ctx);
 void handle_direct_parameters(iolink_isdu_ctx_t* ctx);
+#if IOLINK_FEATURE_ERROR_COUNT
 void handle_error_stats(iolink_isdu_ctx_t* ctx);
 void isdu_read_error_count(iolink_isdu_ctx_t* ctx);
+#endif
 bool isdu_read_identification_string(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info,
                                      const iolink_od_entry_t* entry);
 void isdu_read_process_data(iolink_isdu_ctx_t* ctx, bool input);

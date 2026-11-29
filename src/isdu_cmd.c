@@ -48,6 +48,7 @@ void isdu_read_profile_characteristic(iolink_isdu_ctx_t* ctx, const iolink_devic
     ctx->state = ISDU_STATE_RESPONSE_READY;
 }
 
+#if IOLINK_FEATURE_ERROR_COUNT
 /** @brief Table B.8/B.2.20：自复位以来的 2 字节错误计数。 */
 void isdu_read_error_count(iolink_isdu_ctx_t* ctx)
 {
@@ -65,6 +66,7 @@ void isdu_read_error_count(iolink_isdu_ctx_t* ctx)
     ctx->response_idx = 0U;
     ctx->state = ISDU_STATE_RESPONSE_READY;
 }
+#endif /* IOLINK_FEATURE_ERROR_COUNT */
 
 /** @brief 将标识索引映射到其设备信息字符串（无则 NULL）。 */
 static const char* isdu_identification_string(const iolink_device_info_t* info, uint16_t index)
@@ -685,6 +687,7 @@ void isdu_write_u32_be(uint8_t* buf, size_t* idx, uint32_t value)
     buf[(*idx)++] = (uint8_t) (value & 0xFFU);
 }
 
+#if IOLINK_FEATURE_ERROR_COUNT
 /** @brief 以四个大端 DLL 计数器形式返回厂商错误统计索引。 */
 void handle_error_stats(iolink_isdu_ctx_t* ctx)
 {
@@ -715,6 +718,7 @@ void handle_error_stats(iolink_isdu_ctx_t* ctx)
     ctx->response_idx = 0U;
     ctx->state = ISDU_STATE_RESPONSE_READY;
 }
+#endif /* IOLINK_FEATURE_ERROR_COUNT */
 
 /** @brief 返回 Direct Parameter page 2 存储（设备专用，地址 0x10-0x1F）。
  *
