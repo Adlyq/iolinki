@@ -148,9 +148,10 @@ under its own index. Entries must also be reachable application objects: `handle
 must be `IOLINK_OD_HANDLER_NONE`, Table B.8 reserved indexes (`0x0004`–`0x000B`,
 `0x001C`–`0x001F`, `0x00FF`) and standard-object indexes below `0x0040` (other than
 the application-owned tags `0x0018`–`0x001A`) are refused, and STORAGE entries must
-supply a non-NULL value pointer (plus `str_len` for byte strings). These are the
-same conditions the initialization self-check applies, so an exported table is one
-the runtime accepts.
+supply a non-NULL value pointer (plus `str_len` for byte strings). These checks
+cover the static description only: run-time state that is known just after
+initialization, such as a byte string's current length, is not inspected here and
+stays the initialization self-check's job.
 
 Scalar bounds are checked against the declared codec as well: `low <= high` and
 `high` within the U8/U16/U32/Boolean maximum.
@@ -173,9 +174,9 @@ resolved under the given `--cc`/`--target`/`--cflag` configuration. Callback
 NULL-ness must be a constant expression the compiler can fold — `NULL`, `0`, a cast
 such as `((iolink_od_change_fn) NULL)`, or a macro expanding to one of those. A
 table the compiler cannot fold, a table without a constant initializer, duplicate
-indices within one source or across the given `--od` sources, and entries the
-runtime would reject are all errors: the tool never emits a guessed datatype, range
-or direction.
+indices within one source or across the given `--od` sources, and entries whose
+static description contradicts these rules are all errors: the tool never emits a
+guessed datatype, range or direction.
 
 Process data supports one unconditional input/output record, unsigned/signed
 integer fields and one-bit booleans. Conditional layouts, events, translations,

@@ -608,14 +608,14 @@ def extract(source, config):
                     raise ExtractionError(
                         f'{where}: unknown storage code {values[prefix + "_storage"]}')
                 if write_semantics == 'TRIGGER':
-                    if backend == 'STORAGE' and values[prefix + '_on_change_null']:
-                        raise ExtractionError(
-                            f'{where}: a TRIGGER entry has no on_change action, so it could never '
-                            'be triggered')
                     if storage != 'VOLATILE':
                         raise ExtractionError(
                             f'{where}: a TRIGGER entry declares storage {storage}; a trigger '
                             'performs an action and stores no value')
+                    if backend == 'STORAGE' and values[prefix + '_on_change_null']:
+                        raise ExtractionError(
+                            f'{where}: a TRIGGER entry has no on_change action, so it could never '
+                            'be triggered')
                 if subindex != 0 or max_subindex > 0:
                     raise ExtractionError(
                         f'{where}: IODD variables have no subindex attribute, but this entry '

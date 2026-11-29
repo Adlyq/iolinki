@@ -399,6 +399,9 @@ class OdIoddExtractionRules(unittest.TestCase):
             (bare_handler(access='4U', validate='stub_validate',
                           **{'u.handler': '{.read = NULL, .write = NULL}'}),
              'no access direction'),
+            (bare_scalar(write_semantics='IOLINK_OD_WRITE_TRIGGER',
+                         storage='IOLINK_OD_STORAGE_DS'),
+             'TRIGGER entry declares storage DS'),
         )
         for entry, reason in cases:
             with self.subTest(reason=reason):
