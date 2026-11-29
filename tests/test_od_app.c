@@ -1216,6 +1216,63 @@ static void test_od_storage_backend_edges(void** state)
                      IOLINK_RESULT_INVALID);
 }
 
+/* --- DS 内部访问模式：只跳过方向，其余边界不变 ---------------------- */
+
+/** @brief DS 镜像内部读写绕过表项方向，但缺后端、容量与子索引仍显式失败。 */
+static void test_od_ds_access_mode(void** state)
+{
+    (void) state;
+    uint8_t out[8] = {0U};
+    iolink_app_t* no_cell = (iolink_app_t * IOLINK_NULLABLE) NULL;
+    iolink_app_t* cell_ref = no_cell;
+    iolink_od_app_t app_cell = {.entries = k_no_read_entry, .count = 1U};
+    iolink_od_ctx_t ctx = {.app = &app_cell, .self_ref = &cell_ref};
+
+    /* 只写 HANDLER 没有读后端：跳过方向后仍不能凭空读出值。 */
+    assert_int_equal(
+        od_value_read(&ctx, &k_no_read_entry[0], 0U, out, sizeof(out), OD_VALUE_ACCESS_DS).code,
+        IOLINK_RESULT_NOT_HANDLED);
+    assert_int_equal(iolink_od_read_value(&ctx, &k_no_read_entry[0], 0U, out, sizeof(out)).code,
+                     IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+
+    /* 只读 HANDLER 没有写后端：DS 模式同样不会伪造写入成功。 */
+    iolink_od_entry_t read_only = k_single_entry[0];
+    read_only.u.handler.write = NULL;
+    const uint8_t wire[2] = {0x12U, 0x34U};
+    assert_int_equal(
+        od_value_write(&ctx, &read_only, 0U, wire, sizeof(wire), OD_VALUE_ACCESS_DS).code,
+        IOLINK_RESULT_NOT_HANDLED);
+    assert_int_equal(iolink_od_write_value(&ctx, &read_only, 0U, wire, sizeof(wire)).code,
+                     IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+
+    /* STORAGE 字节串：容量与子索引在 DS 模式下仍是硬边界。 */
+    static uint8_t block[4] = {1U, 2U, 3U, 4U};
+    static uint8_t block_len = 4U;
+    iolink_od_entry_t bytes = {.index = 0x0306U,
+                               .datatype = IOLINK_OD_DT_OCTET_STRING,
+                               .access = IOLINK_OD_ACCESS_RO,
+                               .write_semantics = IOLINK_OD_WRITE_STORE,
+                               .storage = IOLINK_OD_STORAGE_VOLATILE,
+                               .handler = IOLINK_OD_HANDLER_NONE,
+                               .backend = IOLINK_OD_BACKEND_STORAGE,
+                               .u.storage = {.value = block, .str_len = &block_len},
+                               .block_len = sizeof(block),
+                               .capacity = sizeof(block),
+                               .name = "DsBytes"};
+    iolink_od_app_t bytes_app = {.entries = &bytes, .count = 1U};
+    ctx.app = &bytes_app;
+
+    assert_int_equal(od_value_read(&ctx, &bytes, 0U, out, 2U, OD_VALUE_ACCESS_DS).code,
+                     IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    assert_int_equal(od_value_read(&ctx, &bytes, 1U, out, sizeof(out), OD_VALUE_ACCESS_DS).code,
+                     IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
+    const uint8_t oversize[5] = {0xA1U, 0xA2U, 0xA3U, 0xA4U, 0xA5U};
+    assert_int_equal(
+        od_value_write(&ctx, &bytes, 0U, oversize, sizeof(oversize), OD_VALUE_ACCESS_DS).code,
+        IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
+    assert_int_equal(block_len, 4U);
+}
+
 /* --- 容量上限与协议上限各自独立生效 -------------------------------- */
 
 /** @brief 当前长度分别只越过 capacity 或只越过 block_len 时都显式失败。 */
@@ -1968,6 +2025,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_write_hook_semantics, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_restore_value_paths, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_storage_backend_edges, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_ds_access_mode, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_constructor_fields, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_handler_bytes_fields, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_bytes_capacity_and_block_len_are_independent,
