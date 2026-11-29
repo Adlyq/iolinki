@@ -46,6 +46,9 @@ STORAGE_CONSTANTS = {
     'IOLINK_OD_STORAGE_VOLATILE': 'VOLATILE',
     'IOLINK_OD_STORAGE_DS': 'DS',
 }
+HANDLER_CONSTANTS = {
+    'IOLINK_OD_HANDLER_NONE': 'NONE',
+}
 
 
 class ExtractionError(ValueError):
@@ -199,9 +202,11 @@ def _field_paths(record, prefix=()):
     return paths
 
 
-VALUE_FIELDS = ('index', 'datatype', 'access', 'write_semantics', 'storage', 'backend',
-                'block_len', 'capacity', 'range_min', 'range_max', 'scalar_default')
+VALUE_FIELDS = ('index', 'subindex', 'max_subindex', 'datatype', 'access', 'write_semantics',
+                'storage', 'handler', 'backend', 'block_len', 'capacity', 'range_min',
+                'range_max', 'scalar_default')
 HANDLER_FIELDS = ('u_handler_read', 'u_handler_write')
+STORAGE_POINTER_FIELDS = ('u_storage_value', 'u_storage_str_len')
 NULLABLE_FIELDS = ('name', 'validate', 'on_change')
 
 
@@ -227,7 +232,8 @@ def _probe_calls(layout, tables):
                 if name in VALUE_FIELDS:
                     probes.append((f'{prefix}_{element}_{name}',
                                    f'(unsigned long long) {_accessor(entry, path)}'))
-                elif name in NULLABLE_FIELDS or name in HANDLER_FIELDS:
+                elif name in NULLABLE_FIELDS or name in HANDLER_FIELDS or \
+                        name in STORAGE_POINTER_FIELDS:
                     probes.append((f'{prefix}_{element}_{name}_null',
                                    f'({_accessor(entry, path)} == 0) ? 1ULL : 0ULL'))
                     if name == 'name':
@@ -239,7 +245,7 @@ def _probe_calls(layout, tables):
 
 
 CONSTANT_NAMES = list(DT_CONSTANTS) + list(SEMANTICS_CONSTANTS) + list(ACCESS_CONSTANTS) + \
-    list(BACKEND_CONSTANTS) + list(STORAGE_CONSTANTS)
+    list(BACKEND_CONSTANTS) + list(STORAGE_CONSTANTS) + list(HANDLER_CONSTANTS)
 
 
 def _constant_values(config, workdir):
@@ -391,10 +397,6 @@ def _storage_mask(mask, access, where):
         raise ExtractionError(
             f'{where}: STORAGE access 0x{mask:02X} sets LOCK_PARAM without WRITE; the Parameter '
             'lock protects write access, so a read-only lock is a dead attribute')
-    if not mask & (access['READ'] | access['WRITE']):
-        raise ExtractionError(
-            f'{where}: the entry has no access direction, so it can never be read or written; '
-            'give it a read direction, a write direction or a TRIGGER action')
     return mask
 
 
@@ -557,37 +559,54 @@ def extract(source, config):
         values.update(_constant_values(config, workdir))
         datatypes, semantics, access, backends, storages = _constants(values)
         entries, lengths, seen = [], {}, set()
+        handler_none = values['iolinki_iodd_const_IOLINK_OD_HANDLER_NONE']
         for table_index, table in enumerate(tables):
             for element, node in enumerate(table['elements']):
                 prefix = f'iolinki_iodd_probe_{table_index}_{element}'
                 where = f"{source}: {table['symbol']}[{element}]"
                 index = values[prefix + '_index']
-                if not 16 <= index <= 65535:
-                    raise ExtractionError(f'{where}: variable index {index} out of range')
-                if index in seen:
-                    raise ExtractionError(f'{where}: duplicate variable index {index}')
-                seen.add(index)
+                subindex = values[prefix + '_subindex']
+                max_subindex = values[prefix + '_max_subindex']
+                if (0x0004 <= index <= 0x000B) or (0x001C <= index <= 0x001F) or \
+                        index == 0x00FF:
+                    raise ExtractionError(
+                        f'{where}: variable index 0x{index:04X} is reserved by Table B.8; an '
+                        'application table cannot claim it')
+                if index < 0x0040 and not 0x0018 <= index <= 0x001A:
+                    raise ExtractionError(
+                        f'{where}: variable index 0x{index:04X} is a standard object index; an '
+                        'application table may only use 0x0018-0x001A or 0x0040 and above')
+                if values[prefix + '_handler'] != handler_none:
+                    raise ExtractionError(
+                        f'{where}: the entry reuses built-in handler '
+                        f'{values[prefix + "_handler"]}; an application entry must set handler = '
+                        'IOLINK_OD_HANDLER_NONE')
+                kind = datatypes.get(values[prefix + '_datatype'])
+                if kind is None:
+                    raise ExtractionError(
+                        f'{where}: unknown datatype code {values[prefix + "_datatype"]}')
                 backend = backends.get(values[prefix + '_backend'])
                 if backend is None:
                     raise ExtractionError(
                         f'{where}: unknown backend {values[prefix + "_backend"]}')
                 write_semantics = semantics.get(values[prefix + '_write_semantics'])
-                if write_semantics is None:
-                    raise ExtractionError(
-                        f'{where}: unknown write semantics {values[prefix + "_write_semantics"]}')
                 storage = storages.get(values[prefix + '_storage'])
-                if storage is None:
-                    raise ExtractionError(
-                        f'{where}: unknown storage code {values[prefix + "_storage"]}')
-                kind = datatypes.get(values[prefix + '_datatype'])
-                if kind is None:
-                    raise ExtractionError(
-                        f'{where}: unknown datatype code {values[prefix + "_datatype"]}')
                 policy = values[prefix + '_access']
                 if backend == 'STORAGE':
                     mask = _storage_mask(policy, access, where)
                 else:
                     mask = _handler_mask(policy, values, prefix, access, write_semantics, where)
+                if not mask & (access['READ'] | access['WRITE']):
+                    raise ExtractionError(
+                        f'{where}: the entry has no access direction, so it can never be read or '
+                        'written; give it a read direction, a write direction or a TRIGGER action')
+                access_rights = _access_rights(mask, access, where)
+                if write_semantics is None:
+                    raise ExtractionError(
+                        f'{where}: unknown write semantics {values[prefix + "_write_semantics"]}')
+                if storage is None:
+                    raise ExtractionError(
+                        f'{where}: unknown storage code {values[prefix + "_storage"]}')
                 if write_semantics == 'TRIGGER':
                     if backend == 'STORAGE' and values[prefix + '_on_change_null']:
                         raise ExtractionError(
@@ -597,6 +616,11 @@ def extract(source, config):
                         raise ExtractionError(
                             f'{where}: a TRIGGER entry declares storage {storage}; a trigger '
                             'performs an action and stores no value')
+                if subindex != 0 or max_subindex > 0:
+                    raise ExtractionError(
+                        f'{where}: IODD variables have no subindex attribute, but this entry '
+                        f'declares subindex {subindex} with max_subindex {max_subindex}; declare '
+                        'each element under its own index')
                 writable = (mask & access['WRITE']) != 0
                 hooks = (not values[prefix + '_validate_null']) or \
                     (not values[prefix + '_on_change_null'])
@@ -604,11 +628,20 @@ def extract(source, config):
                     raise ExtractionError(
                         f'{where}: the entry is read-only but binds validate/on_change write '
                         'hooks, which would never run')
-                access_rights = _access_rights(mask, access, where)
                 if values[prefix + '_name_null']:
                     raise ExtractionError(
                         f'{where}: the entry name is NULL; an IODD variable needs a text')
                 lengths[(table_index, element)] = values[prefix + '_name_length']
+                if backend == 'STORAGE':
+                    if values[prefix + '_u_storage_value_null']:
+                        raise ExtractionError(
+                            f'{where}: a STORAGE entry has no value pointer; the initialization '
+                            'self-check rejects it')
+                    if kind == 'OCTET_STRING' and \
+                            values[prefix + '_u_storage_str_len_null']:
+                        raise ExtractionError(
+                            f'{where}: a STORAGE OctetString entry has no current-length pointer; '
+                            'the initialization self-check rejects it')
                 if kind == 'OCTET_STRING':
                     block_len = values[prefix + '_block_len']
                     if not 1 <= block_len <= 232:
@@ -627,6 +660,11 @@ def extract(source, config):
                     variable = _variable(index, None, kind, bit_length, access_rights, low, high)
                     _apply_default(variable, kind, values[prefix + '_scalar_default'],
                                    write_semantics, where)
+                key = (index, subindex)
+                if key in seen:
+                    raise ExtractionError(
+                        f'{where}: duplicate variable index {index} (subindex {subindex})')
+                seen.add(key)
                 entries.append((table_index, element, variable))
         names = _names(config, preprocessed, tables, lengths, workdir, source)
         variables = []

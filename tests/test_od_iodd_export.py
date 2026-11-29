@@ -353,6 +353,58 @@ class OdIoddExtractionRules(unittest.TestCase):
                 with self.assertRaisesRegex(iodd_extract.ExtractionError, reason):
                     self.extract_entries(bare_scalar(**overrides))
 
+    def test_storage_entries_need_their_data_pointers(self):
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'no value pointer'):
+            self.extract_entries(bare_scalar(**{'u.storage': '{.value = NULL}'}))
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'no current-length pointer'):
+            self.extract_entries(
+                bare_scalar(datatype='IOLINK_OD_DT_OCTET_STRING', block_len='4U',
+                            capacity='8U',
+                            **{'u.storage': '{.value = g_tag, .str_len = NULL}'}),
+                extra='static uint8_t g_tag[8];\n')
+
+    def test_application_entries_cannot_reuse_builtin_handlers(self):
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'reuses built-in handler'):
+            self.extract_entries(bare_scalar(handler='IOLINK_OD_HANDLER_SYSTEM_COMMAND'))
+
+    def test_index_rules_mirror_the_validator(self):
+        for index in ('0x0004U', '0x001CU', '0x00FFU'):
+            with self.subTest(index=index):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError,
+                                            'reserved by Table B.8'):
+                    self.extract_entries(bare_scalar(index=index))
+        for index in ('0x0001U', '0x0020U'):
+            with self.subTest(index=index):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError,
+                                            'standard object index'):
+                    self.extract_entries(bare_scalar(index=index))
+        variable, = self.extract_entries(bare_scalar(index='0x0018U'))
+        self.assertEqual(variable['index'], 0x0018)
+
+    def test_subindex_entries_are_not_expressible(self):
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'no subindex attribute'):
+            self.extract_entries(bare_scalar(subindex='1U'))
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'no subindex attribute'):
+            self.extract_entries(bare_scalar(max_subindex='2U'))
+        with self.assertRaisesRegex(iodd_extract.ExtractionError, 'no subindex attribute'):
+            self.extract_entries(bare_scalar(index='0x0100U', subindex='1U'),
+                                 bare_scalar(index='0x0100U', subindex='2U'))
+
+    def test_diagnostic_priority_matches_the_validator(self):
+        cases = (
+            (bare_scalar(access='0U', validate='stub_validate'), 'no access direction'),
+            (bare_scalar(access='8U', validate='stub_validate'), 'bits outside'),
+            (bare_scalar(access='4U', validate='stub_validate'), 'LOCK_PARAM without WRITE'),
+            (bare_scalar(access='5U', validate='stub_validate'), 'LOCK_PARAM without WRITE'),
+            (bare_handler(access='4U', validate='stub_validate',
+                          **{'u.handler': '{.read = NULL, .write = NULL}'}),
+             'no access direction'),
+        )
+        for entry, reason in cases:
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(iodd_extract.ExtractionError, reason):
+                    self.extract_entries(entry)
+
     def test_entry_name_is_read_from_the_name_field(self):
         extra = ('static const char k_name[] = "ArrayName";\n'
                  '#define ENTRY_NAME "MacroName"\n')

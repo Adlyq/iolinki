@@ -142,6 +142,16 @@ Access rights are derived the same way the library derives them:
   same table as a read-only hook).
 - The Parameter lock itself is not an IODD attribute; it stays a protocol property.
 
+IODD `VariableT` describes an index-level object, so an entry with `subindex != 0` or
+`max_subindex > 0` is rejected with that explanation; each element must be declared
+under its own index. Entries must also be reachable application objects: `handler`
+must be `IOLINK_OD_HANDLER_NONE`, Table B.8 reserved indexes (`0x0004`–`0x000B`,
+`0x001C`–`0x001F`, `0x00FF`) and standard-object indexes below `0x0040` (other than
+the application-owned tags `0x0018`–`0x001A`) are refused, and STORAGE entries must
+supply a non-NULL value pointer (plus `str_len` for byte strings). These are the
+same conditions the initialization self-check applies, so an exported table is one
+the runtime accepts.
+
 Scalar bounds are checked against the declared codec as well: `low <= high` and
 `high` within the U8/U16/U32/Boolean maximum.
 
