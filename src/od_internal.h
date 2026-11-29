@@ -96,6 +96,16 @@ iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_o
 bool od_subindex_allowed(const iolink_od_entry_t* IOLINK_NULLABLE entry, uint8_t subindex);
 
 /**
+ * @brief 索引是否属于应用可提供的标准数据索引（三个标签 0x0018-0x001A）。
+ *
+ * 普通查表与初始化期自检共用同一判定，避免两处各写一份归属规则。
+ *
+ * @param index ISDU 索引。
+ * @return 该索引的数据归应用时为 true。
+ */
+bool od_index_is_app_owned(uint16_t index);
+
+/**
  * @brief 恢复一个值：执行 codec 的长度/范围检查，跳过 validate 与 on_change。
  *
  * 供参数镜像加载与出厂复位使用。与普通写路径的差异是**有意保留**的：

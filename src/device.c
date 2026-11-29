@@ -906,14 +906,10 @@ iolink_result_t iolink_device_od_read(const iolink_device_ctx_t* ctx, uint16_t i
     const int view = iolink_device_get_od_ctx(ctx, &od);
 
     if (view != 0) {
-        /* 未初始化/失败初始化 -> INVALID；无应用 OD -> NOT_HANDLED。
-         * 两者都在触碰任何应用变量或钩子之前返回。 */
         return iolink_result_error((int16_t) ((view == IOLINK_RESULT_NOT_HANDLED)
                                                   ? IOLINK_RESULT_NOT_HANDLED
                                                   : IOLINK_RESULT_INVALID));
     }
-    /* 设备级 API 只查应用表（含应用拥有的标签项），不回落到标准内建表：
-     * 内建对象由协议路径拥有，本地入口不代理它们。 */
     const iolink_od_entry_t* entry = iolink_od_find_app(od.app, index, subindex);
 
     if (entry == NULL) {
@@ -938,8 +934,6 @@ iolink_result_t iolink_device_od_write(const iolink_device_ctx_t* ctx, uint16_t 
     if (entry == NULL) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
-    /* 本地写不因主站锁或 DS 暂存状态被拒：方向、validate 与后端副作用
-     * 仍由共享核心执行。 */
     return iolink_od_write_value(&od, entry, subindex, data, len);
 }
 

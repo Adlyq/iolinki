@@ -388,6 +388,15 @@ typedef enum
 /** @brief 协议长度上限不得超过应用声明的真实缓冲容量。 */
 #define IOLINK_OD_DETAIL_BYTES_FIT_OK(block_len_, capacity_) ((block_len_) <= (capacity_))
 
+/**
+ * @brief STORAGE 字节串必须声明真实容量。
+ *
+ * `capacity_ == 0` 只有"非 STORAGE 表项"才表示不适用；STORAGE 字节串拿不到
+ * 容量就无法界定访问边界，因此这里拒绝 0，而不是让运行期把它当成无上限。
+ * 空串（当前长度 0）是合法的，受限的是容量描述本身。
+ */
+#define IOLINK_OD_DETAIL_BYTES_CAPACITY_OK(capacity_) ((capacity_) > 0U)
+
 /** @brief STORAGE 标量只支持 1/2/4 字节的所指对象。 */
 #define IOLINK_OD_DETAIL_SCALAR_WIDTH_OK(ptr_) \
     ((sizeof(*(ptr_)) == 1U) || (sizeof(*(ptr_)) == 2U) || (sizeof(*(ptr_)) == 4U))
@@ -402,8 +411,8 @@ typedef enum
 /**
  * @brief BooleanT 的合法取值：0 或 1。
  *
- * 写成与 0/1 的相等比较而不是 `<= 1U`：后者让 `low = -1` 在有符号实参下
- * 通过（`-1 <= 1U` 为真），负值随后被窄化成 0，静默变成合法描述。
+ * 用与 0/1 的相等比较表达值域约束：`value_` 为 `0` 或 `1` 时成立，其余取值
+ * （包括负数与大于 1 的值）都不成立。
  */
 #define IOLINK_OD_DETAIL_BOOL_VALUE_OK(value_) (((value_) == 0) || ((value_) == 1))
 
@@ -463,13 +472,15 @@ typedef enum
          IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK(semantics_, low_, high_, def_)) *                 \
          0U)
 
-#define IOLINK_OD_DETAIL_CHECKS_STORAGE_BYTES(index_, access_, semantics_, storage_, block_len_) \
+#define IOLINK_OD_DETAIL_CHECKS_STORAGE_BYTES(index_, access_, semantics_, storage_, block_len_, \
+                                              capacity_)                                         \
     (IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U16(index_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_INDEX_OK(index_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(access_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_ACCESS_MASK_OK(access_)) +                         \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +              \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BYTES_BOUND_OK(access_, block_len_)) +             \
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BYTES_CAPACITY_OK(capacity_)) +                    \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(block_len_)))
 
 #define IOLINK_OD_DETAIL_CHECKS_HANDLER_SCALAR(index_, datatype_, policy_, semantics_, storage_, \
@@ -614,7 +625,9 @@ struct iolink_od_entry
  * @brief STORAGE BOOL：绑定一个 `uint8_t` 对象，datatype 固定为 BooleanT。
  *
  * 显式构造器而不是"一字节即 BOOL"的猜测：BOOLEAN 的线上值域只有 0/1，
- * `low_`/`high_`/`def_` 都必须落在其中，常量越界在编译期拒绝。
+ * `low_`/`high_` 必须落在其中，常量越界在编译期拒绝。`def_` 只在写语义
+ * 会保存值时（STORE/VOLATILE）受同一值域限制；@ref IOLINK_OD_WRITE_TRIGGER
+ * 的默认值不参与值存储，只要求能被 `uint32_t` 字段表示。
  *
  * @param index_     ISDU 索引；必须是设备专用范围或标签 0x0018-0x001A。
  * @param ptr_       `uint8_t*` 应用变量地址。
@@ -623,7 +636,7 @@ struct iolink_od_entry
  * @param storage_   @ref IOLINK_OD_STORAGE_*。
  * @param low_       下限（0 或 1）。
  * @param high_      上限（0 或 1）。
- * @param def_       默认值（0 或 1）。
+ * @param def_       默认值；非 TRIGGER 为 0 或 1，TRIGGER 只须能被 uint32_t 表示。
  * @param name_      对象名称。
  * @param validate_  写校验钩子，无则 NULL。
  * @param change_    写后/触发钩子，无则 NULL。
@@ -678,8 +691,8 @@ struct iolink_od_entry
      .subindex = 0U,                                                                               \
      .max_subindex = 0U,                                                                           \
      .datatype = (uint8_t) (IOLINK_OD_DT_OCTET_STRING +                                            \
-                            IOLINK_OD_DETAIL_CHECKS_STORAGE_BYTES(index_, access_, semantics_,     \
-                                                                  storage_, block_len_)),          \
+                            IOLINK_OD_DETAIL_CHECKS_STORAGE_BYTES(                                 \
+                                index_, access_, semantics_, storage_, block_len_, capacity_)),    \
      .access = (access_),                                                                          \
      .write_semantics = (semantics_),                                                              \
      .storage = (storage_),                                                                        \
