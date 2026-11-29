@@ -7,7 +7,7 @@
 # runnable subset and fails on a stale allowlist entry instead of silently
 # skipping a comparison that no longer exists.
 #
-# The matrix is **structure x platform**, not one entry per switch. Five
+# The matrix is **structure x platform**, not one entry per switch. Six
 # configurations, one per axis that can actually break the library:
 #   C1 host_default  BYTE/BYTE, ISR + COMPILER fence, SHARED stats, full stack
 #   C2 host_frame    FRAME/FRAME, SHARED stats, full stack
@@ -15,11 +15,14 @@
 #   C4 host_trimmed  BYTE/BYTE, Data Storage and event engine compiled out
 #   C5 target_minimal BYTE/BYTE, SINGLE (no critical-section symbols), no DS,
 #                    no events, BAREMETAL platform, Release
+#   C6 host_no_validate BYTE/BYTE, init-time OD self-check compiled out
 #
-# C1, C2 and C3 run the full suite; C4 registers only the trimmed-behaviour
-# contract. The Release build type is covered by `tools/gates.sh build` and
-# `gcc`, so there is no second Release row here. ISR logging rides on C3
-# because both axes are about the lock contract (see `test_log`).
+# C1, C2, C3 and C6 run the full suite; C4 registers only the trimmed-behaviour
+# contract. C6 proves that a legal table keeps its init/read/write behaviour
+# when the validator is absent instead of only that it compiles. The Release
+# build type is covered by `tools/gates.sh build` and `gcc`, so there is no
+# second Release row here. ISR logging rides on C3 because both axes are about
+# the lock contract (see `test_log`).
 # C2 passes -DIOLINK_TEST_TRANSPORT=FRAME (build_matrix.sh derives it from the
 # mode), which drops the targets that pin a BYTE transport contract; see
 # docs/TESTING.md. C2 carries no IOLINK_PHY_FEATURE_TX_BUSY=1 because that
@@ -32,14 +35,16 @@
 # capability and is covered by expected-frame tests in the C1 suite, not by a
 # configuration here. The probe list below covers only the legal combinations
 # no row instantiates: FRAME/BYTE and BYTE/FRAME granularity, tx_busy, the
-# validate/log/workspace switches, either feature switched off alone, capacity
-# overrides and the two other COM rates. FRAME/FRAME, trimming both features at
-# once and SINGLE are rows, so probing them again would only add names.
+# log/workspace switches, either feature switched off alone, capacity overrides
+# and the two other COM rates. FRAME/FRAME, trimming both features at once, the
+# absent validator and SINGLE are rows, so probing them again would only add
+# names.
 
 # Structural configuration names (what --list reports as the matrix size).
 # shellcheck disable=SC2034 # consumed by the scripts that source this file
 IOLINK_MATRIX_STRUCTURAL_CONFIGS=(
-    host_default host_frame host_smp_split host_trimmed target_minimal)
+    host_default host_frame host_smp_split host_trimmed target_minimal
+    host_no_validate)
 
 # Emit every build row: <callback> <name> <mode> <build-type> <tests> <cmake-extra> <cflags-extra>
 #
@@ -59,6 +64,10 @@ iolink_matrix_emit()
     "$cb" target_minimal BYTE_BYTE Release no \
         "-DIOLINK_FEATURE_DATA_STORAGE=OFF -DIOLINK_FEATURE_EVENTS=OFF -DIOLINK_PLATFORM=BAREMETAL" \
         "-DIOLINK_CONCURRENCY=IOLINK_CONCURRENCY_SINGLE"
+    # The validator is a .text-only switch, but turning it off must not change
+    # what a legal table does at init or on a read/write, so this row keeps the
+    # whole suite instead of only compiling.
+    "$cb" host_no_validate BYTE_BYTE Debug yes "-DIOLINK_FEATURE_VALIDATE=0" ""
 }
 
 # Configurations the differential gate rebuilds. It compares protocol reply
@@ -100,7 +109,6 @@ iolink_matrix_emit_probes()
     # compiled out by their own switch), so keep the single-switch probes.
     "$cb" no_data_storage "-DIOLINK_FEATURE_DATA_STORAGE=0"
     "$cb" no_events "-DIOLINK_FEATURE_EVENTS=0"
-    "$cb" no_validate "-DIOLINK_FEATURE_VALIDATE=0"
     "$cb" logs_off "-DIOLINK_LOG_COMPILE_LEVEL=0"
     "$cb" workspace_external "-DIOLINK_WORKSPACE_EMBEDDED=0"
     "$cb" capacity_overrides "-DIOLINK_MBX_SLOTS=8 -DIOLINK_REPLY_PLAN_SLOTS=12"
