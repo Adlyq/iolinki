@@ -216,6 +216,20 @@ class IoddCLI(unittest.TestCase):
         for index in ('0x0018U', '0x0019U', '0x001AU'):
             self.generate_od(storage_scalar(index))
 
+    def test_every_example_generates_validates_and_inspects(self):
+        """三个示例都走完整链路：generate → validate → inspect，没有任何 skip。"""
+        expected = {'reference_device': (5678, 0), 'switching_sensor': (5679, 4),
+                    'conformance_device': (5680, 7)}
+        for name, (device_id, variable_count) in expected.items():
+            with self.subTest(name):
+                self.run_cli(*self.example_args(name))
+                validated = self.run_cli('validate', self.xml)
+                self.assertIn('PASS', validated.stdout)
+                info = json.loads(self.run_cli('inspect', self.xml).stdout)
+                self.assertEqual(info['deviceId'], device_id)
+                self.assertEqual(len(info['variables']), variable_count)
+                self.assertEqual(info['checker']['name'], 'iolinki-iodd-cli')
+
     def test_generated_business_rule_requirements(self):
         for name, value in [('reference_device', '0x00'), ('switching_sensor', '0x13,0x88')]:
             self.run_cli(*self.example_args(name))
