@@ -428,6 +428,9 @@ typedef enum
         -16, /**< 设备身份含本构建不支持的字段：`IOLINK_FEATURE_ACCESS_LOCKS=0` 且
                   `device_info->access_locks != 0`（仅 `IOLINK_FEATURE_VALIDATE` 打开时检查，
                   因为该构建没有索引 0x000C，锁位无从修改） */
+    IOLINK_DEVICE_INIT_ERR_PLAN =
+        -17 /**< `IOLINK_REPLY_PLAN_SLOTS` 装不下该 M-sequence 配置的应答计划：
+                 表被截断，部分状态没有应答计划（设备会停在 PREOPERATE） */
 } iolink_device_init_result_t;
 
 typedef enum

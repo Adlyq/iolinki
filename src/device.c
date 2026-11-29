@@ -333,6 +333,10 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
     err = iolink_dll_init(&ctx->dll.main, &ctx->dll.isr, config->phy, &clock);
     if (err != IOLINK_DLL_INIT_OK) {
         ctx->config = NULL;
+        if (err == IOLINK_DLL_INIT_ERR_PLAN) {
+            /* 默认（Type-0）计划已装不下：任何最终配置都装不下。 */
+            return IOLINK_DEVICE_INIT_ERR_PLAN;
+        }
         return (err == IOLINK_DLL_INIT_ERR_NULL) ? IOLINK_DEVICE_INIT_ERR_NULL
                                                  : IOLINK_DEVICE_INIT_ERR_PHY;
     }
@@ -393,7 +397,14 @@ static int device_init_with_workspace(iolink_device_ctx_t* ctx,
      * 一致。位置必须在 `on_startup` 之前：应用常在该钩子里使能数据中断，而
      * 重建要求数据 ISR 静止。此后不再重发布——能力位与 M-sequence 配置只能
      * 在初始化时定义。 */
-    (void) iolink_dll_publish_reply_plans(&ctx->dll.main);
+    const int republished = iolink_dll_publish_reply_plans(&ctx->dll.main);
+    if (republished != IOLINK_DLL_PUBLISH_OK) {
+        /* 最终配置（M-sequence 类型 × OD 宽度 × 能力位）需要的计划比
+         * `IOLINK_REPLY_PLAN_SLOTS` 多：表被截断会让某些状态没有应答计划，
+         * 设备会停在 PREOPERATE。显式失败，不留下"能初始化但不通信"的上下文。 */
+        ctx->config = NULL;
+        return IOLINK_DEVICE_INIT_ERR_PLAN;
+    }
 
     /* 编译进 ISR 日志时，汇点固定在配置里：此后 `iolink_device_set_log()`
      * 是空操作，数据 ISR 读到的 `write`/`self`/`level` 不会再被主上下文改写。

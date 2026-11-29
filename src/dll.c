@@ -584,7 +584,12 @@ int iolink_dll_init(iolink_dll_main_t* ctx, iolink_dll_isr_t* isr, const iolink_
     iolink_dll_set_sdci_mode(ctx);
 #endif
     /* 初始状态（STARTUP）的计划：第一个应答由 ISR 提前给出。 */
-    (void) iolink_dll_publish_reply_plans(ctx);
+    const int published = iolink_dll_publish_reply_plans(ctx);
+    if (published != IOLINK_DLL_PUBLISH_OK) {
+        /* 只有容量不足会走到这里：默认配置（Type-0）已经需要 30 条，
+         * 装不下意味着任何最终配置都装不下。 */
+        return IOLINK_DLL_INIT_ERR_PLAN;
+    }
     return IOLINK_DLL_INIT_OK;
 }
 

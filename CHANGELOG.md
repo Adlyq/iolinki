@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (reply-plan capacity is an explicit failure)
+- `IOLINK_REPLY_PLAN_SLOTS` below the structural minimum used to truncate the
+  table silently: the lost plans were dropped as "plan miss" and the device
+  stopped in PREOPERATE with no error. `iolink_dll_publish_reply_plans()` now
+  returns `IOLINK_DLL_PUBLISH_ERR_PLAN_OVERFLOW`, `iolink_dll_init()` returns
+  `IOLINK_DLL_INIT_ERR_PLAN` and `iolink_device_init()` returns
+  `IOLINK_DEVICE_INIT_ERR_PLAN`. Minimums are 30 slots for Type-0 and 40 for
+  Type-1/2 (10 per state slice); `include/iolinki/config.h` documents them.
+
 ### Added (compile-time ISDU trimming)
 - Four build options trim ISDU-side functionality and are registered in
   `CMakeLists.txt` / `include/iolinki/config.h`; all default to 1, so an

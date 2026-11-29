@@ -307,6 +307,13 @@ int iolink_dll_publish_reply_plans(iolink_dll_main_t* ctx)
     }
 
     iolink_atomic_store(&ctx->shared.c_reply_plans_ready, 1U);
+    /* 表被截断时，被丢掉的那些计划会让对应请求按"计划未命中"静默丢弃：
+     * 例如槽位不足时 PREOPERATE 的 DeviceOperate 应答消失，设备会停在
+     * PREOPERATE。这是配置错误（`IOLINK_REPLY_PLAN_SLOTS` 太小），不能
+     * 表现为"能初始化但永远离不开 PREOPERATE"。 */
+    if (ctx->reply_plan_overflows != 0U) {
+        return IOLINK_DLL_PUBLISH_ERR_PLAN_OVERFLOW;
+    }
     return IOLINK_DLL_PUBLISH_OK;
 }
 

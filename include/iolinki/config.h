@@ -107,8 +107,13 @@ IOLINK_ASSUME_NONNULL_BEGIN
 /**
  * @brief 应答计划槽位上限。
  *
- * 计划表是主泵为 ISR 编译的请求指纹集合；槽位耗尽时多余计划被丢弃
- * 并计入 `reply_plan_overflows`，对应请求按"计划未命中"丢弃。默认：48
+ * 计划表是主泵为 ISR 编译的请求指纹集合；槽位耗尽时多余计划被丢弃，
+ * `iolink_dll_publish_reply_plans()` 返回 `IOLINK_DLL_PUBLISH_ERR_PLAN_OVERFLOW`，
+ * `iolink_dll_init()` / `iolink_device_init()` 因此失败（不会留下"能初始化但
+ * 永远停在 PREOPERATE"的上下文）。默认：48。
+ *
+ * 结构下限随 M-sequence 类型变化：每个状态切片需要 10 条，Type-0 用 3 个
+ * 切片（30 条），Type-1/2 用 4 个（40 条）。按设备实际配置取值，不要低于它。
  */
 #ifndef IOLINK_REPLY_PLAN_SLOTS
 #define IOLINK_REPLY_PLAN_SLOTS 48U
