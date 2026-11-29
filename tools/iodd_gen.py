@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Generate the supported IODD 1.1 subset.
 
-参数（Variable）的唯一事实源是 C 对象字典表：用 --od 给出包含
-IOLINK_OD_* 宏的 C 源文件，脚本解析表项并生成 IODD 变量。JSON 只描述
-对象字典无法表达的设备元数据（身份、过程数据、物理层、测试配置）。"""
+参数（Variable）的唯一事实源是 C 对象字典表：用 --od 给出定义
+`const iolink_od_entry_t[]` 表的 C 源文件，连同显式的 --cc/--target/--cflag 编译
+配置，由编译器语义提取表项并生成 IODD 变量。JSON 只描述对象字典无法表达的
+设备元数据（身份、过程数据、物理层、测试配置）。"""
 import argparse
 import json
 import datetime
@@ -12,6 +13,8 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+
+import iodd_extract
 
 NS = 'http://www.io-link.com/IODD/2010/10'
 XSI = 'http://www.w3.org/2001/XMLSchema-instance'
@@ -69,8 +72,10 @@ def validate_config(config, variables=None):
         indexes.add(index)
         kind = variable.get('datatype', 'UIntegerT')
         bits = integer(variable.get('bitLength', 8), 'bitLength', 1, 1856)
-        if kind not in ('UIntegerT', 'IntegerT', 'StringT', 'OctetStringT'):
+        if kind not in ('UIntegerT', 'IntegerT', 'BooleanT', 'StringT', 'OctetStringT'):
             raise ValueError(f'Unsupported datatype {kind}')
+        if kind == 'BooleanT' and bits != 1:
+            raise ValueError('BooleanT requires one bit')
         if kind in ('UIntegerT', 'IntegerT') and bits > 64:
             raise ValueError('Integer variables cannot exceed 64 bits; use StringT or OctetStringT')
         if kind in ('UIntegerT', 'IntegerT'):
@@ -141,180 +146,21 @@ def validate_config(config, variables=None):
 # C 对象字典 → IODD 变量（C 表是事实源，IODD 是导出物）
 # ---------------------------------------------------------------------------
 
-OD_DATATYPES = {
-    'IOLINK_OD_DT_U8': ('UIntegerT', 8),
-    'IOLINK_OD_DT_U16': ('UIntegerT', 16),
-    'IOLINK_OD_DT_U32': ('UIntegerT', 32),
-    'IOLINK_OD_DT_BOOL': ('BooleanT', 1),
-    'IOLINK_OD_DT_OCTET_STRING': ('OctetStringT', None),
-}
+def parse_od_source(path, config):
+    """从 C 对象字典表导出变量描述。
 
-OD_ACCESS = {
-    'IOLINK_OD_ACCESS_RO': 'ro',
-    'IOLINK_OD_ACCESS_RW': 'rw',
-    'IOLINK_OD_ACCESS_RW_LOCKED': 'rw',
-    'IOLINK_OD_ACCESS_WO': 'wo',
-    'IOLINK_OD_ACCESS_WO_LOCKED': 'wo',
-}
-
-OD_ENTRY_RE = re.compile(
-    r'IOLINK_OD_(SCALAR_STORAGE_EX|SCALAR_STORAGE|SCALAR_HANDLER_EX|SCALAR_HANDLER|'
-    r'BYTES_STORAGE_EX|BYTES_STORAGE|BYTES_HANDLER_EX|BYTES_HANDLER)\s*\(',
-    re.S,
-)
+    参数只能来自编译器：`config` 是调用方显式给出的导出编译配置
+    （编译器、目标三元组、include/define）。这里不做源码正则解析，也不从
+    `compile_commands.json` 猜测配置——语义提取在 `iodd_extract` 里实现。
+    """
+    return iodd_extract.extract(path, config)
 
 
-def _strip_c_comments(text):
-    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
-    return re.sub(r'//[^\n]*', '', text)
-
-
-def _split_macro_args(text, start):
-    """从 start（左括号之后）切分宏实参，返回 (args, end_index)。"""
-    args, depth, quoted, current = [], 1, None, []
-    i = start
-    while i < len(text):
-        char = text[i]
-        if quoted:
-            current.append(char)
-            if char == '\\':
-                i += 1
-                if i < len(text):
-                    current.append(text[i])
-            elif char == quoted:
-                quoted = None
-        elif char in ('"', "'"):
-            quoted = char
-            current.append(char)
-        elif char == '(':
-            depth += 1
-            current.append(char)
-        elif char == ')':
-            depth -= 1
-            if depth == 0:
-                args.append(''.join(current).strip())
-                return args, i + 1
-            current.append(char)
-        elif char == ',' and depth == 1:
-            args.append(''.join(current).strip())
-            current = []
-        else:
-            current.append(char)
-        i += 1
-    raise ValueError('unterminated IOLINK_OD entry macro')
-
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def _collect_defines(path, defines, visited):
-    """收集可解析的整数 #define（含被引号 include 的本地头文件）。"""
-    resolved = Path(path).resolve()
-    if resolved in visited or not resolved.is_file():
-        return
-    visited.add(resolved)
-    text = _strip_c_comments(resolved.read_text())
-    for include in re.findall(r'#\s*include\s+"([^"]+)"', text):
-        for base in (resolved.parent, ROOT / 'include'):
-            if (base / include).is_file():
-                _collect_defines(base / include, defines, visited)
-                break
-    for name, value in re.findall(r'#\s*define\s+([A-Za-z_]\w*)\s+([^\n]+)', text):
-        defines.setdefault(name, value.strip())
-
-
-def _resolve_int(token, defines, depth=0):
-    token = token.strip()
-    while token.startswith('(') and token.endswith(')') and token.count('(') == token.count(')'):
-        token = token[1:-1].strip()
-    token = token.rstrip('uUlL')
-    try:
-        return int(token, 0)
-    except ValueError:
-        pass
-    if depth < 8 and token in defines:
-        return _resolve_int(defines[token], defines, depth + 1)
-    raise ValueError(f'cannot resolve integer expression: {token}')
-
-
-def _str_arg(token):
-    token = token.strip()
-    if not (len(token) >= 2 and token[0] == '"' and token[-1] == '"'):
-        raise ValueError(f'expected a string literal, got {token}')
-    return token[1:-1]
-
-
-def parse_od_source(path):
-    """解析 C 源文件里的 IOLINK_OD_* 表项，返回 IODD 变量描述列表。"""
-    defines = {}
-    _collect_defines(path, defines, set())
-    text = _strip_c_comments(Path(path).read_text())
-    variables, seen = [], set()
-    for match in OD_ENTRY_RE.finditer(text):
-        kind = match.group(1)
-        args, _ = _split_macro_args(text, match.end())
-        if kind.startswith('BYTES'):
-            expected = 10 if kind.endswith('_EX') else 8
-            if len(args) != expected:
-                raise ValueError(f'{path}: IOLINK_OD_{kind} expects {expected} arguments')
-            index = _resolve_int(args[0], defines)
-            access = OD_ACCESS.get(args[1], None)
-            datatype, bits = OD_DATATYPES['IOLINK_OD_DT_OCTET_STRING']
-            bits = _resolve_int(args[4], defines) * 8
-            lower = upper = None
-            default = None
-            name = _str_arg(args[5])
-        else:
-            expected = {
-                'SCALAR_STORAGE': 10,
-                'SCALAR_STORAGE_EX': 12,
-                'SCALAR_HANDLER': 11,
-                'SCALAR_HANDLER_EX': 13,
-            }[kind]
-            if len(args) != expected:
-                raise ValueError(f'{path}: IOLINK_OD_{kind} expects {expected} arguments')
-            index = _resolve_int(args[0], defines)
-            datatype, bits = OD_DATATYPES.get(args[1], (None, None))
-            access = OD_ACCESS.get(args[2], None)
-            lower, upper = _resolve_int(args[5], defines), _resolve_int(args[6], defines)
-            default = _resolve_int(args[7], defines)
-            name = _str_arg(args[8])
-        if datatype is None:
-            raise ValueError(f'{path}: unsupported datatype {args[1]}')
-        if access is None:
-            raise ValueError(f'{path}: unsupported access {args[2]}')
-        if not 16 <= index <= 65535:
-            raise ValueError(f'{path}: variable index {index} out of range')
-        if index in seen:
-            raise ValueError(f'{path}: duplicate variable index {index}')
-        seen.add(index)
-        variable = {
-            'id': f'V_OD_{index:04X}',
-            'index': index,
-            'name': name,
-            'datatype': datatype,
-            'bitLength': bits,
-            'accessRights': access,
-        }
-        if datatype == 'BooleanT':
-            variable['bitLength'] = 1
-            variable['lowerValue'], variable['upperValue'] = 0, 1
-        elif datatype in ('UIntegerT', 'IntegerT'):
-            variable['lowerValue'], variable['upperValue'] = lower, upper
-            if lower <= default <= upper:
-                variable['defaultValue'] = default
-            elif default != 0:
-                raise ValueError(f'{path}: default value {default} outside [{lower}, {upper}]')
-        variables.append(variable)
-    if not variables:
-        raise ValueError(f'{path}: no IOLINK_OD entry found')
-    return variables
-
-
-def load_od_variables(paths):
+def load_od_variables(sources):
+    """`sources` 是 (路径, 编译配置) 列表；C 表仍是唯一事实源。"""
     variables = []
-    for path in paths or []:
-        for variable in parse_od_source(path):
+    for path, config in sources or []:
+        for variable in parse_od_source(path, config):
             variables.append(variable)
     ids = [v['id'] for v in variables]
     if len(ids) != len(set(ids)):
@@ -379,7 +225,9 @@ def generate_bytes(config, od_variables):
         else:
             dtattrs['bitLength'] = str(bits)
         datatype = element(node, 'Datatype', dtattrs)
-        if 'lowerValue' in variable or 'upperValue' in variable:
+        if kind == 'BooleanT':
+            textref(datatype, 'Name', 'T_' + variable['id'], variable['name'])
+        elif 'lowerValue' in variable or 'upperValue' in variable:
             lower = variable.get('lowerValue', 0)
             upper = variable.get('upperValue', (1 << bits) - 1)
             if lower == upper:
@@ -441,19 +289,47 @@ def generate_bytes(config, od_variables):
     return ET.tostring(root, encoding='utf-8', xml_declaration=True) + b'\n'
 
 
-def generate_iodd(config, output=None, od_sources=None):
-    data = generate_bytes(config, load_od_variables(od_sources or []))
+def generate_iodd(config, output=None, sources=None):
+    data = generate_bytes(config, load_od_variables(sources))
     path = Path(output or config.get('output', 'device.xml'))
     path.write_bytes(data)
     subprocess.run(['node', str(Path(__file__).with_name('iodd_stamp.mjs')), 'write', str(path)], check=True)
     return path
 
 
+def add_export_options(parser, od_help):
+    """`--od` 与其编译配置；没有 `--od` 时不需要也不读取任何编译配置。"""
+    parser.add_argument('--od', action='append', default=[], type=Path, help=od_help)
+    parser.add_argument('--cc', help='compiler used to read the C object dictionary (required with --od)')
+    parser.add_argument('--target', help='target triple for --od (required with --od; the host ABI '
+                                        'is never assumed for the target)')
+    parser.add_argument('--cflag', action='append', default=[],
+                        help='one compiler flag for --od such as -I<dir> or -DNAME=VALUE (repeatable)')
+    return parser
+
+
+def export_sources(args):
+    """把 CLI 参数变成 (路径, BuildConfig) 列表；缺配置时显式失败。"""
+    paths = list(args.od or [])
+    if not paths:
+        for option in ('cc', 'target', 'cflag'):
+            if getattr(args, option):
+                raise ValueError('--' + option + ' is only meaningful together with --od')
+        return []
+    if args.cc is None or args.target is None:
+        raise ValueError('--cc and --target are required with --od: the C table is read through the '
+                         'compiler under an explicitly given target, never a guessed host ABI')
+    return [(path, iodd_extract.BuildConfig(args.cc, args.target, args.cflag)) for path in paths]
+
+
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = add_export_options(
+        argparse.ArgumentParser(description=__doc__),
+        'C source with `const iolink_od_entry_t[]` tables (repeatable; needs --cc/--target)')
     parser.add_argument('config', type=Path, help='device JSON (identity/process data/physical)')
-    parser.add_argument('--od', action='append', default=[], type=Path,
-                        help='C source with IOLINK_OD_* entries (repeatable)')
     parser.add_argument('-o', '--output', type=Path)
     args = parser.parse_args()
-    print(generate_iodd(json.loads(args.config.read_text()), args.output, args.od))
+    try:
+        print(generate_iodd(json.loads(args.config.read_text()), args.output, export_sources(args)))
+    except (ValueError, OSError, KeyError) as error:
+        parser.exit(1, 'error: ' + str(error) + '\n')

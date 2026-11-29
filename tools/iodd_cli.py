@@ -8,7 +8,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
-from iodd_gen import NS, XSI, generate_iodd
+from iodd_gen import NS, XSI, add_export_options, export_sources, generate_iodd
 
 N = {'i': NS}
 STAMP_TOOL = Path(__file__).with_name('iodd_stamp.mjs')
@@ -130,14 +130,15 @@ def main():
         if name in ('generate', 'pack'):
             command.add_argument('-o', '--output', type=Path, required=name == 'pack')
         if name == 'generate':
-            command.add_argument('--od', action='append', default=[], type=Path,
-                                 help='C source with IOLINK_OD_* entries (repeatable)')
+            add_export_options(command, 'C source with `const iolink_od_entry_t[]` tables '
+                                        '(repeatable; needs --cc/--target)')
         if name in ('validate', 'pack'):
             command.add_argument('--schema', type=Path, help='Externally obtained IODD1.1.xsd; requires xmllint')
     args = parser.parse_args()
     try:
         if args.command == 'generate':
-            print(generate_iodd(json.loads(args.input.read_text()), args.output, args.od))
+            print(generate_iodd(json.loads(args.input.read_text()), args.output,
+                                export_sources(args)))
         elif args.command == 'validate':
             validate(args.input, args.schema)
             print('PASS: semantic subset and CRC' + (' and external XSD' if args.schema else ''))
