@@ -746,8 +746,9 @@ storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员
 这张表派生。标准对象（`0x0000-0x003F` 中除三个标签外的对象，以及厂商错误统计
 `0x0040`）由内建 const 表提供；应用通过 `config.od` 绑定自己的 const 表。
 
-应用需要做的是：用 `IOLINK_OD_SCALAR_STORAGE[_EX]` / `IOLINK_OD_BYTES_STORAGE[_EX]`
-绑定应用变量，或用 `IOLINK_OD_SCALAR_HANDLER[_EX]` / `IOLINK_OD_BYTES_HANDLER[_EX]`
+应用需要做的是：用 `IOLINK_OD_STORAGE_SCALAR` / `IOLINK_OD_STORAGE_BOOL` /
+`IOLINK_OD_STORAGE_BYTES` 绑定应用变量，或用 `IOLINK_OD_HANDLER_SCALAR` /
+`IOLINK_OD_HANDLER_BYTES`
 提供逐表项 `read`/`write` 函数（计算型对象）。表项只保存静态知识，运行期取值由
 表项自己的后端完成，`iolink_od_ctx_t::self_ref` 解引用出的实例只传给钩子与 HANDLER 函数。索引归属按域
 决定，分发顺序、标签例外与保留索引见 [6.1 节](#61-协议栈支持的标准对象)；
@@ -755,23 +756,39 @@ storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员
 
 表项是纯值语义，因此整张表可以保持 `const` 放在 ROM；每个应用表项只有一种值后端：
 `STORAGE`（指向应用变量，零 shadow）或 `HANDLER`（逐表项 `read`/`write` 函数指针，
-用于计算值）。`IOLINK_OD_SCALAR_STORAGE` / `IOLINK_OD_BYTES_STORAGE` 绑定应用变量并在
-编译期检查其宽度；`_HANDLER` 变体接收一对 `read`/`write` 函数，`_EX` 后缀追加
-`validate`/`on_change` 钩子。
+用于计算值）。STORAGE 标量按所指对象的宽度推导 U8/U16/U32，仅支持
+`uint8_t`、`uint16_t`、`uint32_t`；BOOL 使用独立构造器，不由一字节宽度猜测。
+HANDLER 标量显式传 datatype。五个构造器都显式传 `validate`/`on_change`，无钩子传
+`NULL`。相关参数必须满足 C99 常量表达式约束，表可以静态初始化。
+
+STORAGE 显式声明 RO/RW/WO 及合法的锁位组合；HANDLER 的 `access_policy` 只接受
+`0U` 或 `IOLINK_OD_ACCESS_LOCK_PARAM`，读方向来自 `read`，STORE/VOLATILE 写方向来自
+`write`，TRIGGER 写方向来自 `on_change`。TRIGGER 不绑定 write 后端，动作仅执行一次；
+它的占位默认值不要求落在动作输入范围内。
 
 `storage` 只有两个取值：`IOLINK_OD_STORAGE_VOLATILE`（不进 DS 集合）和
 `IOLINK_OD_STORAGE_DS`（进入 DS 备份集）。库没有 NVM，写入成功后的落盘由表项的
 `on_change` 钩子通知应用，格式与时机由应用决定（见 7.1 节）。
 
-`iolink_od_write_value()` 接收请求的子索引，强制 `max_subindex`（越界 `0x80 0x11`）；
-标量线长不足回 `0x34`、超长回 `0x33`，OctetString 超过上限 `block_len` 回 `0x33`。
+共享值核心检查请求子索引（不存在时返回 `IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL`，
+`0x12`）；显式非零子索引表项匹配自身子索引，sub0 表项可声明 `max_subindex`。
+标量线长不足回 `0x34`、超长回 `0x33`，OctetString 超过协议上限或真实容量回 `0x33`。
 写入顺序固定为：线长/范围/
 `validate` 钩子 → 语义动作 → `on_change` 钩子；`TRIGGER` 语义只执行 `on_change`，
 值本身不保存。`on_change` 是提交后的通知，不能否决写入或回滚；`validate` 是唯一的
-拒绝点。`iolink_od_restore_value()` 跳过 `validate`/`on_change`，只供应用显式恢复值时
-使用；库的下载恢复和出厂复位都走 `iolink_od_write_value()` 统一写路径。
-字节串需要一个数组和一个 `uint8_t` 长度变量，库只按长度复制原始字节，
-不添加 NUL。
+拒绝点。跳过 `validate`/`on_change` 的恢复入口是库内部接口，不能作为应用写入口；
+DS 下载提交和 DS 出厂复位走普通共享写路径。
+字节串显式声明真实 `capacity`、协议最大长度 `block_len` 和 `uint8_t` 当前长度变量；
+库只按长度复制原始字节，不添加 NUL。当前长度超界时显式失败，不截断、不更新长度。
+
+**设备级本地访问**：使用 `iolink_device_od_read(&ctx, index, subindex, out, cap)` 和
+`iolink_device_od_write(&ctx, index, subindex, data, len)`，返回 `iolink_result_t`。
+它们只查应用表（含应用标签），不代理标准内建项；无应用 OD、空表或未命中返回
+`IOLINK_RESULT_NOT_HANDLED`，初始化未成功或失败重初始化后返回 `IOLINK_RESULT_INVALID`。
+读成功时 `len` 为输出字节数，写成功时为 0。数据采用 IO-Link 线上格式，标量为大端。
+本地写绕过主站 Parameter AccessLock 和块下载暂存，直接更新当前值，但仍执行方向、
+范围、validate 和写副作用；它不自动触发协议上传请求或 NVM 保存。
+调用方须在主上下文与主泵、DS 和其他本地操作串行化，不从 ISR 或 OD 回调重入。
 
 **从设备取得 OD 视图**：`iolink_device_get_od_ctx(&ctx, &out)` 返回设备当前的应用表与
 实例单元引用，调用方不必自行拼装 `app` 与 `self_ref`。它返回的不是副本：`out.app`
@@ -783,9 +800,9 @@ storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员
 **必需绑定**：`iolink_isdu_init()` / `iolink_ds_init()` 接收指向实例单元的引用
 （设备层传 `&config.app->self`），并在清空上下文后立即安装。`self_ref` 为 NULL 是
 缺失：入口返回 `IOLINK_RESULT_INVALID` 且不改动已有状态；`*self_ref == NULL` 是声明
-允许的无实例值，回调按各自契约收到 NULL。`iolink_od_read_value()` /
-`iolink_od_write_value()` / `iolink_od_restore_value()` 在 `ctx->self_ref` 缺失或
-`ctx` 为 NULL 时于任何写入、钩子调用之前返回 `IOLINK_RESULT_INVALID`。
+允许的无实例值，回调按各自契约收到 NULL。内部共享值入口在 `ctx->self_ref` 缺失或
+`ctx` 为 NULL 时于任何写入、钩子调用之前返回 `IOLINK_RESULT_INVALID`；应用不自行构造
+第二份设备 OD 状态，应使用设备级入口。
 
 实例单元在初始化完成、数据 ISR 启动之前写入一次，此后应用与库都不再改写它；引用本身
 必须覆盖整个使用期。`iolink_isdu_bind_od()` / `iolink_ds_bind_sources()` 只换表，
@@ -797,8 +814,10 @@ semantics/backend 非法、storage 含未知位、`TRIGGER` 带 storage、可写
 `block_len`、只读项带写钩子、范围/默认值矛盾、STORAGE/HANDLER 后端缺指针、重复
 index/subindex，以及应用表占用规范索引（标签除外）。命中返回
 `IOLINK_DEVICE_INIT_ERR_OD`（-13）。检查在绑定任何子系统之前完成，因此错误在初始化
-时暴露，而不是拖到第一次 ISDU 访问。表项宏只做常量之间的同类关系检查，本开关覆盖的是
-指针关系与跨表项关系；协议期数据校验始终生效。表稳定后可以关闭它以省下这段 `.text`。
+时暴露，而不是拖到第一次 ISDU 访问。检查按编译期优先、init 次之的层次执行：宏拒绝
+可静态确认的枚举、权限、范围、默认值及容量矛盾；init 补充指针、callback 组合、
+初始长度、重复表项及 DS 多子索引等冻结配置检查。表稳定后可以关闭本开关省下扫描和
+对应 `.text`。请求方向、输入值、动态后端结果和字节串可变长度边界仍在运行期检查。
 
 完整示例见 `examples/switching_sensor/switching_sensor_od.c`。
 
@@ -817,8 +836,9 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 - DS 集合（第一行）是主站可备份/恢复的参数集，字节串的默认内容由 `block_default` 给出，
   长度就是 `block_len`；复位前会先中止在途块传输（上传与下载都算），结束后重建
   `Data_Storage_Size` 与 `Parameter_Checksum`。
-- `VOLATILE` 表项（第二行）的字节串只把长度置 0——`block_len` 是容量上限而不是默认值
-  长度，库无从知道默认内容多长；需要默认字节的应用在 `reset` 钩子里写。
+- `VOLATILE` 表项（第二行）的字节串只把长度置 0；这条路径不使用 `block_default`。
+  非 NULL 的 `block_default` 仍须提供至少 `block_len` 个可读字节，供使用默认内容的
+  其他路径读取。需要在此段恢复默认字节的应用在 `reset` 钩子里写。
 
 两段在 `validate` 上**并不相同**，写应用钩子时必须分清：
 
@@ -1297,7 +1317,7 @@ ISR 调用会直接破坏正在运行的泵。
 8. 在 `IOLINK_FEATURE_DATA_STORAGE=1` 时按需提供 `config.ds_flag_persist`，并自己
    保存/恢复 `DS_UPLOAD_FLAG`（为 NULL 表示仅 RAM）。
 9. 通过 `config.od`（一行表项 + 后端）添加设备专用参数；需要标签时用
-   `IOLINK_OD_BYTES_STORAGE[_EX]` 声明 `0x0018-0x001A`。
+   `IOLINK_OD_STORAGE_BYTES` 声明 `0x0018-0x001A`。
 10. 使用真实主站验证时序、唤醒/SIO 行为和故障映射。
 
 ## 11. 其他公开头文件与适配器

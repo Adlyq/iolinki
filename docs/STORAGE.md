@@ -15,13 +15,13 @@
 | `DS_UPLOAD_FLAG` 的保存 | 应用：`iolink_device_config_t::ds_flag_persist` |
 
 库没有存储后端接口，也没有固定的 NVM 区域布局；`iolink_device_config_t` 只包含
-运行期配置。参数表项（`IOLINK_OD_SCALAR_STORAGE` / `IOLINK_OD_BYTES_STORAGE` 及其
-`_EX` 变体）把值直接落在应用变量上，因此应用本地修改同一个变量后，主站立刻能读到
+运行期配置。参数表项（`IOLINK_OD_STORAGE_SCALAR` / `IOLINK_OD_STORAGE_BOOL` /
+`IOLINK_OD_STORAGE_BYTES`）把值直接落在应用变量上，因此应用本地修改同一个变量后，主站立刻能读到
 新值。
 
 ### 1.1 写后通知 `on_change`
 
-每次通过 ISDU 或 DS 写入成功后，库调用表项的 `on_change`：
+每次通过 ISDU、DS 或设备级本地 OD 接口写入成功后，库调用表项的 `on_change`：
 
 ```c
 typedef void (*iolink_od_change_fn)(iolink_app_t* self, const iolink_od_entry_t* entry,
@@ -35,14 +35,14 @@ typedef void (*iolink_od_change_fn)(iolink_app_t* self, const iolink_od_entry_t*
 | 返回值 | 无；钩子是提交后的通知，不参与应答结果 |
 | 拒绝写入 | 钩子不能否决或回滚；需要在写入前拒绝时使用 `validate` 钩子 |
 | 子索引 | 钩子看不到请求的子索引；多元素对象按 `entry->subindex`/`entry->max_subindex` 自行区分 |
-| 执行上下文 | 主上下文（`iolink_device_process()` 的 ISDU 服务），不在数据 ISR 中 |
+| 执行上下文 | 主上下文的 ISDU/DS 服务或串行的设备级本地写入，不在数据 ISR 中，不支持回调重入 |
 
 应用可在 `on_change` 中立即写 NVM，也可只置脏标志、在主循环合并写入；库不关心具体策略。
 写入本身已经生效，保存失败只能由应用自行重试或标记，无法再通过应答告知主站。
 
-上电时应用把 NVM 中的值填回自己的变量（包括标签缓冲），或用
-`iolink_od_restore_value()` 写回表项。在 `iolink_device_init()` 之前填回即可直接
-生效；在之后填回则要调用 `iolink_ds_refresh()`，让
+上电时应用把 NVM 中的值填回自己的变量（包括标签缓冲）。在 `iolink_device_init()`
+之前填回即可直接生效；初始化后需要执行普通写入校验和通知时，使用
+`iolink_device_od_write()`。直接恢复变量后则要调用 `iolink_ds_refresh()`，让
 `Data_Storage_Size`/`Parameter_Checksum` 反映恢复后的参数集。库不读取 NVM，也没有
 “加载持久化镜像”的入口。
 
@@ -75,8 +75,9 @@ DS 位的表项仍会在写入后调用 `on_change`，应用同样可以自行�
 | `IOLINK_OD_WRITE_VOLATILE` | 同上；两者在库内的执行路径相同，仅表示表项语义 |
 | `IOLINK_OD_WRITE_TRIGGER` | 不写后端，`on_change` 即动作；编译期禁止带 storage 位 |
 
-DS 成员按 `index + subindex` 精确匹配（`iolink_od_is_ds()`）。多元素对象要让每个
-元素都参与 DS 时，为每个子索引各声明一个带 DS 位的表项。
+DS 成员判断复用普通 OD 查表的解析结果（`iolink_od_is_ds()`）。需要让多个元素参与
+DS 时，为每个子索引各声明一个带 DS 位的独立表项；当前镜像不会自动枚举
+`max_subindex`。因此带 DS 位且 `max_subindex > 0` 的描述在调试期 init 检查中被拒绝。
 
 ## 3. 三个可写标签 0x0018-0x001A
 
@@ -105,19 +106,21 @@ static void parameter_changed(iolink_app_t* self, const iolink_od_entry_t* entry
 }
 
 static const iolink_od_entry_t k_app_entries[] = {
-    IOLINK_OD_BYTES_STORAGE_EX(0x0018U, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-                               IOLINK_OD_STORAGE_DS, APP_TAG_MAX, "ApplicationTag",
-                               g_application_tag, &g_application_tag_len, NULL,
-                               parameter_changed),
-    IOLINK_OD_SCALAR_STORAGE_EX(0x0050U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_RW,
-                                IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 1000U, 500U,
-                                "Setpoint", &g_setpoint, NULL, parameter_changed),
+    IOLINK_OD_STORAGE_BYTES(0x0018U, g_application_tag, sizeof(g_application_tag),
+                            &g_application_tag_len, IOLINK_OD_ACCESS_RW,
+                            IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, APP_TAG_MAX,
+                            "ApplicationTag", NULL, parameter_changed),
+    IOLINK_OD_STORAGE_SCALAR(0x0050U, &g_setpoint, IOLINK_OD_ACCESS_RW,
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 1000U, 500U,
+                             "Setpoint", NULL, parameter_changed),
 };
 ```
 
-`block_len` 是该表项允许的最大字节数，也是编译期缓冲区大小检查的依据，同时作为
-IODD 的 `fixedLength` 导出；`str_len` 是读取时的权威长度，库只复制原始字节，不添加
-NUL。`on_change` 在值已经生效后调用，不能回滚；需要拒绝的约束应放在 `validate`
+`block_len` 是该表项允许的协议最大字节数，同时作为 IODD 的 `fixedLength` 导出；
+`capacity` 显式声明缓冲区真实容量，不能把指针的 `sizeof` 当作容量。
+`str_len` 是读取时的权威长度；当前长度或输入长度超过协议上限或容量时显式失败，
+不截断、不更新长度、不触发通知。库只复制原始字节，不添加 NUL。
+`on_change` 在值已经生效后调用，不能回滚；需要拒绝的约束应放在 `validate`
 钩子里，保存失败只能由应用自行重试或标记。
 
 完整表（含校验与触发语义）见

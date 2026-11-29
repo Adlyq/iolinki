@@ -404,7 +404,7 @@ master-lost 判定与应用回调都会滞后。
 DS 是 `IOLINK_OD_STORAGE_DS` 表项的投影：上传内容由当前值实时序列化，不占用
 NVM。`DS_UPLOAD_FLAG` 的掉电保存由 `iolink_device_config_t::ds_flag_persist`
 交给应用，传 NULL 表示该标志只存 RAM。三个标签 0x0018-0x001A 也由应用以
-`IOLINK_OD_BYTES_STORAGE[_EX]` 表项提供。
+`IOLINK_OD_STORAGE_BYTES` 表项提供。
 
 `on_change` 是提交后通知，不能否决写入；需要拒绝时使用 `validate`。DS 下载的两阶段
 语义和 flag 钩子的触发时机见 [STORAGE.md](STORAGE.md)。

@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (application OD and local access, version 6.0.0)
+- Replace the application entry constructors with `IOLINK_OD_STORAGE_SCALAR`,
+  `IOLINK_OD_STORAGE_BOOL`, `IOLINK_OD_STORAGE_BYTES`,
+  `IOLINK_OD_HANDLER_SCALAR` and `IOLINK_OD_HANDLER_BYTES`. All constructors
+  explicitly take validation and change hooks. STORAGE scalar types follow the
+  pointed-to fixed-width unsigned object; BOOL is explicit. HANDLER directions
+  follow callbacks, independently of the master Parameter lock policy.
+- STORAGE byte entries declare their actual buffer capacity separately from
+  the protocol length. Oversized current lengths fail rather than being
+  truncated. Constant descriptor errors are rejected by the constructors;
+  frozen table validation remains optional under `IOLINK_FEATURE_VALIDATE`.
+- Add `iolink_device_od_read()` and `iolink_device_od_write()` for application
+  objects, including application tags, using IO-Link wire values. Local writes
+  bypass master locks and block-download staging, but retain direction checks,
+  validation and ordinary write notifications.
+- Unify OD lookup and DS membership resolution. Reject DS declarations with
+  `max_subindex > 0` during table validation because the image does not enumerate
+  those elements; explicitly declared independent subindices remain supported.
+
+### Removed (application OD)
+- Remove the old entry constructors and their `_EX` variants, unused public
+  builtin constructors, and the `flags` field. There are no compatibility aliases.
+- Remove public entry-based read, write and restore declarations. Shared value
+  access and effective permission derivation are library-internal interfaces.
+
 ### Changed (one instance unit, referenced instead of copied)
 - The device's application instance has exactly one authoritative unit,
   `iolink_device_app_t::self`. Every persistent binding now stores a reference to

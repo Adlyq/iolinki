@@ -31,6 +31,9 @@ target_compile_definitions(iolinki_fuzz PUBLIC
 set(IOLINK_FUZZ_TARGETS fuzz_frame fuzz_isdu fuzz_od)
 foreach(_fuzz_target IN LISTS IOLINK_FUZZ_TARGETS)
     add_executable(${_fuzz_target} ${_fuzz_target}.c)
+    if(_fuzz_target STREQUAL "fuzz_od")
+        target_include_directories(${_fuzz_target} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    endif()
     target_link_libraries(${_fuzz_target} PRIVATE iolinki_fuzz)
     target_compile_options(${_fuzz_target} PRIVATE
         -fsanitize=fuzzer,address,undefined
