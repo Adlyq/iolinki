@@ -791,32 +791,16 @@ void isdu_respond_error(iolink_isdu_ctx_t* ctx, uint8_t error)
 static void handle_standard_commands(iolink_isdu_ctx_t* ctx)
 {
     ctx->response_negative = false;
-    /* B.2.27：Preferred Indices 0x0040-0x00FE 与从 0x0100 开始的
-       Extended Index 范围属于设备专用；未在应用 OD 表中声明时回落到
-       标准表内建项。0x00FF 本身为保留值。 */
-    const uint16_t index = ctx->header.index;
 #if IOLINK_FEATURE_DATA_STORAGE
     if (isdu_reject_ds_access(ctx)) {
         return;
     }
 #endif
-    /* 索引归属由一处决定：
-     *  - 规范固定索引（< 0x0040）：标准表优先，应用表不得遮蔽
-     *    0x0002/0x0024 等对象；
-     *  - 设备专用索引（0x0040-0x00FE、0x0100+）：应用表优先，未声明时
-     *    回落到标准表里的内建厂商扩展（0x0040 错误统计）。 */
-    const bool device_specific = ((index >= 0x0040U) && (index <= 0x00FEU)) || (index >= 0x0100U);
-    const iolink_od_entry_t* entry = NULL;
+    /* 索引归属只在这里决定一次：`iolink_od_find()` 已是普通查表与 DS
+     * 成员解析共用的唯一解析点，本函数不再保留自己的优先级副本。 */
+    const iolink_od_entry_t* entry =
+        iolink_od_find(ctx->od, ctx->header.index, ctx->header.subindex);
 
-    if (device_specific) {
-        entry = iolink_od_find_app(ctx->od, index, ctx->header.subindex);
-        if (entry == NULL) {
-            entry = iolink_od_find(NULL, index, ctx->header.subindex);
-        }
-    }
-    else {
-        entry = iolink_od_find(ctx->od, index, ctx->header.subindex);
-    }
     if (entry == NULL) {
         isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
         return;

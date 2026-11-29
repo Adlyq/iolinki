@@ -8,6 +8,7 @@
 
 #include "iolinki/isdu.h"
 #include "iolinki/internal/dll_main.h"
+#include "od_internal.h"
 #include "iolinki/iolink.h"
 #include "iolinki/events.h"
 #include "iolinki/device_info.h"
@@ -288,7 +289,7 @@ static bool isdu_entry_allowed(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t* 
         return false;
     }
 
-    if (ctx->header.subindex > entry->max_subindex) {
+    if (!od_subindex_allowed(entry, ctx->header.subindex)) {
         isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
         return false;
     }

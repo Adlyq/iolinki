@@ -22,6 +22,80 @@
  */
 
 /**
+ * @brief 表项的有效访问权限。
+ *
+ * 这是**唯一的权限推导点**：ISDU 路由、普通值访问、复位筛选、初始化期
+ * 校验以及其他所有权限消费者都必须调用它，不得各自解释
+ * @ref iolink_od_entry_t::access。
+ *
+ * 规则按后端区分：
+ *  - STORAGE 表项与标准内建表项（`handler != NONE`，或
+ *    `backend == IOLINK_OD_BACKEND_STORAGE`）：直接返回
+ *    @ref iolink_od_entry_t::access —— 它已经是完整权限位掩码。
+ *  - 应用 HANDLER 表项：方向从 callbacks 推导——`read != NULL` 给
+ *    @ref IOLINK_OD_ACCESS_READ；STORE/VOLATILE 的 `write != NULL` 与
+ *    TRIGGER 的 `on_change != NULL` 给 @ref IOLINK_OD_ACCESS_WRITE。锁位恒取
+ *    `access & IOLINK_OD_ACCESS_LOCK_PARAM`，因此 HANDLER 的 @c access 只
+ *    需要携带锁策略。
+ *
+ * @param entry 表项；为 NULL 时返回 0（没有表项可推导）。
+ * @return @ref IOLINK_OD_ACCESS_* 位掩码（可能为 0 —— 该表项没有任何方向）。
+ */
+uint8_t od_entry_access(const iolink_od_entry_t* IOLINK_NULLABLE entry);
+
+/**
+ * @brief 通过表项读取一个值（库内部）。
+ *
+ * 普通 entry-based 读写核心，供设备级 API、ISDU 与 DS 提交路径共用。
+ * 方向、请求子索引、输入长度与 validate 都在这里统一执行；ISDU 只在其
+ * 外层另加主站锁与协议状态规则。
+ *
+ * @param ctx      值访问上下文；`ctx` 或 `ctx->self_ref` 缺失时返回
+ *                 `IOLINK_RESULT_INVALID`，不调用任何钩子。
+ * @param entry    表项；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
+ * @param subindex 请求的子索引；超出 `max_subindex` 时返回 0x12。
+ * @param out      接收线上字节的缓冲区；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
+ * @param cap      @p out 的容量。
+ * @return 结果模型；成功时 `len` 为实际输出字节数。
+ */
+iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+                                     uint8_t subindex, uint8_t* out, size_t cap);
+
+/**
+ * @brief 通过表项写入一个值（库内部）。
+ *
+ * 顺序固定为：方向与子索引检查 -> 线长/范围/validate -> 语义动作 ->
+ * on_change。TRIGGER 不写后端，只执行一次 on_change。方向检查在核心里，
+ * 因此绕过 ISDU 的调用方同样得到 RO/WO 强制；主站 Parameter 锁只在 ISDU
+ * 外层判定。
+ *
+ * @param ctx      值访问上下文；缺失绑定时在任何写入或钩子之前失败。
+ * @param entry    表项；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
+ * @param subindex 请求的子索引；超出 `max_subindex` 时返回 0x12。
+ * @param data     线上字节；`len > 0` 时不得为 NULL。
+ * @param len      @p data 的字节数。
+ * @return 结果模型；成功时 `len` 为 0。
+ */
+iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
+                                      uint8_t subindex, const uint8_t* data, size_t len);
+
+/**
+ * @brief 请求子索引是否落在表项声明的元素范围内（库内部）。
+ *
+ * 表项声明了显式非零 `subindex` 时，它描述的就是该元素本身：
+ * `max_subindex == 0` 的语义是"没有额外元素"，不是"连自己都不可访问"。
+ * 只有以 sub 0 为基的多元素表项才把 `0..max_subindex` 当作合法范围。
+ *
+ * 值核心与 ISDU 外层必须共用这一个判定：两处各写一份会让"核心接受、
+ * 外层拒绝"或反之，成为一个只在特定调用路径上出现的偏差。
+ *
+ * @param entry    表项；NULL 返回 false。
+ * @param subindex 请求的子索引。
+ * @return 该子索引是否可被访问。
+ */
+bool od_subindex_allowed(const iolink_od_entry_t* IOLINK_NULLABLE entry, uint8_t subindex);
+
+/**
  * @brief 恢复一个值：执行 codec 的长度/范围检查，跳过 validate 与 on_change。
  *
  * 供参数镜像加载与出厂复位使用。与普通写路径的差异是**有意保留**的：
@@ -77,7 +151,9 @@ typedef enum
     OD_VALIDATE_ERR_ACCESS_BITS = -22,    /**< access 含该后端不接受的位。 */
     OD_VALIDATE_ERR_LOCK_BITS = -23,      /**< LOCK_PARAM 未与 WRITE 同现。 */
     OD_VALIDATE_ERR_BOOL_RANGE = -24,     /**< BOOL 范围/默认值超过 codec 上限 1。 */
-    OD_VALIDATE_ERR_RESERVED_INDEX = -25  /**< 表项占用 Table B.8 保留索引。 */
+    OD_VALIDATE_ERR_RESERVED_INDEX = -25, /**< 表项占用 Table B.8 保留索引。 */
+    OD_VALIDATE_ERR_CAPACITY = -26,       /**< 字节串容量缺失或容不下协议上限。 */
+    OD_VALIDATE_ERR_INITIAL_LEN = -27     /**< 字节串初始当前长度超出容量/上限。 */
 } od_validate_result_t;
 
 /**

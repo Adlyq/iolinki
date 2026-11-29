@@ -447,6 +447,24 @@ const iolink_od_entry_t* IOLINK_NULLABLE iolink_od_find(const iolink_od_app_t* I
     return entry;
 }
 
+/**
+ * @brief 请求子索引是否落在表项声明的元素范围内。
+ *
+ * 表项声明了显式非零 `subindex` 时，它描述的就是该元素本身：
+ * `max_subindex == 0` 的语义是"没有额外元素"，不是"连自己都不可访问"。
+ * 只有以 sub 0 为基的多元素表项才把 `0..max_subindex` 当作合法范围。
+ */
+bool od_subindex_allowed(const iolink_od_entry_t* IOLINK_NULLABLE entry, uint8_t subindex)
+{
+    if (entry == NULL) {
+        return false;
+    }
+    if (subindex == entry->subindex) {
+        return true;
+    }
+    return (entry->subindex == 0U) && (subindex <= entry->max_subindex);
+}
+
 size_t iolink_od_ds_count(void)
 {
     size_t n = 0U;
@@ -512,11 +530,10 @@ iolink_od_ds_at_app(const iolink_od_app_t* IOLINK_NULLABLE app, size_t i)
 
 bool iolink_od_is_ds(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index, uint8_t subindex)
 {
-    const iolink_od_entry_t* entry = od_find_in(k_od_table, OD_TABLE_COUNT, index, subindex);
+    /* DS 成员判断用与普通查表完全相同的解析：两套优先级会让"能读到"
+     * 与"属于 DS"在同一索引上给出不同答案。 */
+    const iolink_od_entry_t* entry = iolink_od_find(app, index, subindex);
 
-    if (entry == NULL) {
-        entry = iolink_od_find_app(app, index, subindex);
-    }
     return (entry != NULL) && ((entry->storage & IOLINK_OD_STORAGE_DS) != 0U) &&
            (entry->subindex == subindex);
 }
@@ -626,8 +643,8 @@ iolink_result_t iolink_od_default(const iolink_od_entry_t* entry, uint8_t* out, 
  *
  * 两个上界互相独立，都适用：
  *  - `block_len > 0`：协议长度上限（`0` = 只读数组对象，无协议上限）；
- *  - `capacity > 0`：应用声明的缓冲真实容量（`0` = 内建项/非 STORAGE，
- *    按既有语义不额外限制）。
+ *  - `capacity`：应用声明的缓冲真实容量。它**必须**由应用给出：`0` 不是
+ *    "无限制"，而是缺失容量描述，调用方先按配置错误拒绝。
  *
  * 比较统一在 `size_t` 上做，避免 `uint8_t` 提升后被截断。这些是可变长度
  * 的运行期检查，与 `IOLINK_FEATURE_VALIDATE` 无关。
@@ -637,10 +654,7 @@ static bool od_bytes_len_ok(const iolink_od_entry_t* entry, size_t len)
     if ((entry->block_len > 0U) && (len > (size_t) entry->block_len)) {
         return false;
     }
-    if ((entry->capacity > 0U) && (len > entry->capacity)) {
-        return false;
-    }
-    return true;
+    return len <= entry->capacity;
 }
 
 /** @brief 从 STORAGE 表项的应用变量复制线上字节。 */
@@ -749,7 +763,7 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
     /* 子索引契约由 OD 层自己保证：调用方不必先查 max_subindex。 */
-    if (subindex > entry->max_subindex) {
+    if (!od_subindex_allowed(entry, subindex)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
     /* 方向检查必须留在共享核心里：设备级 API 与 DS 直接复用本函数，不再
@@ -799,7 +813,7 @@ iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_o
     if ((ctx == NULL) || (ctx->self_ref == NULL) || (entry == NULL)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    if (subindex > entry->max_subindex) {
+    if (!od_subindex_allowed(entry, subindex)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
     /* 方向检查必须留在共享核心里（见 `iolink_od_read_value`）。只写对象
@@ -854,7 +868,7 @@ iolink_result_t iolink_od_restore_value(const iolink_od_ctx_t* ctx, const iolink
     if ((ctx == NULL) || (ctx->self_ref == NULL) || (entry == NULL)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    if (subindex > entry->max_subindex) {
+    if (!od_subindex_allowed(entry, subindex)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
     if (entry->handler != (uint8_t) IOLINK_OD_HANDLER_NONE) {
@@ -1000,9 +1014,19 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
         return OD_VALIDATE_ERR_DATATYPE;
     }
     if (entry->backend == (uint8_t) IOLINK_OD_BACKEND_STORAGE) {
-        /* STORAGE 的 access 是完整权限掩码：只接受 READ/WRITE/LOCK_PARAM。 */
-        if ((entry->access & (uint8_t) ~(IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE |
-                                         IOLINK_OD_ACCESS_LOCK_PARAM)) != 0U) {
+        /* STORAGE 的 access 是完整权限掩码，合法集与
+         * IOLINK_OD_DETAIL_ACCESS_MASK_OK 完全相同：1/2/3/6/7。 */
+        const uint8_t direction =
+            (uint8_t) (entry->access & (uint8_t) (IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE));
+        const uint8_t known = (uint8_t) (IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE |
+                                         IOLINK_OD_ACCESS_LOCK_PARAM);
+
+        if ((entry->access & (uint8_t) ~known) != 0U) {
+            return OD_VALIDATE_ERR_ACCESS_BITS;
+        }
+        if ((direction != (uint8_t) IOLINK_OD_ACCESS_READ) &&
+            (direction != (uint8_t) IOLINK_OD_ACCESS_WRITE) &&
+            (direction != (uint8_t) IOLINK_OD_ACCESS_RW)) {
             return OD_VALIDATE_ERR_ACCESS_BITS;
         }
         if (((entry->access & IOLINK_OD_ACCESS_LOCK_PARAM) != 0U) &&
@@ -1069,12 +1093,16 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
             return OD_VALIDATE_ERR_RANGE;
         }
         if ((entry->datatype == (uint8_t) IOLINK_OD_DT_BOOL) &&
-            ((entry->range_max > 1U) || (entry->scalar_default > 1U))) {
+            (entry->range_min > 1U || entry->range_max > 1U)) {
             /* BooleanT 的 codec 上限是 1：再宽的范围会让写接受、读/复位失败。 */
             return OD_VALIDATE_ERR_BOOL_RANGE;
         }
-        if ((entry->scalar_default < entry->range_min) ||
-            (entry->scalar_default > entry->range_max)) {
+        /* TRIGGER 的默认值不参与值存储，只要求能被 uint32_t 字段表示；
+         * 对它施加值域约束会误拒 Teach 一类 low = high = 1 而默认 0 的描述。 */
+        if (!trigger && (entry->scalar_default < entry->range_min)) {
+            return OD_VALIDATE_ERR_DEFAULT_RANGE;
+        }
+        if (!trigger && (entry->scalar_default > entry->range_max)) {
             return OD_VALIDATE_ERR_DEFAULT_RANGE;
         }
     }
@@ -1085,6 +1113,26 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
         if ((entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) &&
             (entry->u.storage.str_len == NULL)) {
             return OD_VALIDATE_ERR_STORAGE_NULL;
+        }
+        if ((entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) && (entry->capacity == 0U)) {
+            /* 容量是字节串访问的硬上界，运行期不能把 0 当作"无限"外推。 */
+            return OD_VALIDATE_ERR_CAPACITY;
+        }
+        if ((entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) && (entry->block_len > 0U) &&
+            ((size_t) entry->block_len > entry->capacity)) {
+            /* 协议上限超过真实容量：合法写入会越过应用缓冲。 */
+            return OD_VALIDATE_ERR_CAPACITY;
+        }
+        if ((entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) &&
+            (entry->u.storage.str_len != NULL) &&
+            ((size_t) *entry->u.storage.str_len > entry->capacity)) {
+            /* 初始当前长度是固化数据的一部分：超界说明表项自相矛盾。 */
+            return OD_VALIDATE_ERR_INITIAL_LEN;
+        }
+        if ((entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) &&
+            (entry->u.storage.str_len != NULL) && (entry->block_len > 0U) &&
+            ((size_t) *entry->u.storage.str_len > (size_t) entry->block_len)) {
+            return OD_VALIDATE_ERR_INITIAL_LEN;
         }
     }
     else if (entry->backend == (uint8_t) IOLINK_OD_BACKEND_HANDLER) {

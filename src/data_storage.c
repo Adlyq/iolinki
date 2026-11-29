@@ -23,6 +23,7 @@
 #include "iolinki/od.h"
 #include "iolinki/utils.h"
 #include "iolinki/internal/wiring.h"
+#include "od_internal.h"
 #include <string.h>
 
 #if IOLINK_FEATURE_DATA_STORAGE

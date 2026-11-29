@@ -261,17 +261,26 @@ typedef enum
     (((uint64_t) (value_)) == ((uint64_t) (uint32_t) (value_)))
 
 /**
+ * @brief 实参是否非负，且对无符号实参不产生恒真比较。
+ *
+ * 写 `(value_) >= 0` 或 `(value_) < 0` 会让 `-Wtype-limits` 对无符号实参
+ * 报"恒真/恒假"，而 `-Werror` 下这会拒绝合法表项。改写成"等于 0 或大于 0"：
+ * 两个比较对无符号实参都是有效的真值判断，对负值则都为假。
+ */
+#define IOLINK_OD_DETAIL_NONNEGATIVE(value_) (((value_) == 0) || ((value_) > 0))
+
+/**
  * @brief 实参能否作为 `size_t` 容量：非负且未截断。
  *
- * `size_t` 是无符号类型，直接写 `(value_) >= 0` 对无符号实参恒真，对
- * `sizeof` 这类有符号实参则因整型提升而没有实际意义。真正要排除的是
- * 两种损失：负值（转换后变成巨大正数）与超出 `size_t` 的常量。先在有
- * 符号 `intmax_t` 域拒绝负值，再在 `uint64_t` 域做一次往返比较，两者
- * 合起来同时覆盖。`intmax_t` 至少与 `size_t` 同宽，负值判定不会因提升
- * 失真。
+ * 先在原类型域排除负值（见 @ref IOLINK_OD_DETAIL_NONNEGATIVE），再做一次
+ * `uintmax_t` 往返比较：`size_t` 与 `uintmax_t` 同为无符号域，转换是模运算，
+ * 因此"往返相等"等价于"未截断"。这里不经过 `intmax_t`：当 `size_t` 与
+ * `intmax_t` 同宽时（64 位宿主），超过 `INTMAX_MAX` 的合法容量会被有符号
+ * 转换拒绝，那是假失败。
  */
-#define IOLINK_OD_DETAIL_FITS_SIZE(value_) \
-    (((intmax_t) (value_) >= 0) && (((uint64_t) (value_)) == ((uint64_t) (size_t) (value_))))
+#define IOLINK_OD_DETAIL_FITS_SIZE(value_)   \
+    (IOLINK_OD_DETAIL_NONNEGATIVE(value_) && \
+     ((uintmax_t) (value_) == (uintmax_t) (size_t) (value_)))
 
 /**
  * @brief 应用表项可占用的索引：设备专用范围或三个标签（0x0018-0x001A）。
@@ -312,15 +321,18 @@ typedef enum
 /**
  * @brief STORAGE 表项的完整权限位掩码。
  *
- * 方向至少一位（READ 或 WRITE），并且不得含三位之外的任何位。合法的
- * 组合因此恰好是 RO / RW / WO 以及 RW/WO 的 `_LOCKED` 变体——
- * `READ|LOCK_PARAM`（只读却带写锁）与 `LOCK_PARAM` 单独出现都不是
- * 有意义的描述，一并拒绝。
+ * 合法组合恰好是 RO(1) / WO(2) / RW(3) / WO_LOCKED(6) / RW_LOCKED(7)：
+ * 方向至少一位、不含三位之外的位，且 LOCK_PARAM 必须与 WRITE 同现。
+ * `READ|LOCK_PARAM`(5) 是"只读却带写锁"的死属性，与单独出现的
+ * `LOCK_PARAM` 一起拒绝。这一集合与初始化期自检的规则必须完全一致，
+ * 否则宏接受的表在 VALIDATE 构建里会被拒绝。
  */
-#define IOLINK_OD_DETAIL_ACCESS_MASK_OK(access_)                                \
-    ((((access_) & (IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE)) != 0U) &&  \
-     (((access_) & (uint8_t) ~(IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE | \
-                               IOLINK_OD_ACCESS_LOCK_PARAM)) == 0U))
+#define IOLINK_OD_DETAIL_ACCESS_MASK_OK(access_)                                         \
+    ((((access_) & (uint8_t) (IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE)) != 0U) && \
+     (((access_) & (uint8_t) ~(IOLINK_OD_ACCESS_READ | IOLINK_OD_ACCESS_WRITE |          \
+                               IOLINK_OD_ACCESS_LOCK_PARAM)) == 0U) &&                   \
+     ((((access_) & (uint8_t) IOLINK_OD_ACCESS_LOCK_PARAM) == 0U) ||                     \
+      (((access_) & (uint8_t) IOLINK_OD_ACCESS_WRITE) != 0U)))
 
 /**
  * @brief HANDLER 表项的 access 只承载主站 Parameter 锁策略。
@@ -387,8 +399,27 @@ typedef enum
      : (sizeof(*(ptr_)) == 4U) ? IOLINK_OD_DT_U32 \
                                : IOLINK_OD_DT_COUNT)
 
-/** @brief BOOL 的常量值域：low <= high <= 1（默认值的下界单独检查）。 */
-#define IOLINK_OD_DETAIL_BOOL_RANGE_OK(low_, high_) (((low_) <= (high_)) && ((high_) <= 1U))
+/**
+ * @brief BooleanT 的合法取值：0 或 1。
+ *
+ * 写成与 0/1 的相等比较而不是 `<= 1U`：后者让 `low = -1` 在有符号实参下
+ * 通过（`-1 <= 1U` 为真），负值随后被窄化成 0，静默变成合法描述。
+ */
+#define IOLINK_OD_DETAIL_BOOL_VALUE_OK(value_) (((value_) == 0) || ((value_) == 1))
+
+/** @brief BOOL 的常量值域：low 与 high 各自落在 0..1，且 low <= high。 */
+#define IOLINK_OD_DETAIL_BOOL_RANGE_OK(low_, high_)                                   \
+    (IOLINK_OD_DETAIL_BOOL_VALUE_OK(low_) && IOLINK_OD_DETAIL_BOOL_VALUE_OK(high_) && \
+     ((low_) <= (high_)))
+
+/**
+ * @brief BOOL 的默认值约束：非 TRIGGER 项必须落在 0..1，TRIGGER 项不受限。
+ *
+ * TRIGGER 的值不参与存储，默认值只是占位，因此只要求能被 `uint32_t` 字段
+ * 表示（由构造器的 `FITS_U32` 负责）；对它施加值域约束会误拒合法描述。
+ */
+#define IOLINK_OD_DETAIL_BOOL_DEFAULT_OK(semantics_, def_) \
+    (((semantics_) == IOLINK_OD_WRITE_TRIGGER) || IOLINK_OD_DETAIL_BOOL_VALUE_OK(def_))
 
 /** @brief BOOL 绑定一个单字节对象。 */
 #define IOLINK_OD_DETAIL_BOOL_WIDTH_OK(ptr_) (sizeof(*(ptr_)) == 1U)
@@ -426,7 +457,8 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_ACCESS_MASK_OK(access_)) +                        \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +             \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BOOL_RANGE_OK(low_, high_)) +                     \
-     IOLINK_OD_DETAIL_ASSERT(((uint64_t) (def_)) <= 1U) +                                       \
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(def_)) +                                 \
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BOOL_DEFAULT_OK(semantics_, def_)) +              \
      IOLINK_OD_DETAIL_ASSERT(                                                                   \
          IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK(semantics_, low_, high_, def_)) *                 \
          0U)
@@ -755,30 +787,6 @@ struct iolink_od_entry
      .on_change = (change_)}
 
 /**
- * @brief 表项的有效访问权限。
- *
- * 这是**唯一的权限推导点**：ISDU 路由、普通值访问、复位筛选、初始化期
- * 校验以及其他所有权限消费者都必须调用它，不得各自解释
- * @ref iolink_od_entry_t::access。它由库内部使用，也对需要自己判定表项
- * 权限的高级集成方开放；因此声明在公共头而不是内部头。
- *
- * 规则按后端区分：
- *  - STORAGE 表项与标准内建表项（`handler != NONE`，或
- *    `backend == IOLINK_OD_BACKEND_STORAGE`）：直接返回
- *    @ref iolink_od_entry_t::access —— 它已经是完整权限位掩码。
- *  - 应用 HANDLER 表项：方向从 callbacks 推导——`read != NULL` 给
- *    @ref IOLINK_OD_ACCESS_READ；STORE/VOLATILE 的 `write != NULL` 与
- *    TRIGGER 的 `on_change != NULL` 给 @ref IOLINK_OD_ACCESS_WRITE。锁位恒取
- *    `access & IOLINK_OD_ACCESS_LOCK_PARAM`，因此 HANDLER 的 @c access 只
- *    需要携带锁策略。
- *
- * @param entry 表项；为 **NULL** 时返回 0（调用方无需先判空，但 NULL 不
- *              表示"无方向"，只是没有表项可推导）。
- * @return @ref IOLINK_OD_ACCESS_* 位掩码（可能为 0 —— 该表项没有任何方向）。
- */
-uint8_t od_entry_access(const iolink_od_entry_t* IOLINK_NULLABLE entry);
-
-/**
  * @brief 应用对象字典：const 表。
  *
  * 表项自己携带值后端（STORAGE/HANDLER）；钩子与 HANDLER 函数指针
@@ -926,56 +934,6 @@ iolink_od_ds_at_app(const iolink_od_app_t* IOLINK_NULLABLE app, size_t i);
  * @param subindex ISDU 子索引
  */
 bool iolink_od_is_ds(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index, uint8_t subindex);
-
-/**
- * @brief 通过表项读取一个值。
- *
- * 标签对象经参数管理器，其余经应用 get 后端。
- *
- * @param ctx      值访问上下文；`ctx`、`ctx->self_ref` 缺失时返回
- *                 `IOLINK_RESULT_INVALID`，不调用任何钩子。
- * @param entry    表项；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
- * @param subindex 请求的子索引；超出 `max_subindex` 时返回 0x11。
- * @param out      接收线上字节的缓冲区；为 NULL 时返回 `IOLINK_RESULT_INVALID`。
- * @param cap      @p out 的容量。
- */
-iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                     uint8_t subindex, uint8_t* out, size_t cap);
-
-/**
- * @brief 通过表项写入一个值。
- *
- * 顺序固定为：线长/范围/validate 钩子 -> 语义动作 -> on_change 钩子。
- * TRIGGER 语义不写后端，只执行 on_change。@p subindex 原样传给
- * 参数管理器或应用写钩子；validate/on_change 只看到表项（见
- * @ref iolink_od_validate_fn 的说明）。on_change 是提交后的通知，不参与
- * 应答结果；需要拒绝写入时使用 validate 钩子。
- *
- * 缺失绑定（`ctx == NULL` 或 `ctx->self_ref == NULL`）在**任何写入或钩子
- * 调用之前**返回 `IOLINK_RESULT_INVALID`。@p ctx 是只读视图：本函数不会
- * 改写调用方提供的上下文。
- */
-iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                      uint8_t subindex, const uint8_t* data, size_t len);
-
-/**
- * @brief 恢复一个值，不执行 validate/on_change/持久化。
- *
- * 供参数镜像加载与出厂复位使用：数据在写入时已经校验并持久化，
- * 恢复阶段只负责把值放回后端。
- *
- * 缺失绑定（`ctx == NULL` 或 `ctx->self_ref == NULL`）在**任何写入之前**
- * 返回 `IOLINK_RESULT_INVALID`。@p ctx 是只读视图。
- *
- * @param ctx      值访问上下文
- * @param entry    表项
- * @param subindex 请求的子索引
- * @param data     线上字节
- * @param len      @p data 的字节数
- * @return 结果模型
- */
-iolink_result_t iolink_od_restore_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                        uint8_t subindex, const uint8_t* data, size_t len);
 
 /**
  * @brief 把应用表能自己复位的表项写回默认值，再调用应用钩子。
