@@ -1372,6 +1372,8 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/device.h` | `iolink_device_get_events_ctx()` | 获取事件处理上下文。 |
 | `include/iolinki/device.h` | `iolink_device_get_ds_ctx()` | 获取数据存储上下文。 |
 | `include/iolinki/device.h` | `iolink_device_get_od_ctx()` | 取得完整的对象字典值访问视图。 |
+| `include/iolinki/device.h` | `iolink_device_od_read()` | 读取一个应用 OD 参数（设备级入口）。 |
+| `include/iolinki/device.h` | `iolink_device_od_write()` | 写入一个应用 OD 参数（设备级入口）。 |
 | `include/iolinki/device.h` | `iolink_device_get_state()` | 获取当前 DLL 状态。 |
 | `include/iolinki/device.h` | `iolink_device_master_lost()` | 主站是否已静默达到配置的周期数。 |
 | `include/iolinki/device.h` | `iolink_device_service_lag()` | 主泵被饿住了多少个 MasterCycle。 |
@@ -1467,9 +1469,6 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_ds_count_app()` | 应用表中 storage 为 DS 的表项数量；app 为 NULL 时返回 0。 |
 | `include/iolinki/od.h` | `iolink_od_ds_at_app()` | 取第 i 个应用 DS 表项；越界返回 NULL。 |
 | `include/iolinki/od.h` | `iolink_od_is_ds()` | index/subindex 是否属于 DS 参数集（标准表优先，其次应用表）。 |
-| `include/iolinki/od.h` | `iolink_od_read_value()` | 通过表项读取一个值。 |
-| `include/iolinki/od.h` | `iolink_od_write_value()` | 通过表项写入一个值。 |
-| `include/iolinki/od.h` | `iolink_od_restore_value()` | 恢复一个值，不执行 validate/on_change/持久化。 |
 | `include/iolinki/od.h` | `iolink_od_reset_app()` | 把应用表能自己复位的表项写回默认值，再调用应用钩子。 |
 | `include/iolinki/phy_generic.h` | `iolink_phy_generic_get()` | 获取通用 PHY API（模板）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_init()` | 初始化：只为类型化操作准备状态，不写任何 vtable。 |
