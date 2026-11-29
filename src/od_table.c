@@ -25,6 +25,8 @@
 #include "iolinki/protocol.h"
 #include "od_internal.h"
 
+#include <string.h>
+
 /** @brief 内建表的一行：只有标准对象实际需要的数据。 */
 typedef struct
 {
@@ -97,7 +99,9 @@ static const od_table_row_t k_od_rows[] = {
 /** @brief 把紧凑行物化成完整表项（调用方持有对象）。 */
 static void od_row_materialize(const od_table_row_t* row, iolink_od_entry_t* out)
 {
-    *out = (iolink_od_entry_t){0};
+    /* 显式 memset：clang 会把聚合零初始化降成 __aeabi_memclr4，而
+     * -nostdlib 的 size 探针只带 compiler-rt builtins，没有该符号。 */
+    (void) memset(out, 0, sizeof(*out));
     out->index = row->index;
     out->max_subindex = row->max_subindex;
     out->block_len = row->block_len;
