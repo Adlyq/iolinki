@@ -169,11 +169,12 @@ typedef struct
     /* 私有字段。直接分配此对象，但请使用 API 函数。 */
     iolink_dll_ctx_t dll;                 /**< 数据链路层上下文。 */
     iolink_device_info_ctx_t device_info; /**< 设备标识上下文。 */
-    const iolink_device_config_t* config; /**< 指向所提供配置的指针（唯一配置来源）。 */
-    bool master_lost_last;                /**< 上一次的主站丢失状态（回调边沿） */
-    int phy_error;                        /**< 最近一次 PHY init 失败的原始驱动码
-                                               （0 = 无失败；日志关闭时仍可读） */
-    uint8_t direct_param_page2[16];       /**< Direct Parameter Page 2 存储。 */
+    const iolink_device_config_t* IOLINK_NULLABLE
+        config;                     /**< 配置指针；未初始化或上次初始化失败时为 NULL。 */
+    bool master_lost_last;          /**< 上一次的主站丢失状态（回调边沿） */
+    int phy_error;                  /**< 最近一次 PHY init 失败的原始驱动码
+                                         （0 = 无失败；日志关闭时仍可读） */
+    uint8_t direct_param_page2[16]; /**< Direct Parameter Page 2 存储。 */
 } iolink_device_ctx_t;
 
 /**
