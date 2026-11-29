@@ -378,9 +378,9 @@ const iolink_timer_contract_t* iolink_dll_timer_contract(uint8_t* IOLINK_NULLABL
  */
 typedef enum
 {
-    IOLINK_DLL_INIT_OK = 0,          /**< 初始化完成，时钟与 PHY 已绑定 */
-    IOLINK_DLL_INIT_ERR_NULL = -1,   /**< ctx、isr、phy 或 clock 为 NULL */
-    IOLINK_DLL_INIT_ERR_CLOCK = -2,  /**< clock->time_us 或 clock->self_ref 为 NULL */
+    IOLINK_DLL_INIT_OK = 0,           /**< 初始化完成，时钟与 PHY 已绑定 */
+    IOLINK_DLL_INIT_ERR_NULL = -1,    /**< ctx、isr、phy 或 clock 为 NULL */
+    IOLINK_DLL_INIT_ERR_CLOCK = -2,   /**< clock->time_us 或 clock->self_ref 为 NULL */
     IOLINK_DLL_INIT_ERR_CONTEXT = -3, /**< 上下文清零/ISR 复位失败 */
     IOLINK_DLL_INIT_ERR_PLAN =
         -4 /**< `IOLINK_REPLY_PLAN_SLOTS` 装不下该配置的应答计划（表被截断） */
@@ -438,12 +438,11 @@ void iolink_dll_process(iolink_dll_main_t* ctx);
 /** @brief iolink_dll_publish_reply_plans() 的结果码。 */
 typedef enum
 {
-    IOLINK_DLL_PUBLISH_OK = 0,          /**< 计划表已完整发布 */
-    IOLINK_DLL_PUBLISH_ERR_NULL = -1,   /**< ctx 为 NULL */
-    IOLINK_DLL_PUBLISH_ERR_UNINIT = -2, /**< 上下文未经 iolink_dll_init() 初始化 */
-    IOLINK_DLL_PUBLISH_ERR_ISR = -3,    /**< 在数据 ISR 内调用（`shared.i_in_isr != 0`） */
-    IOLINK_DLL_PUBLISH_ERR_PLAN_OVERFLOW =
-        -4 /**< 计划表装不下该配置：部分状态切片为空，表已截断 */
+    IOLINK_DLL_PUBLISH_OK = 0,                /**< 计划表已完整发布 */
+    IOLINK_DLL_PUBLISH_ERR_NULL = -1,         /**< ctx 为 NULL */
+    IOLINK_DLL_PUBLISH_ERR_UNINIT = -2,       /**< 上下文未经 iolink_dll_init() 初始化 */
+    IOLINK_DLL_PUBLISH_ERR_ISR = -3,          /**< 在数据 ISR 内调用（`shared.i_in_isr != 0`） */
+    IOLINK_DLL_PUBLISH_ERR_PLAN_OVERFLOW = -4 /**< 计划表装不下该配置：部分状态切片为空，表已截断 */
 } iolink_dll_publish_result_t;
 
 /**
