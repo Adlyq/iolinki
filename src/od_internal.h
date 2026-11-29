@@ -142,9 +142,6 @@ static inline bool od_find_view(const iolink_od_app_t* IOLINK_NULLABLE app, uint
  *
  * @return 找到时返回 true，否则返回 false 且 @p out 内容未定义。
  */
-bool od_find_view(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index, uint8_t subindex,
-                  od_entry_view_t* IOLINK_NONNULL out);
-
 /**
  * @brief 值访问的权限模式（库内部）。
  *
@@ -250,9 +247,10 @@ static inline uint16_t od_view_index(const od_entry_view_t* IOLINK_NONNULL view)
     return (view->app != NULL) ? view->app->index : view->row->index;
 }
 
-static inline uint8_t od_view_handler(const od_entry_view_t* IOLINK_NONNULL view)
+static inline iolink_od_handler_t od_view_handler(const od_entry_view_t* IOLINK_NONNULL view)
 {
-    return (view->app != NULL) ? view->app->handler : view->row->handler;
+    const uint8_t handler = (view->app != NULL) ? view->app->handler : view->row->handler;
+    return (iolink_od_handler_t) handler;
 }
 
 static inline uint8_t od_view_datatype(const od_entry_view_t* IOLINK_NONNULL view)

@@ -365,7 +365,7 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex)
         return;
     }
 
-    switch ((iolink_od_handler_t) od_view_handler(&view)) {
+    switch (od_view_handler(&view)) {
         case IOLINK_OD_HANDLER_DIRECT_PARAM_1:
         case IOLINK_OD_HANDLER_DIRECT_PARAM_2:
             handle_direct_parameters(ctx);
