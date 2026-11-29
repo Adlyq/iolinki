@@ -419,12 +419,14 @@ iolink_result_t iolink_device_od_read(const iolink_device_ctx_t* ctx, uint16_t i
  * @param ctx      设备上下文。
  * @param index    ISDU 索引。
  * @param subindex ISDU 子索引。
- * @param data     线上字节；@p len 为 0 时可为 NULL。
+ * @param data     线上字节。@p len 为 0 时可为 NULL（空值写入）；@p len 大于 0
+ *                 时必须非 NULL，否则返回 `IOLINK_RESULT_INVALID`。
  * @param len      @p data 的字节数。
  * @return 成功时 `len` 为 0；失败语义同 @ref iolink_device_od_read。
  */
 iolink_result_t iolink_device_od_write(const iolink_device_ctx_t* ctx, uint16_t index,
-                                       uint8_t subindex, const uint8_t* data, size_t len);
+                                       uint8_t subindex, const uint8_t* IOLINK_NULLABLE data,
+                                       size_t len);
 
 /**
  * @brief 获取当前 DLL 状态。

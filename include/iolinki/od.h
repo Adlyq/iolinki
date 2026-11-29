@@ -131,13 +131,13 @@ typedef struct iolink_od_app iolink_od_app_t;
  *
  * @param self  应用上下文（`iolink_device_app_t::self`）；标准表项没有钩子，不使用它。
  * @param entry 被校验的表项。
- * @param data  待写入的线上字节。
+ * @param data  待写入的线上字节；@p len 为 0 时可为 NULL。
  * @param len   @p data 的字节数。
  * @return 结果模型：0 接受；正方 ISDU ErrorCode 原样上送。
  */
 typedef iolink_result_t (*iolink_od_validate_fn)(iolink_app_t* IOLINK_NULLABLE self,
                                                  const iolink_od_entry_t* entry,
-                                                 const uint8_t* data, size_t len);
+                                                 const uint8_t* IOLINK_NULLABLE data, size_t len);
 
 /**
  * @brief 写后通知钩子（TRIGGER 写语义的唯一动作，或 STORE/VOLATILE 写后通知）。
@@ -148,12 +148,12 @@ typedef iolink_result_t (*iolink_od_validate_fn)(iolink_app_t* IOLINK_NULLABLE s
  *
  * @param self  应用上下文。
  * @param entry 被写入的表项。
- * @param data  已接受的线上字节。
+ * @param data  已接受的线上字节；@p len 为 0 时可为 NULL。
  * @param len   @p data 的字节数。
  */
 typedef void (*iolink_od_change_fn)(iolink_app_t* IOLINK_NULLABLE self,
-                                    const iolink_od_entry_t* entry, const uint8_t* data,
-                                    size_t len);
+                                    const iolink_od_entry_t* entry,
+                                    const uint8_t* IOLINK_NULLABLE data, size_t len);
 
 /**
  * @brief 读取一个参数值的后端（HANDLER 表项）。
@@ -177,13 +177,13 @@ typedef iolink_result_t (*iolink_od_read_fn)(iolink_app_t* IOLINK_NULLABLE self,
  * @param entry    命中的表项（其 @c subindex 是表项声明的元素，
  *                 不一定等于请求的子索引）。
  * @param subindex 请求的子索引；多元素对象用它区分元素。
- * @param data     已校验的线上字节。
+ * @param data     已校验的线上字节；@p len 为 0 时可为 NULL。
  * @param len      @p data 的字节数。
  * @return 结果模型：成功时 `len` 为 0。
  */
 typedef iolink_result_t (*iolink_od_write_fn)(iolink_app_t* IOLINK_NULLABLE self,
                                               const iolink_od_entry_t* entry, uint8_t subindex,
-                                              const uint8_t* data, size_t len);
+                                              const uint8_t* IOLINK_NULLABLE data, size_t len);
 
 /**
  * @brief 应用表复位钩子（SystemCommand 0x82 / 0x83 与设备层复位）。
@@ -868,13 +868,13 @@ const iolink_od_codec_t* IOLINK_NULLABLE iolink_od_codec(uint8_t datatype);
  *
  * @param entry 表项
  * @param self  应用上下文
- * @param data  线上字节
+ * @param data  线上字节；@p len 为 0 时可为 NULL
  * @param len   @p data 字节数
  * @return 0 接受；0x33 长度不符；0x30 越界；负值为内部错误。
  */
 iolink_result_t iolink_od_check_value(const iolink_od_entry_t* entry,
-                                      iolink_app_t* IOLINK_NULLABLE self, const uint8_t* data,
-                                      size_t len);
+                                      iolink_app_t* IOLINK_NULLABLE self,
+                                      const uint8_t* IOLINK_NULLABLE data, size_t len);
 
 /**
  * @brief 把标量线上字节解码为原生值。

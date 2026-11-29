@@ -77,7 +77,8 @@ iolink_result_t iolink_od_read_value(const iolink_od_ctx_t* ctx, const iolink_od
  * @return 结果模型；成功时 `len` 为 0。
  */
 iolink_result_t iolink_od_write_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                      uint8_t subindex, const uint8_t* data, size_t len);
+                                      uint8_t subindex, const uint8_t* IOLINK_NULLABLE data,
+                                      size_t len);
 
 /**
  * @brief 请求子索引是否落在表项声明的元素范围内（库内部）。
@@ -120,11 +121,12 @@ bool od_index_is_app_owned(uint16_t index);
  *                 `IOLINK_RESULT_INVALID`，不产生任何副作用）
  * @param entry    表项
  * @param subindex 请求的子索引；超出 `max_subindex` 时返回 0x12
- * @param data     线上字节
+ * @param data     线上字节；@p len 为 0 时可为 NULL
  * @param len      @p data 的字节数
  */
 iolink_result_t iolink_od_restore_value(const iolink_od_ctx_t* ctx, const iolink_od_entry_t* entry,
-                                        uint8_t subindex, const uint8_t* data, size_t len);
+                                        uint8_t subindex, const uint8_t* IOLINK_NULLABLE data,
+                                        size_t len);
 
 #if IOLINK_FEATURE_VALIDATE
 
