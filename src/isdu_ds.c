@@ -103,6 +103,10 @@ static void isdu_ds_read_record(iolink_isdu_ctx_t* ctx, iolink_ds_ctx_t* ds)
     if (isdu_cap(ctx, IOLINK_CAP_DS_LEGACY_SUB0)) {
         /* 旧的整镜像备份读取：直接流式写入 ISDU 应答缓冲，不常驻镜像。 */
         const int n = iolink_ds_serialize(ds, ctx->response_buf, ctx->response_size);
+        if (n < 0) {
+            isdu_respond_error(ctx, isdu_ds_result_error(n, IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL));
+            return;
+        }
         ctx->response_len = (n > 0) ? (size_t) n : 0U;
         return;
     }
