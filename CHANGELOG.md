@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (PD/OD buffer caps are the spec limits)
+- `IOLINK_PD_IN_MAX_SIZE` and `IOLINK_PD_OUT_MAX_SIZE` were only checked
+  against `uint8_t` (255), so `-DIOLINK_PD_IN_MAX_SIZE=64` together with
+  `stack.pd_in_len = 64` passed initialisation with an out-of-spec PD length.
+  Both macros now fail at compile time above the 32-byte IO-Link PD limit, so
+  the existing `pd_in_len <= macro` check also enforces the spec bound.
+  `IOLINK_OD_MAX_SIZE` gets the same compile-time bound.
+
 ### Changed (one namespace for OD reads)
 - `iolink_device_od_read()` resolves through the same lookup as
   `iolink_od_find()`: application entries keep the value path, and standard

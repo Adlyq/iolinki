@@ -30,9 +30,9 @@ IOLINK_ASSUME_NONNULL_BEGIN
  *
  * | 宏                        | 默认 | 作用                             |
  * | :------------------------ | :--- | :------------------------------- |
- * | `IOLINK_PD_IN_MAX_SIZE`   | 32   | PD-in 缓冲上限（字节）           |
- * | `IOLINK_PD_OUT_MAX_SIZE`  | 32   | PD-out 缓冲上限（字节）          |
- * | `IOLINK_OD_MAX_SIZE`      | 32   | On-request Data 缓冲上限（字节） |
+ * | `IOLINK_PD_IN_MAX_SIZE`   | 32   | PD-in 缓冲上限（字节，≤32）      |
+ * | `IOLINK_PD_OUT_MAX_SIZE`  | 32   | PD-out 缓冲上限（字节，≤32）     |
+ * | `IOLINK_OD_MAX_SIZE`      | 32   | On-request Data 缓冲上限（≤32）  |
  * | `IOLINK_MBX_SLOTS`        | 4    | 帧邮箱深度（2 的幂，≥ 2）       |
  * | `IOLINK_REPLY_PLAN_SLOTS` | 48   | 应答计划槽位上限（按状态切片）   |
  * | `IOLINK_ISDU_BUFFER_SIZE` | 256  | 单次 ISDU 事务上限（字节）       |
@@ -61,26 +61,29 @@ IOLINK_ASSUME_NONNULL_BEGIN
 /**
  * @brief 输入过程数据（设备 -> 主站）缓冲上限，单位字节。
  *
- * 规范允许标准 M-sequence 最多 32 字节。运行时 `stack.pd_in_len` 不得超过该值。
+ * 规范允许标准 M-sequence 最多 32 字节，因此这个上限本身就是规范固定值：
+ * 超过 32 的配置会让 `stack.pd_in_len` 接受超规范长度，编译期直接拒绝。
+ * 运行时 `stack.pd_in_len` 可小于该值（0 表示没有 PD-in）。
  * 默认：32
  */
 #ifndef IOLINK_PD_IN_MAX_SIZE
 #define IOLINK_PD_IN_MAX_SIZE 32U
 #endif
-#if IOLINK_PD_IN_MAX_SIZE > 255U
-#error "IOLINK_PD_IN_MAX_SIZE must fit a uint8_t length"
+#if IOLINK_PD_IN_MAX_SIZE > 32U
+#error "IOLINK_PD_IN_MAX_SIZE exceeds the 32-byte IO-Link PD limit"
 #endif
 
 /**
  * @brief 输出过程数据（主站 -> 设备）缓冲上限，单位字节。
  *
- * 运行时 `stack.pd_out_len` 不得超过该值。默认：32
+ * 与 PD-in 相同：规范上限 32 字节，超出即编译期失败。
+ * 运行时 `stack.pd_out_len` 可小于该值（0 表示没有 PD-out）。默认：32
  */
 #ifndef IOLINK_PD_OUT_MAX_SIZE
 #define IOLINK_PD_OUT_MAX_SIZE 32U
 #endif
-#if IOLINK_PD_OUT_MAX_SIZE > 255U
-#error "IOLINK_PD_OUT_MAX_SIZE must fit a uint8_t length"
+#if IOLINK_PD_OUT_MAX_SIZE > 32U
+#error "IOLINK_PD_OUT_MAX_SIZE exceeds the 32-byte IO-Link PD limit"
 #endif
 
 /**
@@ -91,6 +94,9 @@ IOLINK_ASSUME_NONNULL_BEGIN
  */
 #ifndef IOLINK_OD_MAX_SIZE
 #define IOLINK_OD_MAX_SIZE 32U
+#endif
+#if IOLINK_OD_MAX_SIZE > 32U
+#error "IOLINK_OD_MAX_SIZE exceeds the 32-byte IO-Link OD limit"
 #endif
 
 /**
