@@ -138,6 +138,7 @@ SOURCES = [
     "src/od_validate.c",
     "src/isdu.c",
     "src/isdu_cmd.c",
+    "src/isdu_builtin.c",
     "src/isdu_ds.c",
     "src/events.c",
     "src/diag.c",

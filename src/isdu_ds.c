@@ -30,29 +30,6 @@
  * ------------------------------------------------------------------------- */
 
 #if IOLINK_FEATURE_DATA_STORAGE
-/** @brief 处理数据存储索引：备份（读镜像）或恢复（应用镜像）。 */
-static size_t isdu_append_ds_index_list(iolink_ds_ctx_t* ds, uint8_t* buf, size_t pos)
-{
-    const size_t n = iolink_ds_param_count(ds);
-    iolink_od_entry_t entry;
-    for (size_t i = 0U; i < n; i++) {
-        if (!iolink_result_succeeded(iolink_ds_param_entry(ds, i, &entry))) {
-            break;
-        }
-        if ((pos + 3U) > IOLINK_ISDU_BUFFER_SIZE) {
-            break;
-        }
-        buf[pos++] = (uint8_t) (entry.index >> 8);
-        buf[pos++] = (uint8_t) (entry.index & 0xFFU);
-        buf[pos++] = entry.subindex;
-    }
-    if ((pos + 2U) <= IOLINK_ISDU_BUFFER_SIZE) {
-        buf[pos++] = 0x00U; /* 终止标记 */
-        buf[pos++] = 0x00U;
-    }
-    return pos;
-}
-
 /** @brief DS 写 subindex 0：旧的镜像恢复，或按只读拒绝。 */
 static void isdu_ds_write_sub0(iolink_isdu_ctx_t* ctx, iolink_ds_ctx_t* ds)
 {
@@ -97,80 +74,7 @@ static void isdu_ds_write_command(iolink_isdu_ctx_t* ctx, iolink_ds_ctx_t* ds)
     }
 }
 
-/** @brief DS 读 subindex 0：拼接记录（或旧的镜像）。 */
-static void isdu_ds_read_record(iolink_isdu_ctx_t* ctx, iolink_ds_ctx_t* ds)
-{
-    if (isdu_cap(ctx, IOLINK_CAP_DS_LEGACY_SUB0)) {
-        /* 旧的整镜像备份读取：直接流式写入 ISDU 应答缓冲，不常驻镜像。 */
-        const int n = iolink_ds_serialize(ds, ctx->response_buf, ctx->response_size);
-        if (n < 0) {
-            isdu_respond_error(ctx, isdu_ds_result_error(n, IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL));
-            return;
-        }
-        ctx->response_len = (n > 0) ? (size_t) n : 0U;
-        return;
-    }
-    /* Table B.10/B.11（SDCI_TC_0107）：sub0 是拼接记录：
-       DS_Command、State_Property、Data_Storage_Size、Parameter_Checksum 与
-       Index_List。 */
-    if (!iolink_ds_downloading(ds)) {
-        iolink_ds_refresh(ds);
-    }
-    size_t pos = 0U;
-    ctx->response_buf[pos++] = 0x00U; /* DS_Command 读取：未规定 */
-    ctx->response_buf[pos++] = iolink_ds_state_property(ds);
-    isdu_write_u32_be(ctx->response_buf, &pos, iolink_ds_size(ds));
-    isdu_write_u32_be(ctx->response_buf, &pos, iolink_ds_checksum(ds));
-    pos = isdu_append_ds_index_list(ds, ctx->response_buf, pos);
-    ctx->response_len = (uint8_t) pos;
-}
-
-/** @brief DS 读 subindex 1-5。 */
-static void isdu_ds_read_subindex(iolink_isdu_ctx_t* ctx, iolink_ds_ctx_t* ds, uint8_t sub)
-{
-    switch (sub) {
-        case 1U:
-            /* DS_Command 读取返回未规定的值（Table B.10）。Test Spec
-               0108 要求一个取值在 0..5 范围内的字节。 */
-            ctx->response_buf[0] = 0x00U;
-            ctx->response_len = 1U;
-            break;
-        case 2U:
-            ctx->response_buf[0] = iolink_ds_state_property(ds);
-            ctx->response_len = 1U;
-            break;
-        case 3U: {
-            size_t idx = 0U;
-            isdu_write_u32_be(ctx->response_buf, &idx, iolink_ds_size(ds));
-            ctx->response_len = (uint8_t) idx;
-            break;
-        }
-        case 4U: {
-            /* Table B.10：Parameter_Checksum 反映当前参数集。
-               直接的（非下载）参数写入不会重建 DS
-               镜像，因此在报告校验和之前刷新它；否则在
-               ParamDownloadStore 之前读到的值会与之后的值
-               不一致。 */
-            if (!iolink_ds_downloading(ds)) {
-                iolink_ds_refresh(ds);
-            }
-            size_t idx = 0U;
-            isdu_write_u32_be(ctx->response_buf, &idx, iolink_ds_checksum(ds));
-            ctx->response_len = (uint8_t) idx;
-            break;
-        }
-        case 5U: {
-            /* Index_List（Table B.11）：[index(2) subindex(1)]*n + 0x0000。 */
-            const size_t pos = isdu_append_ds_index_list(ds, ctx->response_buf, 0U);
-            ctx->response_len = (uint8_t) pos;
-            break;
-        }
-        default:
-            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
-            break;
-    }
-}
-
+/** @brief 写数据存储索引（sub 0 旧镜像恢复 / sub 1 DS_Command）；读投影在 producer 里。 */
 static void handle_data_storage(iolink_isdu_ctx_t* ctx)
 {
     iolink_ds_ctx_t* ds = ctx->ds_ctx;
@@ -184,23 +88,15 @@ static void handle_data_storage(iolink_isdu_ctx_t* ctx)
     /* State_Property 与 DS_Command 的锁判定使用同一份锁状态（Table 100）。 */
     iolink_ds_apply_access_locks(ds, isdu_access_locks(ctx));
 
-    if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_WRITE) {
-        if (sub == 0U) {
-            isdu_ds_write_sub0(ctx, ds);
-        }
-        else if (sub == 1U) {
-            isdu_ds_write_command(ctx, ds);
-        }
-        else {
-            /* Table B.10：subindex 02-05 为只读。 */
-            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
-        }
+    if (sub == 0U) {
+        isdu_ds_write_sub0(ctx, ds);
     }
-    else if (sub == 0U) {
-        isdu_ds_read_record(ctx, ds);
+    else if (sub == 1U) {
+        isdu_ds_write_command(ctx, ds);
     }
     else {
-        isdu_ds_read_subindex(ctx, ds, sub);
+        /* Table B.10：subindex 02-05 为只读。 */
+        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
     }
 
     ctx->response_idx = 0U;
@@ -346,12 +242,31 @@ static void isdu_serve_od_value(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t*
     ctx->state = ISDU_STATE_RESPONSE_READY;
 }
 
+/** @brief 把内建 producer 的读结果发布为 ISDU 肯定应答。 */
+static void isdu_serve_builtin(iolink_isdu_ctx_t* ctx, const od_table_row_t* row)
+{
+    const iolink_result_t result =
+        isdu_builtin_read(ctx, row, ctx->header.subindex, ctx->response_buf, ctx->response_size);
+
+    if (!iolink_result_succeeded(result)) {
+        isdu_respond_result(ctx, result);
+        return;
+    }
+    /* producer 报告对象的完整值长；应答缓冲放不下时按缓冲容量截断，与标识
+       字符串/多元素数组在此容量下的既有行为一致。 */
+    ctx->response_len = (result.len > ctx->response_size) ? ctx->response_size : result.len;
+    ctx->response_idx = 0U;
+    ctx->state = ISDU_STATE_RESPONSE_READY;
+}
+
 /**
- * @brief 按表项的内建处理器 ID 分发标准对象。
+ * @brief 索引服务入口：值走 OD 核心，标准内建对象的读走唯一 producer。
  *
- * 需要设备上下文的特殊对象（SystemCommand、DPP1/2、DeviceStatus、
- * DataStorage 等）保留独立处理器；其余对象统一走 OD 值层。表项是唯一
- * 的索引→处理器映射，因此新增标准对象不需要改动本函数。
+ * 方向与子索引检查在 @ref isdu_entry_allowed 中先执行。`handler == NONE`
+ * 的应用表项走 OD 值核心；其余都是标准行，读请求由
+ * @ref isdu_builtin_read 统一投影，写请求仍交给各自的服务处理器——内建可写
+ * 对象（SystemCommand、DataStorage、DeviceAccessLocks、DirectParameters_2）
+ * 是服务而不是值，写逻辑不在 producer 里。
  */
 void isdu_serve_entry(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex)
 {
@@ -365,97 +280,47 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex)
         return;
     }
 
-    switch (od_view_handler(&view)) {
-        case IOLINK_OD_HANDLER_DIRECT_PARAM_1:
-        case IOLINK_OD_HANDLER_DIRECT_PARAM_2:
+    const iolink_od_handler_t handler = od_view_handler(&view);
+
+    if (handler == IOLINK_OD_HANDLER_NONE) {
+        /* 标准行恒带内建 handler，走到值核心的只可能是应用表项；表被
+         * 破坏时（标准行缺 handler）显式报错，不解引用空指针。 */
+        if (view.app == NULL) {
+            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
+            return;
+        }
+        isdu_serve_od_value(ctx, view.app);
+        return;
+    }
+
+    if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_WRITE) {
+        /* 写是服务而不是值：仍走各自的服务处理器，不复制写逻辑。 */
+        if (handler == IOLINK_OD_HANDLER_DIRECT_PARAM_2) {
             handle_direct_parameters(ctx);
-            return;
-
-        case IOLINK_OD_HANDLER_SYSTEM_COMMAND:
+        }
+        else if (handler == IOLINK_OD_HANDLER_SYSTEM_COMMAND) {
             isdu_handle_system_command_index(ctx);
-            return;
-
-        case IOLINK_OD_HANDLER_DATA_STORAGE:
+        }
+        else if (handler == IOLINK_OD_HANDLER_DATA_STORAGE) {
 #if IOLINK_FEATURE_DATA_STORAGE
             handle_data_storage(ctx);
 #else
             isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 #endif
-            return;
-
+        }
+        else if (handler == IOLINK_OD_HANDLER_ACCESS_LOCKS) {
 #if IOLINK_FEATURE_ACCESS_LOCKS
-        case IOLINK_OD_HANDLER_ACCESS_LOCKS:
             handle_access_locks(ctx);
-            return;
-#endif
-
-        case IOLINK_OD_HANDLER_PROFILE: {
-            const iolink_device_info_t* info = isdu_info(ctx);
-            if (info == NULL) {
-                isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-                return;
-            }
-            isdu_read_profile_characteristic(ctx, info);
-            return;
-        }
-
-        case IOLINK_OD_HANDLER_IDENT_STRING: {
-            const iolink_device_info_t* info = isdu_info(ctx);
-            if (info == NULL) {
-                isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-                return;
-            }
-            if (!isdu_read_identification_string(ctx, info, od_view_index(&view),
-                                                 od_view_block_len(&view))) {
-                isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-            }
-            return;
-        }
-
-#if IOLINK_FEATURE_ERROR_COUNT
-        case IOLINK_OD_HANDLER_ERROR_COUNT:
-            isdu_read_error_count(ctx);
-            return;
-#endif
-
-        case IOLINK_OD_HANDLER_DEVICE_STATUS:
-            isdu_read_device_status(ctx);
-            return;
-
-        case IOLINK_OD_HANDLER_DETAILED_STATUS:
-#if IOLINK_FEATURE_EVENTS
-            handle_detailed_device_status(ctx);
 #else
             isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 #endif
-            return;
-
-        case IOLINK_OD_HANDLER_PD_INPUT:
-            isdu_read_process_data(ctx, true);
-            return;
-
-        case IOLINK_OD_HANDLER_PD_OUTPUT:
-            isdu_read_process_data(ctx, false);
-            return;
-
-#if IOLINK_FEATURE_ERROR_COUNT
-        case IOLINK_OD_HANDLER_ERROR_STATS:
-            handle_error_stats(ctx);
-            return;
-#endif
-
-        case IOLINK_OD_HANDLER_NONE:
-            /* 标准行恒带内建 handler，走到值核心的只可能是应用表项；表被
-             * 破坏时（标准行缺 handler）显式报错，不解引用空指针。 */
-            if (view.app == NULL) {
-                isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-                return;
-            }
-            isdu_serve_od_value(ctx, view.app);
-            return;
-
-        default:
-            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-            return;
+        }
+        else {
+            /* 只读内建对象的写请求已由 isdu_entry_allowed 以 0x23 拒绝。 */
+            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+        }
+        return;
     }
+
+    isdu_serve_builtin(ctx, view.row);
 }

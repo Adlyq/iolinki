@@ -64,9 +64,10 @@ IOLINK_MAYBE_UNUSED bool isdu_cap(const iolink_isdu_ctx_t* ctx, iolink_caps_t bi
  *  - 表驱动分发：isdu_entry_allowed ... isdu_serve_entry（OD 表见 src/od.c）
  *  - SystemCommand 与数据存储上传辅助函数：isdu_clear_ds_upload_req ...
  *    （公开：iolink_isdu_execute_system_command）
- *  - 访问锁、详细状态、错误统计与直接参数：
- *    handle_access_locks ... handle_direct_parameters
- *  - 数据存储服务：isdu_append_ds_index_list ... isdu_reject_ds_access
+ *  - 内建对象的读投影：isdu_builtin_read（`src/isdu_builtin.c`，与设备级
+ *    读取共用同一实现）
+ *  - 访问锁写与直接参数写：handle_access_locks ... handle_direct_parameters
+ *  - 数据存储服务：isdu_ds_write_sub0 ... isdu_reject_ds_access
  *  - 索引路由与标准分发：handle_standard_commands ...
  *  - 末尾公开 API：iolink_isdu_process、iolink_isdu_get_response_byte、
  *    iolink_isdu_snapshot_response

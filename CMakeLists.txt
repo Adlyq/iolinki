@@ -76,6 +76,7 @@ set(IOLINK_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/od_validate.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/isdu.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/isdu_cmd.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/isdu_builtin.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/isdu_ds.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/events.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/diag.c

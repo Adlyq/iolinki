@@ -213,6 +213,7 @@ PROBE_SOURCES=(
     src/dll_isr_rx.c
     src/isdu.c
     src/isdu_cmd.c
+    src/isdu_builtin.c
     src/isdu_ds.c
     src/device.c
     src/pump_schedule.c

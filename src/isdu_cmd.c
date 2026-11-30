@@ -27,164 +27,6 @@
  */
 
 /* -------------------------------------------------------------------------
- * 强制索引
- * ------------------------------------------------------------------------- */
-
-/** @brief B.2.5：0x000D 是 UIntegerT16 的 ArrayT（此处为单元素）。 */
-void isdu_read_profile_characteristic(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info)
-{
-    if (info->profile_characteristic == 0U) {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-        return;
-    }
-    if (ctx->header.subindex > 1U) {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
-        return;
-    }
-    ctx->response_buf[0] = (uint8_t) (info->profile_characteristic >> 8);
-    ctx->response_buf[1] = (uint8_t) (info->profile_characteristic & 0xFF);
-    ctx->response_len = 2U;
-    ctx->response_idx = 0U;
-    ctx->state = ISDU_STATE_RESPONSE_READY;
-}
-
-#if IOLINK_FEATURE_ERROR_COUNT
-/** @brief Table B.8/B.2.20：自复位以来的 2 字节错误计数。 */
-void isdu_read_error_count(iolink_isdu_ctx_t* ctx)
-{
-    uint32_t total = 0U;
-    if (ctx->dll_ctx != NULL) {
-        iolink_dll_stats_t stats;
-        iolink_dll_get_stats(ctx->dll_ctx, &stats);
-        uint64_t sum = (uint64_t) stats.crc_errors + (uint64_t) stats.framing_errors +
-                       (uint64_t) stats.timeout_errors + (uint64_t) stats.timing_errors;
-        total = (sum > 0xFFFFU) ? 0xFFFFU : (uint32_t) sum;
-    }
-    ctx->response_buf[0] = (uint8_t) (total >> 8);
-    ctx->response_buf[1] = (uint8_t) (total & 0xFFU);
-    ctx->response_len = 2U;
-    ctx->response_idx = 0U;
-    ctx->state = ISDU_STATE_RESPONSE_READY;
-}
-#endif /* IOLINK_FEATURE_ERROR_COUNT */
-
-/** @brief 将标识索引映射到其设备信息字符串（无则 NULL）。 */
-static const char* isdu_identification_string(const iolink_device_info_t* info, uint16_t index)
-{
-    switch (index) {
-        case IOLINK_IDX_VENDOR_NAME:
-            return info->vendor_name;
-        case IOLINK_IDX_VENDOR_TEXT:
-            return info->vendor_text;
-        case IOLINK_IDX_PRODUCT_NAME:
-            return info->product_name;
-        case IOLINK_IDX_PRODUCT_ID:
-            return info->product_id;
-        case IOLINK_IDX_PRODUCT_TEXT:
-            return info->product_text;
-        case IOLINK_IDX_SERIAL_NUMBER:
-            return info->serial_number;
-        case IOLINK_IDX_HARDWARE_REVISION:
-            return info->hardware_revision;
-        case IOLINK_IDX_FIRMWARE_REVISION:
-            return info->firmware_revision;
-        case IOLINK_IDX_PRODUCT_URI:
-            return info->product_uri;
-        default:
-            return NULL;
-    }
-}
-
-/**
- * @brief 将标识字符串读入应答缓冲区。
- *
- * @return 当对象没有字符串且未产生任何应答时
- *         返回 false（传输状态保持不变）。
- */
-bool isdu_read_identification_string(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info,
-                                     uint16_t index, uint8_t block_len)
-{
-    const char* str_data = isdu_identification_string(info, index);
-    if (index == IOLINK_IDX_PRODUCT_URI && str_data == NULL) {
-        /* Table B.8/B.2.19：可选，且以存在关联 Profile 为条件；
-           没有 URI 时该对象不可用（Table C.1）。 */
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-        return true;
-    }
-    if (str_data == NULL) {
-        return false;
-    }
-
-    /* Table B.8/B.2.8-B.2.19：StringT 的 fixedLength 由表项 block_len 给出
-       （ProductURI 100、SerialNumber 16、其余 64）。 */
-    size_t limit = (size_t) block_len;
-    size_t len_sz = strlen(str_data);
-    if (len_sz > limit) {
-        len_sz = limit;
-    }
-    if (len_sz > ctx->response_size) {
-        len_sz = ctx->response_size;
-    }
-    (void) memcpy(ctx->response_buf, str_data, len_sz);
-    ctx->response_len = (uint8_t) len_sz;
-    ctx->response_idx = 0U;
-    ctx->state = ISDU_STATE_RESPONSE_READY;
-    return true;
-}
-
-/** @brief Table B.8/B.2.23-B.2.24：最近一次有效的过程输入/输出数据。 */
-void isdu_read_process_data(iolink_isdu_ctx_t* ctx, bool input)
-{
-    uint8_t len = 0U;
-    if (ctx->dll_ctx != NULL) {
-        const iolink_dll_main_t* dll = ctx->dll_ctx;
-        if (input) {
-            /* B.2.23：该对象携带 PDin 通道的过程数据
-               及其配置长度。PD 状态位（A.1.5）承载
-               有效性；B.2.23 未定义其无效时的不同应答，
-               因此按原样返回缓冲区（ST 参考实现行为）。 */
-            len = dll->shared.c_pd_in_len;
-            if (len > IOLINK_PD_IN_MAX_SIZE) {
-                len = (uint8_t) IOLINK_PD_IN_MAX_SIZE;
-            }
-            if (len > 0U) {
-                /* 与 ISR 捕获同一条规则：active 取自一次发布字加载。 */
-                const uint8_t active = IOLINK_PD_PUB_ACTIVE(dll_pd_pub_load(&dll->shared));
-                const uint8_t* pdi = &dll->shared.m_pd_in[active][dll->shared.c_od_width];
-                (void) memcpy(ctx->response_buf, pdi, len);
-            }
-        }
-        else {
-            /* B.2.24：PDout 通道同理。在收到第一帧 PDout 之前，
-               返回按配置长度零初始化的缓冲区。 */
-            len = dll->shared.c_pd_out_len_current;
-            if (len > sizeof(dll->pd_out)) {
-                len = (uint8_t) sizeof(dll->pd_out);
-            }
-            if (len > 0U) {
-                (void) memcpy(ctx->response_buf, dll->pd_out, len);
-            }
-        }
-    }
-    ctx->response_len = len;
-    ctx->response_idx = 0U;
-    ctx->state = ISDU_STATE_RESPONSE_READY;
-}
-
-/** @brief Table B.8/B.2.21：由诊断注册表派生的 DeviceStatus。 */
-void isdu_read_device_status(iolink_isdu_ctx_t* ctx)
-{
-#if IOLINK_FEATURE_EVENTS
-    ctx->response_buf[0] = iolink_diag_device_status(ctx->event_ctx);
-#else
-    ctx->response_buf[0] = 0U;
-#endif
-    ctx->response_len = 1U;
-    ctx->response_idx = 0U;
-    ctx->state = ISDU_STATE_RESPONSE_READY;
-}
-
-/* -------------------------------------------------------------------------
  * 数据存储返回码映射（SystemCommand 与 0x0003 子索引共用）
  * ------------------------------------------------------------------------- */
 
@@ -575,7 +417,7 @@ void iolink_isdu_execute_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd)
  * ------------------------------------------------------------------------- */
 
 #if IOLINK_FEATURE_ACCESS_LOCKS
-/** @brief 读或写 DeviceAccessLocks 参数（索引 0x000C）。 */
+/** @brief 写 DeviceAccessLocks 参数（索引 0x000C）；读投影在 producer 里。 */
 void handle_access_locks(iolink_isdu_ctx_t* ctx)
 {
     /* B.2.4：仅允许通过 Subindex 0 访问 DeviceAccessLocks。 */
@@ -584,225 +426,33 @@ void handle_access_locks(iolink_isdu_ctx_t* ctx)
         return;
     }
 
-    if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_READ) {
-        uint16_t locks = isdu_access_locks(ctx);
+    /* 写：更新访问锁。位 4..15 为保留位，应以 PAR_VALOUTOFRNG 拒绝
+       （B.2.4 / SDCI_TC_0110）。可写掩码是本构建实现的全四位
+       （IOLINK_ACCESS_LOCKS_IMPLEMENTED）：访问锁没有实例级裁剪入口，
+       因此这里不再按能力位逐位推导（原 isdu_locks_implemented() 已删除）。 */
+    if (ctx->buffer_idx >= 2U) {
+        uint16_t new_locks =
+            (uint16_t) (((uint16_t) ctx->buffer[0] << 8) | (uint16_t) ctx->buffer[1]);
+        if ((new_locks & (uint16_t) ~IOLINK_ACCESS_LOCKS_IMPLEMENTED) != 0U) {
+            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
+            return;
+        }
+        iolink_device_info_ctx_t* info_ctx = isdu_info_ctx(ctx);
+        if (info_ctx != NULL) {
+            iolink_device_info_ctx_set_access_locks(info_ctx, new_locks);
+        }
 #if IOLINK_FEATURE_DATA_STORAGE
+        /* 解锁时补发被 DS 锁扣住的 DS_UPLOAD_REQ（Table 100）。 */
         if (ctx->ds_ctx != NULL) {
-            iolink_ds_apply_access_locks(ctx->ds_ctx, locks);
+            iolink_ds_apply_access_locks(ctx->ds_ctx, new_locks);
         }
 #endif
-        ctx->response_buf[0] = (uint8_t) (locks >> 8);
-        ctx->response_buf[1] = (uint8_t) (locks & 0xFF);
-        ctx->response_len = 2U;
     }
-    else {
-        /* 写：更新访问锁。位 4..15 为保留位，应以 PAR_VALOUTOFRNG 拒绝
-           （B.2.4 / SDCI_TC_0110）。可写掩码是本构建实现的全四位
-           （IOLINK_ACCESS_LOCKS_IMPLEMENTED）：访问锁没有实例级裁剪入口，
-           因此这里不再按能力位逐位推导（原 isdu_locks_implemented() 已删除）。 */
-        if (ctx->buffer_idx >= 2U) {
-            uint16_t new_locks =
-                (uint16_t) (((uint16_t) ctx->buffer[0] << 8) | (uint16_t) ctx->buffer[1]);
-            if ((new_locks & (uint16_t) ~IOLINK_ACCESS_LOCKS_IMPLEMENTED) != 0U) {
-                isdu_respond_error(ctx, IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
-                return;
-            }
-            iolink_device_info_ctx_t* info_ctx = isdu_info_ctx(ctx);
-            if (info_ctx != NULL) {
-                iolink_device_info_ctx_set_access_locks(info_ctx, new_locks);
-            }
-#if IOLINK_FEATURE_DATA_STORAGE
-            /* 解锁时补发被 DS 锁扣住的 DS_UPLOAD_REQ（Table 100）。 */
-            if (ctx->ds_ctx != NULL) {
-                iolink_ds_apply_access_locks(ctx->ds_ctx, new_locks);
-            }
-#endif
-        }
-        ctx->response_len = 0U;
-    }
+    ctx->response_len = 0U;
     ctx->response_idx = 0U;
     ctx->state = ISDU_STATE_RESPONSE_READY;
 }
 #endif /* IOLINK_FEATURE_ACCESS_LOCKS */
-
-#if IOLINK_FEATURE_EVENTS
-/** @brief 处理 DetailedDeviceStatus（Table B.14）：3 字节条目的 ArrayT。
- *
- * 条目集合与 EventQualifier 都来自诊断注册表的单一派生点
- * （iolink_diag_dds_snapshot + iolink_event_qualifier），与 DeviceStatus
- * 使用同一条件过滤集。 */
-void handle_detailed_device_status(iolink_isdu_ctx_t* ctx)
-{
-    if (ctx->header.type != IOLINK_ISDU_SERVICE_TYPE_READ) {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
-        return;
-    }
-
-    if (ctx->event_ctx == NULL) {
-        ctx->response_len = 0U;
-        ctx->response_idx = 0U;
-        ctx->state = ISDU_STATE_RESPONSE_READY;
-        return;
-    }
-
-    iolink_events_ctx_t* event_ctx = ctx->event_ctx;
-
-    /* 快照在临界区内完成；下面的格式化在锁外执行（应答缓冲区归主上下文
-       所有）。条目集合 = “Event appears 已上线、disappears 尚未发出”的
-       非 Notification 条件（B.2.22）。 */
-    iolink_diag_dds_entry_t entries[IOLINK_EVENT_PENDING_MAX];
-    const uint8_t n = iolink_diag_dds_snapshot(event_ctx, entries, IOLINK_EVENT_PENDING_MAX);
-
-    /* B.2.22：符合规范的读取方式是 subindex 0，它返回完整的
-       3 字节条目列表（"Subindex access is not supported"）。通过
-       subindex 1..n 的元素访问作为设备扩展保留。 */
-    const uint8_t sub = ctx->header.subindex;
-    if ((sub == 0U) || (sub <= n)) {
-        const uint8_t start = (sub == 0U) ? 0U : (uint8_t) (sub - 1U);
-        const uint8_t end = (sub == 0U) ? n : (uint8_t) (start + 1U);
-        uint8_t pos = 0U;
-        for (uint8_t i = start; i < end; i++) {
-            ctx->response_buf[pos++] = entries[i].qualifier;
-            ctx->response_buf[pos++] = (uint8_t) (entries[i].code >> 8);
-            ctx->response_buf[pos++] = (uint8_t) (entries[i].code & 0xFFU);
-        }
-        ctx->response_len = pos;
-    }
-    else {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
-    }
-    ctx->response_idx = 0U;
-    ctx->state = ISDU_STATE_RESPONSE_READY;
-}
-
-#endif /* IOLINK_FEATURE_EVENTS */
-
-/** @brief 以大端序将 32 位值追加到缓冲区，并推进索引。 */
-void isdu_write_u32_be(uint8_t* buf, size_t* idx, uint32_t value)
-{
-    buf[(*idx)++] = (uint8_t) ((value >> 24) & 0xFFU);
-    buf[(*idx)++] = (uint8_t) ((value >> 16) & 0xFFU);
-    buf[(*idx)++] = (uint8_t) ((value >> 8) & 0xFFU);
-    buf[(*idx)++] = (uint8_t) (value & 0xFFU);
-}
-
-#if IOLINK_FEATURE_ERROR_COUNT
-/** @brief 以四个大端 DLL 计数器形式返回厂商错误统计索引。 */
-void handle_error_stats(iolink_isdu_ctx_t* ctx)
-{
-    if (ctx->header.type != IOLINK_ISDU_SERVICE_TYPE_READ) {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
-        return;
-    }
-
-    if (ctx->header.subindex != 0U) {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
-        return;
-    }
-
-    if (ctx->dll_ctx == NULL) {
-        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-        return;
-    }
-
-    iolink_dll_stats_t stats;
-    iolink_dll_get_stats(ctx->dll_ctx, &stats);
-
-    size_t idx = 0U;
-    isdu_write_u32_be(ctx->response_buf, &idx, stats.crc_errors);
-    isdu_write_u32_be(ctx->response_buf, &idx, stats.timeout_errors);
-    isdu_write_u32_be(ctx->response_buf, &idx, stats.framing_errors);
-    isdu_write_u32_be(ctx->response_buf, &idx, stats.timing_errors);
-    ctx->response_len = (uint8_t) idx;
-    ctx->response_idx = 0U;
-    ctx->state = ISDU_STATE_RESPONSE_READY;
-}
-#endif /* IOLINK_FEATURE_ERROR_COUNT */
-
-/** @brief 返回 Direct Parameter page 2 存储（设备专用，地址 0x10-0x1F）。
- *
- * 没有绑定时返回 NULL：page 2 属于设备，不能退回共享的臆造缓冲。
- */
-static uint8_t* direct_param_page2(iolink_isdu_ctx_t* ctx)
-{
-    return (ctx != NULL) ? ctx->direct_param_page2 : NULL;
-}
-
-/**
- * @brief 按 IO-Link V1.1.5 Figure B.5 编码过程数据长度（以字节计）。
- *
- * 不大于 2 字节时以位长度表示（BYTE=0）；更大时以字节表示（BYTE=1）。
- */
-static uint8_t direct_param_encode_pd(uint8_t octets)
-{
-    if (octets == 0U) {
-        return 0x00U;
-    }
-    if (octets <= 2U) {
-        return (uint8_t) (octets * 8U); /* BYTE=0，长度以位计（8 或 16） */
-    }
-    return (uint8_t) (0x80U | (uint8_t) (octets - 1U)); /* BYTE=1，Length=octets-1 */
-}
-
-/**
- * @brief 构造 M-sequenceCapability 字节（Direct Parameter 地址 0x03，Figure B.3）。
- *
- * bit0 = 支持 ISDU，bits1-3 = OPERATE M-sequence 编码（Table A.10），
- * bits4-5 = PREOPERATE M-sequence 编码（Table A.8；此处 TYPE_0 = 0）。
- */
-static uint8_t direct_param_mseq_capability(uint8_t m_seq_type, uint8_t od_width)
-{
-    uint8_t cap = 0x01U; /* 支持 ISDU */
-    /* Table A.10 的 OPERATE 编码跟随已配置的 OD 宽度（1/2/8/32）。 */
-    const uint8_t operate_code = iolink_mseq_operate_code(m_seq_type, od_width);
-    cap |= (uint8_t) ((operate_code & 0x07U) << 1);
-    /* 本协议栈的 PREOPERATE M-sequence 为 TYPE_0（编码 0）-> bits 4-5 = 0。 */
-    return cap;
-}
-
-/** @brief 从设备信息与 DLL 状态填充 16 字节的 Direct Parameter page 1。
- *
- * @p info 由调用方保证非 NULL：没有身份就没有 Direct Parameter page 1。
- */
-static void build_direct_param_page1(iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info,
-                                     uint8_t* page)
-{
-    uint8_t pd_in = 0U;
-    uint8_t pd_out = 0U;
-    uint8_t m_seq = 0U;
-    uint8_t od_width = 0U;
-    if (ctx->dll_ctx != NULL) {
-        const iolink_dll_main_t* dll = ctx->dll_ctx;
-        iolink_dll_get_pd_length(dll, &pd_in, &pd_out);
-        m_seq = dll->shared.c_m_seq_type;
-        od_width = dll->shared.c_od_width;
-    }
-
-    (void) memset(page, 0, 16);
-    /* 0x01 MasterCycleTime 是主站在启动期间写入的值。 */
-    if (ctx->dll_ctx != NULL) {
-        const iolink_dll_main_t* dll = ctx->dll_ctx;
-        page[0x01] = dll->shared.m_master_cycle_time;
-    }
-    {
-        uint16_t min_cyc = (ctx->dll_ctx != NULL)
-                               ? (uint16_t) iolink_dll_compute_min_cycle_time(ctx->dll_ctx)
-                               : (uint16_t) info->min_cycle_time;
-        /* 0x00 表示 "no MinCycleTime"；否则编码时间基准 | 乘数（Table B.3）。 */
-        page[0x02] = (min_cyc == 0U) ? 0U : iolink_cycle_time_encode(min_cyc);
-    }
-    page[0x03] = direct_param_mseq_capability(m_seq, od_width); /* M-sequenceCapability */
-    /* RevisionID 在 DPP1 0x04 中按一个八位组传输，MajorRev/MinorRev 各占半字节。 */
-    page[0x04] = info->revision_id;
-    page[0x05] = direct_param_encode_pd(pd_in);               /* ProcessDataIn */
-    page[0x06] = direct_param_encode_pd(pd_out);              /* ProcessDataOut */
-    page[0x07] = (uint8_t) (info->vendor_id >> 8);            /* VendorID 高字节 */
-    page[0x08] = (uint8_t) (info->vendor_id & 0xFFU);         /* VendorID 低字节 */
-    page[0x09] = (uint8_t) ((info->device_id >> 16) & 0xFFU); /* DeviceID 第 2 字节 */
-    page[0x0A] = (uint8_t) ((info->device_id >> 8) & 0xFFU);  /* DeviceID 第 1 字节 */
-    page[0x0B] = (uint8_t) (info->device_id & 0xFFU);         /* DeviceID 第 0 字节 */
-    /* 0x0C-0x0E 保留（0）；0x0F SystemCommand（W）读出为 0。 */
-}
 
 /** @brief 当前调用是否处于可安全重建 DPP1 映像的主泵上下文。
  *
@@ -830,7 +480,7 @@ static void dp_page1_refresh(iolink_isdu_ctx_t* ctx)
     if (info == NULL) {
         return; /* 没有身份就不生成映像；ISDU 读路径已用错误应答拒绝 */
     }
-    build_direct_param_page1(ctx, info, page);
+    isdu_build_direct_param_page1(ctx, info, page);
     ctx->dp_page1_seq = (uint8_t) (ctx->dp_page1_seq | 1U);
     IOLINK_FENCE(); /* 先标记"更新中"，再写映像 */
     (void) memcpy(ctx->dp_page1, page, sizeof(page));
@@ -947,12 +597,12 @@ bool iolink_isdu_dp_page1_read_range(iolink_isdu_ctx_t* ctx, uint8_t addr, uint8
     return false;
 }
 
-/** @brief 读/写 Direct Parameter page 1（只读）与 page 2（设备专用）。 */
+/** @brief 写 Direct Parameter page 2（设备专用）；读投影在 producer 里。 */
 void handle_direct_parameters(iolink_isdu_ctx_t* ctx)
 {
-    bool page2 = (ctx->header.index == IOLINK_IDX_DIRECT_PARAMETERS_2);
-    uint8_t sub = ctx->header.subindex;
-    uint8_t* page2_storage = direct_param_page2(ctx);
+    const bool page2 = (ctx->header.index == IOLINK_IDX_DIRECT_PARAMETERS_2);
+    const uint8_t sub = ctx->header.subindex;
+    uint8_t* page2_storage = ctx->direct_param_page2;
 
     if ((page2_storage == NULL) && page2) {
         /* 没有绑定 page 2 存储：该对象不可用（写入不再改任何状态）。 */
@@ -960,60 +610,28 @@ void handle_direct_parameters(iolink_isdu_ctx_t* ctx)
         return;
     }
 
-    if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_WRITE) {
-        if (!page2) {
-            /* Page 1 为只读。 */
-            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+    if (!page2) {
+        /* Page 1 为只读。 */
+        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+    }
+    else if ((isdu_access_locks(ctx) & IOLINK_LOCK_PARAM) != 0U) {
+        /* Table B.2.4：Parameter 访问锁禁止对 page 2 的写。 */
+        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
+    }
+    else if (sub == 0U) {
+        size_t n = ctx->buffer_idx;
+        if (n > 16U) {
+            n = 16U;
         }
-        else if ((isdu_access_locks(ctx) & IOLINK_LOCK_PARAM) != 0U) {
-            /* Table B.2.4：Parameter 访问锁禁止对 page 2 的写。 */
-            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_WRITE_PROTECTED);
-        }
-        else if (sub == 0U) {
-            size_t n = ctx->buffer_idx;
-            if (n > 16U) {
-                n = 16U;
-            }
-            (void) memcpy(page2_storage, ctx->buffer, n);
-            ctx->response_len = 0U;
-        }
-        else if ((sub <= 16U) && (ctx->buffer_idx >= 1U)) {
-            page2_storage[sub - 1U] = ctx->buffer[0];
-            ctx->response_len = 0U;
-        }
-        else {
-            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
-        }
+        (void) memcpy(page2_storage, ctx->buffer, n);
+        ctx->response_len = 0U;
+    }
+    else if ((sub <= 16U) && (ctx->buffer_idx >= 1U)) {
+        page2_storage[sub - 1U] = ctx->buffer[0];
+        ctx->response_len = 0U;
     }
     else {
-        uint8_t page[16];
-        if (page2) {
-            (void) memcpy(page, page2_storage, sizeof(page));
-        }
-        else {
-            const iolink_device_info_t* info = isdu_info(ctx);
-            if (info == NULL) {
-                /* 没有设备身份时 DPP1 不可用（其余标识索引同样如此），
-                 * 不能退回臆造的 VendorID/RevisionID。 */
-                isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-                return;
-            }
-            /* 主泵路径直接用同一个构建器（单一口径）；RAM 映像只服务
-             * 数据 ISR 的页读快路径。 */
-            build_direct_param_page1(ctx, info, page);
-        }
-
-        if (sub == 0U) {
-            (void) memcpy(ctx->response_buf, page, sizeof(page));
-            ctx->response_len = sizeof(page);
-        }
-        else if (sub <= 16U) {
-            ctx->response_buf[0] = page[sub - 1U]; /* 未实现的字节读出为 0 */
-            ctx->response_len = 1U;
-        }
-        else {
-            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
-        }
+        isdu_respond_error(ctx, IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
     ctx->response_idx = 0U;
     ctx->state = ISDU_STATE_RESPONSE_READY;

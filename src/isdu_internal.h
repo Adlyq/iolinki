@@ -85,7 +85,6 @@ bool dp_page1_main_context(const iolink_isdu_ctx_t* ctx);
 #if IOLINK_FEATURE_ACCESS_LOCKS
 void handle_access_locks(iolink_isdu_ctx_t* ctx);
 #endif
-void handle_detailed_device_status(iolink_isdu_ctx_t* ctx);
 void handle_direct_parameters(iolink_isdu_ctx_t* ctx);
 #if IOLINK_FEATURE_ERROR_COUNT
 void handle_error_stats(iolink_isdu_ctx_t* ctx);
@@ -98,7 +97,32 @@ void isdu_read_profile_characteristic(iolink_isdu_ctx_t* ctx, const iolink_devic
 void isdu_write_u32_be(uint8_t* buf, size_t* idx, uint32_t value);
 void handle_system_command(iolink_isdu_ctx_t* ctx, uint8_t cmd);
 uint8_t isdu_ds_result_error(int ret, uint8_t fallback);
-void isdu_read_device_status(iolink_isdu_ctx_t* ctx);
+/** @} */
+
+/** @name isdu_builtin.c */
+/** @{ */
+/**
+ * @brief 把标准内建对象投影成线上字节（只读快照，不改 ISDU 应答状态）。
+ *
+ * 成功时 `len` 是对象的完整值长；写入 @p out 的字节不超过 @p cap。
+ * ISDU 应答与设备级 OD 读取共用这一份取值实现。
+ *
+ * @param ctx      ISDU 上下文（提供设备身份、DLL/事件/DS 状态）。
+ * @param row      标准表行（决定对象与该对象的协议长度上限）。
+ * @param subindex 请求的子索引。
+ * @param out      接收线上字节的缓冲区。
+ * @param cap      @p out 的容量。
+ * @return 成功时 `len` 为完整值长；失败时正值是 ISDU ErrorCode。
+ */
+iolink_result_t isdu_builtin_read(const iolink_isdu_ctx_t* ctx, const od_table_row_t* row,
+                                  uint8_t subindex, uint8_t* out, size_t cap);
+/**
+ * @brief 构建 16 字节的 Direct Parameter page 1 映像。
+ *
+ * 读投影与主泵的 ISR 快照共用同一构建器，设备身份由调用方保证非 NULL。
+ */
+void isdu_build_direct_param_page1(const iolink_isdu_ctx_t* ctx, const iolink_device_info_t* info,
+                                   uint8_t* page);
 /** @} */
 
 /** @name isdu_ds.c */

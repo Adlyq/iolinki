@@ -245,6 +245,9 @@
       <name>$PROJ_DIR$\..\..\..\src\isdu_cmd.c</name>
     </file>
     <file>
+      <name>$PROJ_DIR$\..\..\..\src\isdu_builtin.c</name>
+    </file>
+    <file>
       <name>$PROJ_DIR$\..\..\..\src\isdu_ds.c</name>
     </file>
     <file>
