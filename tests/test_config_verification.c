@@ -50,7 +50,7 @@ static void test_config_defaults(void** state)
 
     /* 验证 ISR 交接容量默认值与派生槽位数。 */
     assert_true(IOLINK_MBX_SLOTS == 4);
-    assert_true(IOLINK_REPLY_PLAN_SLOTS == 48);
+    assert_true(IOLINK_REPLY_PLAN_SLOTS == 40);
     assert_true(sizeof(dll->isr_frame_slot) / sizeof(dll->isr_frame_slot[0]) == IOLINK_MBX_SLOTS);
     assert_true(test_reply_plan_slots() == IOLINK_REPLY_PLAN_SLOTS);
     assert_true(test_tx_payload_slots() == IOLINK_TX_SLOTS);

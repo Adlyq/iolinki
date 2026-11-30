@@ -34,7 +34,7 @@ IOLINK_ASSUME_NONNULL_BEGIN
  * | `IOLINK_PD_OUT_MAX_SIZE`  | 32   | PD-out 缓冲上限（字节，≤32）     |
  * | `IOLINK_OD_MAX_SIZE`      | 32   | On-request Data 缓冲上限（≤32）  |
  * | `IOLINK_MBX_SLOTS`        | 4    | 帧邮箱深度（2 的幂，≥ 2）       |
- * | `IOLINK_REPLY_PLAN_SLOTS` | 48   | 应答计划槽位上限（按状态切片）   |
+ * | `IOLINK_REPLY_PLAN_SLOTS` | 40   | 应答计划槽位上限（按状态切片）   |
  * | `IOLINK_ISDU_BUFFER_SIZE` | 256  | 单次 ISDU 事务上限（字节）       |
  * | `IOLINK_DS_IMAGE_MAX`     | 256  | Data Storage 镜像上限（字节）    |
  * | `IOLINK_EVENT_QUEUE_SIZE` | 4    | 事件队列深度                     |
@@ -119,10 +119,13 @@ IOLINK_ASSUME_NONNULL_BEGIN
  * 永远停在 PREOPERATE"的上下文）。默认：48。
  *
  * 结构下限随 M-sequence 类型变化：每个状态切片需要 10 条，Type-0 用 3 个
- * 切片（30 条），Type-1/2 用 4 个（40 条）。按设备实际配置取值，不要低于它。
+ * 切片（30 条），Type-1/2 用 4 个（40 条）。默认取 Type-1/2 的下限 40；
+ * 纯 Type-0 镜像可降到 30。低于所需时初始化显式失败
+ * （`IOLINK_DLL_PUBLISH_ERR_PLAN_OVERFLOW` / `IOLINK_DEVICE_INIT_ERR_PLAN`），
+ * 不会静默截断计划表。
  */
 #ifndef IOLINK_REPLY_PLAN_SLOTS
-#define IOLINK_REPLY_PLAN_SLOTS 48U
+#define IOLINK_REPLY_PLAN_SLOTS 40U
 #endif
 
 /* 环使用 uint8_t 槽数与掩码取模，因此上限为 128（256 会截断为 0）。 */

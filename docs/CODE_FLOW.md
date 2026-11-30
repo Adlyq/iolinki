@@ -618,7 +618,7 @@ ISDU 写失效用序号比较。回调投递与计数器读取本身都不需要
 | `IOLINK_FEATURE_DATA_STORAGE` / `IOLINK_FEATURE_SYSTEM_COMMAND` / `IOLINK_FEATURE_EVENTS` | 是否编译 DS 引擎与 ISDU 0x0003 / SystemCommand 处理 / 事件引擎、诊断注册表、DDS、CKS 事件标志与故障轮询 |
 | `IOLINK_FEATURE_VALIDATE` | 1=初始化时走一遍应用 OD 表自检并返回 `IOLINK_DEVICE_INIT_ERR_OD`；0=省掉该自检 `.text`，表宏的编译期检查仍生效 |
 | `IOLINK_PD_IN_MAX_SIZE` / `IOLINK_PD_OUT_MAX_SIZE` / `IOLINK_OD_MAX_SIZE` | PD/OD 缓冲上限（配置长度不得超过） |
-| `IOLINK_MBX_SLOTS` / `IOLINK_REPLY_PLAN_SLOTS` | 帧邮箱深度（默认 4）/ 应答计划槽位（默认 48，按 4 个状态切片使用）；满时分别计 `isr_mailbox_drops` / `reply_plan_overflows` |
+| `IOLINK_MBX_SLOTS` / `IOLINK_REPLY_PLAN_SLOTS` | 帧邮箱深度（默认 4）/ 应答计划槽位（默认 40，按 4 个状态切片使用；纯 Type-0 可降到 30）；满时分别计 `isr_mailbox_drops` / `reply_plan_overflows` |
 | `IOLINK_ISDU_BUFFER_SIZE` / `IOLINK_DS_IMAGE_MAX` | 单次 ISDU 事务上限（决定 `iolink_isdu_scratch_t` 各缓冲容量）/ 一次序列化与下载暂存的上限（决定 `ds_stage` 容量） |
 | `IOLINK_EVENT_QUEUE_SIZE` / `IOLINK_EVENT_PENDING_MAX` | 事件队列深度 / 同时活动的条件数；DDS 快照容量取 `IOLINK_EVENT_PENDING_MAX`（编译期上限 64） |
 | `IOLINK_EVENT_MIN_APPEAR_MS` / `IOLINK_EVENT_MIN_REPEAT_MS` / `IOLINK_DIAG_PULSE_HOLD_MS` | A.6.4 两个窗口的构建默认值（可被 `stack.event_min_*_ms` 覆盖）/ PULSE 诊断源的保持窗口 |

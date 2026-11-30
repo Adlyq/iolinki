@@ -677,8 +677,8 @@ void USART2_IRQHandler(void)
 
 | 组成 | 字节 | 内容 |
 | :--- | ---: | :--- |
-| `iolink_device_ctx_t` | 5240 | 应用分配的那个对象（下面全部包含在内） |
-| `iolink_dll_ctx_t` | 5056 | DLL 状态、定时器、应答计划表（48 × 24 B，四个状态切片）、帧邮箱 |
+| `iolink_device_ctx_t` | 5112 | 应用分配的那个对象（下面全部包含在内） |
+| `iolink_dll_ctx_t` | 4928 | DLL 状态、定时器、应答计划表（40 × 24 B，四个状态切片）、帧邮箱 |
 | `iolink_isdu_ctx_t` | 1616 | 传输状态、两个请求槽发布字、DPP1 映像、内嵌 ISDU scratch（1295 B） |
 | `iolink_events_ctx_t` | 504 | 事件队列、生命周期记录、双事件内存映像、ISR 复位握手 |
 | `iolink_ds_ctx_t` | 344 | DS 状态、缓冲指针、OD 集合、内嵌下载暂存 |
@@ -689,15 +689,15 @@ void USART2_IRQHandler(void)
 
 | RX / TX | PD-in 缓冲 | SHARED dll / device | SPLIT dll / device |
 | :--- | ---: | ---: | ---: |
-| BYTE / BYTE | 2 | 5056 / 5240 | 5072 / 5256 |
-| BYTE / FRAME | 3 | 5120 / 5304 | 5136 / 5320 |
-| FRAME / BYTE | 2 | 4992 / 5176 | 5008 / 5192 |
-| FRAME / FRAME | 3 | 5056 / 5240 | 5072 / 5256 |
+| BYTE / BYTE | 2 | 4928 / 5112 | 4944 / 5128 |
+| BYTE / FRAME | 3 | 4992 / 5176 | 5008 / 5192 |
+| FRAME / BYTE | 2 | 4864 / 5048 | 4880 / 5064 |
+| FRAME / FRAME | 3 | 4928 / 5112 | 4944 / 5128 |
 
 `IOLINK_STATS_MODE=IOLINK_STATS_SPLIT` 在这些档位上增加 16 字节。
 `IOLINK_PD_IN_BUFFERS` 只在"TX FRAME 且没有 `tx_busy()` 钩子"时是 3（第三个缓冲
 吸收跨 DMA 传输持有的租约）；`-DIOLINK_PHY_FEATURE_TX_BUSY=1` 的 FRAME/FRAME 是
-**4992 / 5176**。
+**4864 / 5048**。
 
 BYTE/BYTE 与 FRAME/FRAME 恰好相同是巧合：FRAME 的 PD-in 缓冲多 65 字节，而
 `iolink_dll_isr_t` 少 64 字节，结构对齐吸收余量。换任何一行都请重新实测，不要在这
@@ -735,8 +735,8 @@ iolink_device_init(&ctx, &cfg);
 `IOLINK_ISDU_BUFFER_SIZE` 1295 B（请求 2 × 262 + 载荷 256 + 应答 256 + 成帧 259）；
 `IOLINK_PD_IN_MAX_SIZE` 130 B（2 个应答缓冲各 65 B；3 个时 195 B），
 `IOLINK_PD_OUT_MAX_SIZE` 32 B，它同时决定 ISR 载荷/RX 缓冲与邮箱记录的大小；
-`IOLINK_MBX_SLOTS` 280 B（4 × 70 B）；`IOLINK_REPLY_PLAN_SLOTS` 1152 B
-（48 × 24 B）；`IOLINK_DS_IMAGE_MAX` 256 B；`IOLINK_EVENT_QUEUE_SIZE` 随队列、
+`IOLINK_MBX_SLOTS` 280 B（4 × 70 B）；`IOLINK_REPLY_PLAN_SLOTS` 960 B
+（40 × 24 B，64 位宿主；32 位目标为 640 B，即 40 × 16 B）；`IOLINK_DS_IMAGE_MAX` 256 B；`IOLINK_EVENT_QUEUE_SIZE` 随队列、
 待决记录与两个 19 字节 Table 58 映像伸缩。
 
 布局上还挂着两条规则：成帧的 ISDU 应答缓冲只有**一份**，以

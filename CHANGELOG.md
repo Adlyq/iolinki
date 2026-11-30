@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tests/test_od_app.c` keeps it that way), so a hit or a miss costs
   `log2(21)` comparisons instead of 21, at the price of ~50 B `.text` and no
   `.rodata` table. The `iolink_od_at()` enumeration order is unchanged.
+- `IOLINK_REPLY_PLAN_SLOTS` defaults to 40 (four state slices × 10 plans), the
+  structural minimum for Type-1/2. A Type-0-only image can build with 30 (three
+  slices); an under-sized table still fails initialisation with
+  `IOLINK_DEVICE_INIT_ERR_PLAN` instead of being truncated. The default
+  `iolink_dll_ctx_t` / `iolink_device_ctx_t` shrink by 192 B (64-bit host) or
+  128 B (32-bit target); `docs/PORTING.md` records the new context sizes.
 
 ### Changed (compile-out switches remove their public declarations)
 - `IOLINK_FEATURE_DATA_STORAGE=0` removes `iolink_ds_state_t`,

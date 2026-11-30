@@ -143,7 +143,7 @@ These are not feature switches; they size the static buffers and are validated b
 - `IOLINK_MBX_SLOTS` (default 4; power of two in `[2, 128]`) — frames the data
   ISR may queue for the main pump; a full mailbox drops the frame and counts
   `isr_mailbox_drops`
-- `IOLINK_REPLY_PLAN_SLOTS` (default 48) — reply-plan entries the main pump
+- `IOLINK_REPLY_PLAN_SLOTS` (default 40; 30 is enough for a Type-0-only image) — reply-plan entries the main pump
   may publish to the ISR (four state slices share one table); overflow is
   counted in `reply_plan_overflows`
 
