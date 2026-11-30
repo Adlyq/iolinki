@@ -161,11 +161,13 @@ static bool pump_has_work(iolink_device_ctx_t* ctx)
         (uint8_t) dll->shared.m_pd_out_gen_applied) {
         return true;
     }
+#if IOLINK_FEATURE_SYSTEM_COMMAND
     /* 7. 复位请求未投递。 */
     if (dll->shared.b_isdu.reset_pending || dll->shared.b_isdu.app_reset_pending ||
         dll->shared.b_isdu.factory_reset_pending || dll->shared.b_isdu.back_to_box_pending) {
         return true;
     }
+#endif
     /* 待执行的延迟动作**不**在这里报"有活"：它的计数只由服务过的
      * MasterCycle 推进，而那一定伴随 `i_isr_cycle_served`（判据 5）或主上下文
      * 自己处理的帧。在这里报 NOW 会让没有主站时每 1 ms 自旋一次，且计数永远

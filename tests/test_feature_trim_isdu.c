@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "iolinki/capability.h"
 #include "iolinki/isdu.h"
 #include "iolinki/protocol.h"
 
@@ -111,6 +112,9 @@ static void test_untrimmed_object_still_readable(void** state)
 static void test_system_commands_unavailable(void** state)
 {
     (void) state;
+    /* 构建位随开关一起消失：能力表不再置位 IOLINK_CAP_SYSTEM_COMMAND。 */
+    assert_false(
+        iolink_caps_has(iolink_caps_resolve(NULL, NULL, NULL, NULL), IOLINK_CAP_SYSTEM_COMMAND));
     /* 0x01-0x06 数据存储命令、0x80-0x83 复位命令、0x84/0x9F 保留值。 */
     static const uint8_t commands[] = {
         IOLINK_CMD_PARAM_DOWNLOAD_START,
@@ -136,11 +140,8 @@ static void test_system_commands_unavailable(void** state)
             write_object_u8(&ctx, IOLINK_IDX_SYSTEM_COMMAND, commands[i], out, sizeof(out)), 2);
         assert_int_equal(out[0], 0x80U);
         assert_int_equal(out[1], IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL);
-        /* 命令体不在镜像里：不得登记任何待处理动作。 */
-        assert_false(ctx.reset_pending);
-        assert_false(ctx.app_reset_pending);
-        assert_false(ctx.factory_reset_pending);
-        assert_false(ctx.back_to_box_pending);
+        /* 命令体与它登记的待处理动作都不在镜像里：ISDU 上下文中没有
+         * reset/app_reset/factory_reset/back_to_box 任何一个标志可读。 */
     }
 }
 #endif

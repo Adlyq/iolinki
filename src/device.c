@@ -592,6 +592,7 @@ static void device_notify_master_lost(iolink_device_ctx_t* ctx)
     }
 }
 
+#if IOLINK_FEATURE_SYSTEM_COMMAND
 /** @brief 将延迟的 ISDU 复位请求递交给应用。 */
 static void device_dispatch_resets(iolink_device_ctx_t* ctx)
 {
@@ -629,6 +630,7 @@ static void device_dispatch_resets(iolink_device_ctx_t* ctx)
         }
     }
 }
+#endif /* IOLINK_FEATURE_SYSTEM_COMMAND */
 
 /** @brief 在 OPERATE 状态下运行应用过程数据回调。 */
 static void device_run_app_callbacks(iolink_device_ctx_t* ctx)
@@ -776,7 +778,9 @@ uint32_t iolink_device_process(iolink_device_ctx_t* ctx)
     device_service_events_and_ds(ctx);
 
     device_notify_master_lost(ctx);
+#if IOLINK_FEATURE_SYSTEM_COMMAND
     device_dispatch_resets(ctx);
+#endif
     device_run_app_callbacks(ctx);
 
     /* 延迟动作放在最后：此时本轮邮箱已消费、应用回调已跑完，复位不会

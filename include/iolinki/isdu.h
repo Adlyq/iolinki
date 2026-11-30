@@ -203,11 +203,13 @@ typedef struct
     iolink_workspace_t* IOLINK_NULLABLE workspace; /**< 绑定的工作区；NULL = 使用内嵌 fallback */
     const iolink_caps_t* IOLINK_NULLABLE caps;     /**< 实例能力位；NULL = 全开（独立使用引擎时） */
 
-    /* 系统命令标志 */
-    bool reset_pending;                           /**< 请求设备复位（0x80） */
-    bool app_reset_pending;                       /**< 请求应用复位（0x81） */
-    bool factory_reset_pending;                   /**< 请求恢复出厂设置（0x82） */
-    bool back_to_box_pending;                     /**< 请求恢复交付状态（0x83） */
+#if IOLINK_FEATURE_SYSTEM_COMMAND
+    /* 系统命令标志：只由 SystemCommand 写入，因此随该开关一起消失。 */
+    bool reset_pending;         /**< 请求设备复位（0x80） */
+    bool app_reset_pending;     /**< 请求应用复位（0x81） */
+    bool factory_reset_pending; /**< 请求恢复出厂设置（0x82） */
+    bool back_to_box_pending;   /**< 请求恢复交付状态（0x83） */
+#endif
     const iolink_log_sink_t* IOLINK_NULLABLE log; /**< 日志汇点指针（NULL = 静默；设备层指向共享
                                       sink， 独立使用须自行指向调用方的 sink） */
 
