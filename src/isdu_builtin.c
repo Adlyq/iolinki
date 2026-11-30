@@ -50,6 +50,27 @@ static void put_u8(uint8_t* out, size_t cap, size_t pos, uint8_t value)
     }
 }
 
+/**
+ * @brief 记录“逻辑长度 + 实际写入量”的成功结果。
+ *
+ * 生产者报告对象的完整长度；调用方按 @p cap 只可能拿到前缀。ISDU 适配层
+ * 按实际写入量发布应答，设备级读取在完整长度放不下时显式失败。
+ */
+static iolink_result_t read_ok(size_t logical, size_t cap, size_t* written)
+{
+    *written = (logical < cap) ? logical : cap;
+    return iolink_result_ok((uint16_t) logical);
+}
+
+#if IOLINK_FEATURE_DATA_STORAGE
+/** @brief 同上，但实际写入量由生产者自己给出（DS 索引表按整条目截断）。 */
+static iolink_result_t read_ok_written(size_t logical, size_t written, size_t* written_out)
+{
+    *written_out = written;
+    return iolink_result_ok((uint16_t) logical);
+}
+#endif /* IOLINK_FEATURE_DATA_STORAGE */
+
 #if IOLINK_FEATURE_ERROR_COUNT || IOLINK_FEATURE_DATA_STORAGE
 /** @brief 以大端序在 @p pos 处写 32 位值（DS 记录与错误统计共用）。 */
 static void put_u32_be(uint8_t* out, size_t cap, size_t pos, uint32_t value)
@@ -176,20 +197,22 @@ static const char* isdu_identification_string(const iolink_device_info_t* info, 
 #if IOLINK_FEATURE_DATA_STORAGE
 
 /**
- * @brief 把 DS 参数索引表写入 @p buf，返回列表的**逻辑**终点。
+ * @brief 把 DS 参数索引表写入 @p buf，分别报告逻辑长度与实际写入量。
  *
- * 长度按“全部成员 + 终止标记”计算，与 @p cap 无关：容量不足只限制实际写入
- * 的字节，不缩短返回值。设备级读取据此在 `len > cap` 时显式失败，不会把截断
- * 的列表当成完整值（ISDU 侧按应答缓冲容量截断，是协议层的既有语义）。
+ * 逻辑长度按“全部成员 + 终止标记”计算，与 @p cap 无关；实际写入量只包含
+ * 完整条目（以及放得下时的终止标记），因此 ISDU 应答永不发送半个条目，而
+ * 设备级读取能据逻辑长度判断完整值放不下。
  *
- * @return 成功 true，@p total_out 为 `pos + 3n + 2`；索引表自身不一致返回
- *         false（计数与访问器来自同一张表，出现即内部错误）。
+ * @return 成功 true；索引表自身不一致返回 false（计数与访问器来自同一张表，
+ *         出现即内部错误）。
  */
 static bool ds_write_index_list(iolink_ds_ctx_t* ds, uint8_t* buf, size_t cap, size_t pos,
-                                size_t* total_out)
+                                size_t* logical_out, size_t* written_out)
 {
     const size_t n = iolink_ds_param_count(ds);
     iolink_od_entry_t entry;
+    /* 写入量按缓冲区绝对位置统计：@p pos 之前是调用方已写好的前缀。 */
+    size_t written = (pos < cap) ? pos : cap;
 
     for (size_t i = 0U; i < n; i++) {
         if (!iolink_result_succeeded(iolink_ds_param_entry(ds, i, &entry))) {
@@ -199,17 +222,24 @@ static bool ds_write_index_list(iolink_ds_ctx_t* ds, uint8_t* buf, size_t cap, s
         put_u8(buf, cap, at, (uint8_t) (entry.index >> 8));
         put_u8(buf, cap, at + 1U, (uint8_t) (entry.index & 0xFFU));
         put_u8(buf, cap, at + 2U, entry.subindex);
+        if ((at + 3U) <= cap) {
+            written = at + 3U;
+        }
     }
     const size_t end = pos + (n * 3U);
     put_u8(buf, cap, end, 0x00U); /* 终止标记 */
     put_u8(buf, cap, end + 1U, 0x00U);
-    *total_out = end + 2U;
+    if ((end + 2U) <= cap) {
+        written = end + 2U;
+    }
+    *logical_out = end + 2U;
+    *written_out = written;
     return true;
 }
 
 /** @brief DS 读 subindex 0：拼接记录（或旧的整镜像）。 */
 static iolink_result_t ds_read_record(const iolink_isdu_ctx_t* ctx, iolink_ds_ctx_t* ds,
-                                      uint8_t* out, size_t cap)
+                                      uint8_t* out, size_t cap, size_t* written_out)
 {
     if (isdu_cap(ctx, IOLINK_CAP_DS_LEGACY_SUB0)) {
         /* 旧的整镜像备份读取：直接流式写入调用方缓冲，不常驻镜像。 */
@@ -218,7 +248,7 @@ static iolink_result_t ds_read_record(const iolink_isdu_ctx_t* ctx, iolink_ds_ct
             return iolink_result_error(
                 (int16_t) isdu_ds_result_error(n, IOLINK_ISDU_ERROR_FUNCTION_NOT_AVAIL));
         }
-        return iolink_result_ok((n > 0) ? (uint16_t) n : 0U);
+        return read_ok((n > 0) ? (size_t) n : 0U, cap, written_out);
     }
     /* Table B.10/B.11（SDCI_TC_0107）：sub0 是拼接记录：
        DS_Command、State_Property、Data_Storage_Size、Parameter_Checksum 与
@@ -235,27 +265,29 @@ static iolink_result_t ds_read_record(const iolink_isdu_ctx_t* ctx, iolink_ds_ct
     put_u32_be(out, cap, pos, iolink_ds_checksum(ds));
     pos += 4U;
     size_t total = 0U;
-    if (!ds_write_index_list(ds, out, cap, pos, &total)) {
+    size_t written = 0U;
+    if (!ds_write_index_list(ds, out, cap, pos, &total, &written)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    return iolink_result_ok((uint16_t) total);
+    return read_ok_written(total, written, written_out);
 }
 
 /** @brief DS 读 subindex 1-5。 */
-static iolink_result_t ds_read_subindex(iolink_ds_ctx_t* ds, uint8_t sub, uint8_t* out, size_t cap)
+static iolink_result_t ds_read_subindex(iolink_ds_ctx_t* ds, uint8_t sub, uint8_t* out, size_t cap,
+                                        size_t* written_out)
 {
     switch (sub) {
         case 1U:
             /* DS_Command 读取返回未规定的值（Table B.10）。Test Spec
                0108 要求一个取值在 0..5 范围内的字节。 */
             put_u8(out, cap, 0U, 0x00U);
-            return iolink_result_ok(1U);
+            return read_ok(1U, cap, written_out);
         case 2U:
             put_u8(out, cap, 0U, iolink_ds_state_property(ds));
-            return iolink_result_ok(1U);
+            return read_ok(1U, cap, written_out);
         case 3U:
             put_u32_be(out, cap, 0U, iolink_ds_size(ds));
-            return iolink_result_ok(4U);
+            return read_ok(4U, cap, written_out);
         case 4U:
             /* Table B.10：Parameter_Checksum 反映当前参数集。
                直接的（非下载）参数写入不会重建 DS
@@ -266,14 +298,15 @@ static iolink_result_t ds_read_subindex(iolink_ds_ctx_t* ds, uint8_t sub, uint8_
                 iolink_ds_refresh(ds);
             }
             put_u32_be(out, cap, 0U, iolink_ds_checksum(ds));
-            return iolink_result_ok(4U);
+            return read_ok(4U, cap, written_out);
         case 5U: {
             /* Index_List（Table B.11）：[index(2) subindex(1)]*n + 0x0000。 */
             size_t total = 0U;
-            if (!ds_write_index_list(ds, out, cap, 0U, &total)) {
+            size_t written = 0U;
+            if (!ds_write_index_list(ds, out, cap, 0U, &total, &written)) {
                 return iolink_result_error(IOLINK_RESULT_INVALID);
             }
-            return iolink_result_ok((uint16_t) total);
+            return read_ok_written(total, written, written_out);
         }
         default:
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
@@ -289,7 +322,7 @@ static iolink_result_t ds_read_subindex(iolink_ds_ctx_t* ds, uint8_t sub, uint8_
 /** @brief Direct Parameter page 1 / page 2。 */
 static iolink_result_t read_direct_parameters(const iolink_isdu_ctx_t* ctx,
                                               const od_table_row_t* row, uint8_t subindex,
-                                              uint8_t* out, size_t cap)
+                                              uint8_t* out, size_t cap, size_t* written)
 {
     const bool page2 = (row->index == IOLINK_IDX_DIRECT_PARAMETERS_2);
     uint8_t page[16];
@@ -313,18 +346,18 @@ static iolink_result_t read_direct_parameters(const iolink_isdu_ctx_t* ctx,
 
     if (subindex == 0U) {
         put_bytes(out, cap, 0U, page, sizeof(page));
-        return iolink_result_ok((uint16_t) sizeof(page));
+        return read_ok(sizeof(page), cap, written);
     }
     if (subindex <= 16U) {
         put_u8(out, cap, 0U, page[subindex - 1U]); /* 未实现的字节读出为 0 */
-        return iolink_result_ok(1U);
+        return read_ok(1U, cap, written);
     }
     return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
 }
 
 /** @brief B.2.5：0x000D 是 UIntegerT16 的 ArrayT（此处为单元素）。 */
 static iolink_result_t read_profile_characteristic(const iolink_isdu_ctx_t* ctx, uint8_t subindex,
-                                                   uint8_t* out, size_t cap)
+                                                   uint8_t* out, size_t cap, size_t* written)
 {
     const iolink_device_info_t* info = isdu_info(ctx);
     if (info == NULL) {
@@ -338,13 +371,13 @@ static iolink_result_t read_profile_characteristic(const iolink_isdu_ctx_t* ctx,
     }
     put_u8(out, cap, 0U, (uint8_t) (info->profile_characteristic >> 8));
     put_u8(out, cap, 1U, (uint8_t) (info->profile_characteristic & 0xFF));
-    return iolink_result_ok(2U);
+    return read_ok(2U, cap, written);
 }
 
 /** @brief 标识字符串（Table B.8/B.2.8-B.2.19）。 */
 static iolink_result_t read_identification_string(const iolink_isdu_ctx_t* ctx,
                                                   const od_table_row_t* row, uint8_t* out,
-                                                  size_t cap)
+                                                  size_t cap, size_t* written)
 {
     const iolink_device_info_t* info = isdu_info(ctx);
     if (info == NULL) {
@@ -364,12 +397,13 @@ static iolink_result_t read_identification_string(const iolink_isdu_ctx_t* ctx,
         len_sz = (size_t) row->block_len;
     }
     put_bytes(out, cap, 0U, str_data, len_sz);
-    return iolink_result_ok((uint16_t) len_sz);
+    return read_ok(len_sz, cap, written);
 }
 
 #if IOLINK_FEATURE_ERROR_COUNT
 /** @brief Table B.8/B.2.20：自复位以来的 2 字节错误计数。 */
-static iolink_result_t read_error_count(const iolink_isdu_ctx_t* ctx, uint8_t* out, size_t cap)
+static iolink_result_t read_error_count(const iolink_isdu_ctx_t* ctx, uint8_t* out, size_t cap,
+                                        size_t* written)
 {
     uint32_t total = 0U;
     if (ctx->dll_ctx != NULL) {
@@ -381,13 +415,14 @@ static iolink_result_t read_error_count(const iolink_isdu_ctx_t* ctx, uint8_t* o
     }
     put_u8(out, cap, 0U, (uint8_t) (total >> 8));
     put_u8(out, cap, 1U, (uint8_t) (total & 0xFFU));
-    return iolink_result_ok(2U);
+    return read_ok(2U, cap, written);
 }
 
 #endif /* IOLINK_FEATURE_ERROR_COUNT */
 
 /** @brief Table B.8/B.2.21：由诊断注册表派生的 DeviceStatus。 */
-static iolink_result_t read_device_status(const iolink_isdu_ctx_t* ctx, uint8_t* out, size_t cap)
+static iolink_result_t read_device_status(const iolink_isdu_ctx_t* ctx, uint8_t* out, size_t cap,
+                                          size_t* written)
 {
 #if IOLINK_FEATURE_EVENTS
     put_u8(out, cap, 0U, iolink_diag_device_status(ctx->event_ctx));
@@ -396,16 +431,16 @@ static iolink_result_t read_device_status(const iolink_isdu_ctx_t* ctx, uint8_t*
     (void) ctx;
     put_u8(out, cap, 0U, 0U);
 #endif
-    return iolink_result_ok(1U);
+    return read_ok(1U, cap, written);
 }
 
 /** @brief 处理 DetailedDeviceStatus（Table B.14）：3 字节条目的 ArrayT。 */
 #if IOLINK_FEATURE_EVENTS
 static iolink_result_t read_detailed_device_status(const iolink_isdu_ctx_t* ctx, uint8_t subindex,
-                                                   uint8_t* out, size_t cap)
+                                                   uint8_t* out, size_t cap, size_t* written)
 {
     if (ctx->event_ctx == NULL) {
-        return iolink_result_ok(0U);
+        return read_ok(0U, cap, written);
     }
 
     iolink_events_ctx_t* event_ctx = ctx->event_ctx;
@@ -431,14 +466,14 @@ static iolink_result_t read_detailed_device_status(const iolink_isdu_ctx_t* ctx,
         put_u8(out, cap, pos + 2U, (uint8_t) (entries[i].code & 0xFFU));
         pos = (uint8_t) (pos + 3U);
     }
-    return iolink_result_ok(pos);
+    return read_ok(pos, cap, written);
 }
 
 #endif /* IOLINK_FEATURE_EVENTS */
 
 /** @brief Table B.8/B.2.23-B.2.24：最近一次有效的过程输入/输出数据。 */
 static iolink_result_t read_process_data(const iolink_isdu_ctx_t* ctx, bool input, uint8_t* out,
-                                         size_t cap)
+                                         size_t cap, size_t* written)
 {
     uint8_t len = 0U;
     if (ctx->dll_ctx != NULL) {
@@ -471,13 +506,13 @@ static iolink_result_t read_process_data(const iolink_isdu_ctx_t* ctx, bool inpu
             }
         }
     }
-    return iolink_result_ok(len);
+    return read_ok(len, cap, written);
 }
 
 #if IOLINK_FEATURE_ERROR_COUNT
 /** @brief 以四个大端 DLL 计数器形式返回厂商错误统计索引。 */
 static iolink_result_t read_error_stats(const iolink_isdu_ctx_t* ctx, uint8_t subindex,
-                                        uint8_t* out, size_t cap)
+                                        uint8_t* out, size_t cap, size_t* written)
 {
     if (subindex != 0U) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
@@ -493,7 +528,7 @@ static iolink_result_t read_error_stats(const iolink_isdu_ctx_t* ctx, uint8_t su
     put_u32_be(out, cap, 4U, stats.timeout_errors);
     put_u32_be(out, cap, 8U, stats.framing_errors);
     put_u32_be(out, cap, 12U, stats.timing_errors);
-    return iolink_result_ok(16U);
+    return read_ok(16U, cap, written);
 }
 
 #endif /* IOLINK_FEATURE_ERROR_COUNT */
@@ -501,7 +536,7 @@ static iolink_result_t read_error_stats(const iolink_isdu_ctx_t* ctx, uint8_t su
 #if IOLINK_FEATURE_ACCESS_LOCKS
 /** @brief B.2.4：DeviceAccessLocks（索引 0x000C）。 */
 static iolink_result_t read_access_locks(const iolink_isdu_ctx_t* ctx, uint8_t subindex,
-                                         uint8_t* out, size_t cap)
+                                         uint8_t* out, size_t cap, size_t* written)
 {
     if (subindex != 0U) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
@@ -514,7 +549,7 @@ static iolink_result_t read_access_locks(const iolink_isdu_ctx_t* ctx, uint8_t s
 #endif
     put_u8(out, cap, 0U, (uint8_t) (locks >> 8));
     put_u8(out, cap, 1U, (uint8_t) (locks & 0xFF));
-    return iolink_result_ok(2U);
+    return read_ok(2U, cap, written);
 }
 
 #endif /* IOLINK_FEATURE_ACCESS_LOCKS */
@@ -522,7 +557,7 @@ static iolink_result_t read_access_locks(const iolink_isdu_ctx_t* ctx, uint8_t s
 #if IOLINK_FEATURE_DATA_STORAGE
 /** @brief DataStorageIndex（0x0003）的读投影。 */
 static iolink_result_t read_data_storage(const iolink_isdu_ctx_t* ctx, uint8_t subindex,
-                                         uint8_t* out, size_t cap)
+                                         uint8_t* out, size_t cap, size_t* written)
 {
     iolink_ds_ctx_t* ds = ctx->ds_ctx;
 
@@ -533,24 +568,25 @@ static iolink_result_t read_data_storage(const iolink_isdu_ctx_t* ctx, uint8_t s
     iolink_ds_apply_access_locks(ds, isdu_access_locks(ctx));
 
     if (subindex == 0U) {
-        return ds_read_record(ctx, ds, out, cap);
+        return ds_read_record(ctx, ds, out, cap, written);
     }
-    return ds_read_subindex(ds, subindex, out, cap);
+    return ds_read_subindex(ds, subindex, out, cap, written);
 }
 
 #endif /* IOLINK_FEATURE_DATA_STORAGE */
 
 iolink_result_t isdu_builtin_read(const iolink_isdu_ctx_t* ctx, const od_table_row_t* row,
-                                  uint8_t subindex, uint8_t* out, size_t cap)
+                                  uint8_t subindex, uint8_t* out, size_t cap, size_t* written)
 {
-    if ((ctx == NULL) || (row == NULL)) {
+    if ((ctx == NULL) || (row == NULL) || (written == NULL)) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
+    *written = 0U;
 
     switch ((iolink_od_handler_t) row->handler) {
         case IOLINK_OD_HANDLER_DIRECT_PARAM_1:
         case IOLINK_OD_HANDLER_DIRECT_PARAM_2:
-            return read_direct_parameters(ctx, row, subindex, out, cap);
+            return read_direct_parameters(ctx, row, subindex, out, cap, written);
 
         case IOLINK_OD_HANDLER_SYSTEM_COMMAND:
             /* 读不是值：SystemCommand 是只写命令（B.2.3），方向检查已由
@@ -559,50 +595,50 @@ iolink_result_t isdu_builtin_read(const iolink_isdu_ctx_t* ctx, const od_table_r
 
         case IOLINK_OD_HANDLER_DATA_STORAGE:
 #if IOLINK_FEATURE_DATA_STORAGE
-            return read_data_storage(ctx, subindex, out, cap);
+            return read_data_storage(ctx, subindex, out, cap, written);
 #else
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 #endif
 
         case IOLINK_OD_HANDLER_ACCESS_LOCKS:
 #if IOLINK_FEATURE_ACCESS_LOCKS
-            return read_access_locks(ctx, subindex, out, cap);
+            return read_access_locks(ctx, subindex, out, cap, written);
 #else
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 #endif
 
         case IOLINK_OD_HANDLER_PROFILE:
-            return read_profile_characteristic(ctx, subindex, out, cap);
+            return read_profile_characteristic(ctx, subindex, out, cap, written);
 
         case IOLINK_OD_HANDLER_IDENT_STRING:
-            return read_identification_string(ctx, row, out, cap);
+            return read_identification_string(ctx, row, out, cap, written);
 
         case IOLINK_OD_HANDLER_ERROR_COUNT:
 #if IOLINK_FEATURE_ERROR_COUNT
-            return read_error_count(ctx, out, cap);
+            return read_error_count(ctx, out, cap, written);
 #else
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 #endif
 
         case IOLINK_OD_HANDLER_DEVICE_STATUS:
-            return read_device_status(ctx, out, cap);
+            return read_device_status(ctx, out, cap, written);
 
         case IOLINK_OD_HANDLER_DETAILED_STATUS:
 #if IOLINK_FEATURE_EVENTS
-            return read_detailed_device_status(ctx, subindex, out, cap);
+            return read_detailed_device_status(ctx, subindex, out, cap, written);
 #else
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 #endif
 
         case IOLINK_OD_HANDLER_PD_INPUT:
-            return read_process_data(ctx, true, out, cap);
+            return read_process_data(ctx, true, out, cap, written);
 
         case IOLINK_OD_HANDLER_PD_OUTPUT:
-            return read_process_data(ctx, false, out, cap);
+            return read_process_data(ctx, false, out, cap, written);
 
         case IOLINK_OD_HANDLER_ERROR_STATS:
 #if IOLINK_FEATURE_ERROR_COUNT
-            return read_error_stats(ctx, subindex, out, cap);
+            return read_error_stats(ctx, subindex, out, cap, written);
 #else
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
 #endif

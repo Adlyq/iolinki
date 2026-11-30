@@ -404,6 +404,9 @@ int iolink_device_get_od_ctx(const iolink_device_ctx_t* ctx, iolink_od_ctx_t* ou
  * 并在有同步副作用时（DeviceAccessLocks 的 DS 锁缓存、DataStorage 记录的
  * 刷新）执行与 ISDU 相同的更新，不能在数据 ISR 中调用。
  *
+ * 与 ISDU 的差别只在事务门控：DS 块上传/下载进行中的 `0x22` 保护的是主站
+ * 事务，只作用于 ISDU 请求；本地读取是应用侧访问，不受该门控影响。
+ *
  * 调用方不必先取得 OD 视图，也不必自行拼装上下文；内部使用设备唯一的
  * self 单元引用，不复制任何状态。
  *
@@ -416,7 +419,7 @@ int iolink_device_get_od_ctx(const iolink_device_ctx_t* ctx, iolink_od_ctx_t* ou
  * @return 成功时 `len` 为实际输出字节数。`IOLINK_RESULT_INVALID` 表示
  *         @p ctx 为 NULL、尚未成功初始化、@p out 为 NULL，或标准内建对象的
  *         完整值长超过 @p cap（不静默截断）；`IOLINK_RESULT_NOT_HANDLED`
- *         表示没有应用 OD 或该索引不在两张表里。RO/WO 方向、子索引与
+ *         表示该索引不在两张表里（没有应用 OD 时标准内建对象仍可读）。RO/WO 方向、子索引与
  *         长度/范围错误沿用共享值核心与 ISDU 的结果模型（0x23/0x12/0x11/0x33/0x30）。
  */
 iolink_result_t iolink_device_od_read(const iolink_device_ctx_t* ctx, uint16_t index,

@@ -953,8 +953,9 @@ iolink_result_t iolink_device_od_read(const iolink_device_ctx_t* ctx, uint16_t i
     if (!od_view_subindex_allowed(&view, subindex)) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
+    size_t written = 0U;
     const iolink_result_t result =
-        isdu_builtin_read(&ctx->dll.main.shared.b_isdu, view.row, subindex, out, cap);
+        isdu_builtin_read(&ctx->dll.main.shared.b_isdu, view.row, subindex, out, cap, &written);
     if (!iolink_result_succeeded(result)) {
         return result;
     }

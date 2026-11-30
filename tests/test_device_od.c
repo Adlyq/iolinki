@@ -41,6 +41,8 @@
 #include "iolinki/od.h"
 #include "iolinki/protocol.h"
 #include "dll_access.h"
+#include "isdu_internal.h"
+#include "od_internal.h"
 #include "test_helpers.h"
 #include "test_null.h"
 
@@ -547,6 +549,29 @@ static void test_builtin_index_parity_with_isdu(void** state)
     assert_int_equal(truncated.code, IOLINK_RESULT_INVALID);
 }
 
+#if IOLINK_FEATURE_DATA_STORAGE
+/* producer 合约：报告完整长度，只写入完整条目（ISDU 按写入量发布应答）。 */
+static void test_builtin_ds_list_logical_vs_written(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    uint8_t buf[8] = {0U};
+    size_t written = 0U;
+
+    reset_state();
+    assert_int_equal(init_device(&dev, NULL, &k_app_od), IOLINK_DEVICE_INIT_OK);
+
+    const od_table_row_t* row = od_table_find_row(IOLINK_IDX_DATA_STORAGE);
+    assert_non_null(row);
+    /* 两个 DS 成员：逻辑长度 3*2 + 2 = 8；cap=4 只放得下一个完整成员。 */
+    const iolink_result_t result =
+        isdu_builtin_read(test_dll_isdu(&dev.ctx), row, 5U, buf, 4U, &written);
+    assert_int_equal(result.code, 0);
+    assert_int_equal(result.len, 8U);
+    assert_int_equal(written, 3U);
+}
+#endif /* IOLINK_FEATURE_DATA_STORAGE */
+
 /* 方向检查先于子索引：同一请求在两条入口上得到同一错误码。 */
 static void test_builtin_error_order_matches_isdu(void** state)
 {
@@ -585,6 +610,13 @@ static void test_builtin_ds_read_reports_full_length(void** state)
         IOLINK_RESULT_INVALID);
     assert_int_equal(
         iolink_device_od_read(&dev.ctx, IOLINK_IDX_DATA_STORAGE, 0U, small, sizeof(small)).code,
+        IOLINK_RESULT_INVALID);
+    /* cap=12 恰好放下 sub0 的固定字段而不含列表：旧实现把它当作完整记录返回
+       成功，这条断言锁住的就是那次静默截断。 */
+    uint8_t fixed_only[12] = {0U};
+    assert_int_equal(
+        iolink_device_od_read(&dev.ctx, IOLINK_IDX_DATA_STORAGE, 0U, fixed_only, sizeof(fixed_only))
+            .code,
         IOLINK_RESULT_INVALID);
 
     /* 容量足够时与 ISDU 应答逐字节一致（含 Index_List 成员）。 */
@@ -1042,6 +1074,7 @@ int main(void)
         cmocka_unit_test(test_builtin_error_order_matches_isdu),
 #if IOLINK_FEATURE_DATA_STORAGE
         cmocka_unit_test(test_builtin_ds_read_reports_full_length),
+        cmocka_unit_test(test_builtin_ds_list_logical_vs_written),
 #endif
         cmocka_unit_test(test_failed_reinit_revokes_binding),
         cmocka_unit_test(test_scalar_be_and_length_errors),

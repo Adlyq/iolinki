@@ -26,8 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   master requests only; a local read is application-side access.
   A read is refused with `IOLINK_RESULT_INVALID` when the full value does not
   fit `cap` instead of being truncated — including the DS index list, which now
-  reports its logical length regardless of the destination capacity — and
-  standard objects stay readable on a device without an application table.
+  reports its logical length regardless of the destination capacity while the
+  ISDU response keeps publishing exactly the bytes written (never half an
+  entry) — and standard objects stay readable on a device without an
+  application table.
 - `iolink_od_find()` takes a `iolink_od_source_t*` out parameter that reports
   whether the entry came from the application table or the standard table.
   Callers no longer infer the source from `handler != IOLINK_OD_HANDLER_NONE`.

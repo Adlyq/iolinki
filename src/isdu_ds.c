@@ -245,16 +245,17 @@ static void isdu_serve_od_value(iolink_isdu_ctx_t* ctx, const iolink_od_entry_t*
 /** @brief 把内建 producer 的读结果发布为 ISDU 肯定应答。 */
 static void isdu_serve_builtin(iolink_isdu_ctx_t* ctx, const od_table_row_t* row)
 {
-    const iolink_result_t result =
-        isdu_builtin_read(ctx, row, ctx->header.subindex, ctx->response_buf, ctx->response_size);
+    size_t written = 0U;
+    const iolink_result_t result = isdu_builtin_read(
+        ctx, row, ctx->header.subindex, ctx->response_buf, ctx->response_size, &written);
 
     if (!iolink_result_succeeded(result)) {
         isdu_respond_result(ctx, result);
         return;
     }
-    /* producer 报告对象的完整值长；应答缓冲放不下时按缓冲容量截断，与标识
-       字符串/多元素数组在此容量下的既有行为一致。 */
-    ctx->response_len = (result.len > ctx->response_size) ? ctx->response_size : result.len;
+    /* 发布真正写进缓冲的字节数：容量不足时那是对象的前缀，DS 索引表则只含
+       完整条目——绝不为凑满长度补半个条目。 */
+    ctx->response_len = written;
     ctx->response_idx = 0U;
     ctx->state = ISDU_STATE_RESPONSE_READY;
 }

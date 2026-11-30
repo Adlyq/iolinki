@@ -795,14 +795,16 @@ DS 下载提交、DS 上传序列化与 DS 出厂复位走同一个共享值核�
 
 **设备级本地访问**：使用 `iolink_device_od_read(&ctx, index, subindex, out, cap)` 和
 `iolink_device_od_write(&ctx, index, subindex, data, len)`，返回 `iolink_result_t`。
-两者查表都经过与 `iolink_od_find()` 相同的单一解析点，但覆盖面有意不同：
+读取与 `iolink_od_find()` 共用同一个解析点（`od_find_view()`），写入只查应用表。
+两者的覆盖面有意不同：
 
 - **读**覆盖应用值**与**标准内建对象（标识字符串、`0x000C`、`0x0020`、`0x0024`、
   `0x0025`、过程数据、`0x0040`、Direct Parameter 页）。内建对象由 ISDU 引擎同一个
   producer 投影，因此字节与对象级错误码（`0x11`/`0x12`/`0x23`/`0x30`/`0x33`）与
   主站读取一致；主站事务门控（DS 块上传/下载进行中的 `0x22`）只作用于主站请求，
   本地读取不受其影响。完整值放不下 `cap` 时返回 `IOLINK_RESULT_INVALID`，绝不
-  返回截断值。没有应用 OD 时标准内建对象仍可读。
+  返回截断值（DS 记录与索引表都按逻辑长度判定）。没有应用 OD 时标准内建对象
+  仍可读。
 - **写**只覆盖应用值。标准可写对象（`0x0002` SystemCommand、`0x0003` DataStorage、
   `0x000C` DeviceAccessLocks、`0x0001` DirectParameters_2）是**服务**而不是值，
   经各自的服务入口调用，因此写内建索引返回 `NOT_HANDLED`。
