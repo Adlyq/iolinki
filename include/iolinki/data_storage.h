@@ -33,6 +33,8 @@ IOLINK_ASSUME_NONNULL_BEGIN
  * @{
  */
 
+#if IOLINK_FEATURE_DATA_STORAGE
+
 /*
  * 序列化的数据存储参数映像的最大大小（IOLINK_DS_IMAGE_MAX，默认值由
  * config.h 提供，此处不再重复定义）。
@@ -100,7 +102,6 @@ typedef struct iolink_ds_ctx
 #endif
 } iolink_ds_ctx_t;
 
-#if IOLINK_FEATURE_DATA_STORAGE
 /**
  * @brief 记录当前 DeviceAccessLocks，并收敛待发布的上传请求事件。
  *

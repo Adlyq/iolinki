@@ -39,8 +39,8 @@ source of "why did my build not behave as configured" reports.
 
 | Macro | Default | Trimmed to 0 |
 | --- | --- | --- |
-| `IOLINK_FEATURE_DATA_STORAGE` | 1 | `src/data_storage.c` body and the `ds` context field are removed; index `0x0003` and the DS SystemCommands answer `FUNC_NOTAVAIL`/`IDX_NOTAVAIL`. The `iolink_ds_*` symbols stay exported: the reduction is a **link-time contract** (negative link probes in `tools/check_profile_abi.sh`) |
-| `IOLINK_FEATURE_EVENTS` | 1 | `src/events.c` is replaced by inert stubs (no queue, no classification); `0x0025` DetailedDeviceStatus answers `IDX_NOTAVAIL`. Same link-time contract |
+| `IOLINK_FEATURE_DATA_STORAGE` | 1 | `src/data_storage.c` is compiled to an empty object, so the `iolink_ds_*` symbols do not exist; the `ds` context field and the DS public types and declarations (`iolink_ds_state_t`, `iolink_ds_flag_persist_fn`, `iolink_ds_ctx_t`, every `iolink_ds_*` prototype) are removed with the feature. Index `0x0003` and the DS SystemCommands answer `FUNC_NOTAVAIL`/`IDX_NOTAVAIL`. A caller that still uses the API fails to compile; a stale object or hand-written `extern` reference fails at link time with a missing symbol |
+| `IOLINK_FEATURE_EVENTS` | 1 | `src/events.c` is compiled to an empty object, so the event symbols do not exist (no queue, no classification) and the `events.h` declarations are removed; `0x0025` DetailedDeviceStatus answers `IDX_NOTAVAIL`. A caller that still uses the API fails to compile; a stale object or hand-written `extern` reference fails at link time with a missing symbol |
 | `IOLINK_FEATURE_VALIDATE` | 1 | Compiles the init-time OD self-check (`od_validate_app`); `IOLINK_DEVICE_INIT_ERR_OD` is only produced when enabled. A `.text`-only switch, no link-time contract |
 | `IOLINK_WORKSPACE_EMBEDDED` | 1 | 0 removes the embedded ISDU/DS scratch; the application must provide a workspace, otherwise initialisation returns `IOLINK_DEVICE_INIT_ERR_WORKSPACE` |
 | `IOLINK_ISR_RX_MODE` / `IOLINK_ISR_TX_MODE` | BYTE/BYTE | FRAME transports: different PHY vtable and ISR buffering |
