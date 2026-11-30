@@ -22,6 +22,7 @@
  */
 
 #include "iolinki/od.h"
+#include "iolinki/port.h"
 #include "iolinki/protocol.h"
 #include "od_internal.h"
 
@@ -129,7 +130,7 @@ bool od_table_at_row(size_t i, const od_table_row_t** out)
     return true;
 }
 
-const od_table_row_t* od_table_find_row(uint16_t index)
+IOLINK_NOINLINE const od_table_row_t* od_table_find_row(uint16_t index)
 {
     /* 内建表每个索引只有一行，且该行的 subindex 恒为 0：任何请求子索引都
      * 落到这一行，子索引上界由 od_subindex_allowed() 判定（与拆分前一致）。
