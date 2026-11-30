@@ -46,9 +46,72 @@ const iolink_od_codec_t* IOLINK_NULLABLE iolink_od_codec(uint8_t datatype)
     return &k_od_codecs[datatype];
 }
 
-size_t iolink_od_count(void)
+/**
+ * @brief 合并命名空间的唯一判据：视图解析回入口本身。
+ *
+ * 标准行比较 `row` 指针，应用表项比较 `app` 指针。优先级规则只在
+ * `od_find_view()` 里存在一份，枚举不另写判断。
+ */
+static bool od_view_is_self(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index,
+                            uint8_t subindex, const iolink_od_entry_t* IOLINK_NULLABLE app_entry,
+                            const od_table_row_t* IOLINK_NULLABLE row)
 {
-    return od_table_count();
+    od_entry_view_t view;
+
+    if (!od_find_view(app, index, subindex, &view)) {
+        return false;
+    }
+    if (app_entry != NULL) {
+        return view.app == app_entry;
+    }
+    return view.row == row;
+}
+
+/**
+ * @brief 遍历合并命名空间：返回入口总数，并可选取出第 @p wanted 个。
+ *
+ * 顺序固定：先标准表行序（subindex 传 0，标准行的 subindex 恒为 0），
+ * 再应用表表序。不保证按索引排序。
+ */
+static size_t od_namespace_walk(const iolink_od_app_t* IOLINK_NULLABLE app, size_t wanted,
+                                od_entry_view_t* IOLINK_NULLABLE out)
+{
+    size_t total = 0U;
+
+    for (size_t i = 0U; i < od_table_count(); i++) {
+        const od_table_row_t* row = NULL;
+        if (!od_table_at_row(i, &row)) {
+            continue;
+        }
+        if (!od_view_is_self(app, row->index, 0U, NULL, row)) {
+            continue;
+        }
+        if ((out != NULL) && (total == wanted)) {
+            out->app = NULL;
+            out->row = row;
+        }
+        total++;
+    }
+    if ((app == NULL) || (app->entries == NULL)) {
+        return total;
+    }
+    for (size_t i = 0U; i < app->count; i++) {
+        const iolink_od_entry_t* entry = &app->entries[i];
+        if (!od_view_is_self(app, entry->index, entry->subindex, entry, NULL)) {
+            continue;
+        }
+        if ((out != NULL) && (total == wanted)) {
+            out->app = entry;
+            out->row = NULL;
+        }
+        total++;
+    }
+    return total;
+}
+
+size_t iolink_od_count(const iolink_od_app_t* IOLINK_NULLABLE app)
+{
+    return od_namespace_walk(app, 0U, NULL);
 }
 
 uint8_t od_entry_access(const iolink_od_entry_t* entry)
@@ -80,13 +143,30 @@ uint8_t od_entry_access(const iolink_od_entry_t* entry)
     return access;
 }
 
-iolink_result_t iolink_od_at(size_t i, iolink_od_entry_t* out)
+iolink_result_t iolink_od_at(const iolink_od_app_t* IOLINK_NULLABLE app, size_t i,
+                             iolink_od_entry_t* out, iolink_od_source_t* IOLINK_NULLABLE source)
 {
+    od_entry_view_t view;
+
     if (out == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    if (!od_table_at(i, out)) {
+    if (i >= od_namespace_walk(app, i, &view)) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
+    }
+    if (view.app != NULL) {
+        *out = *view.app;
+        if (source != NULL) {
+            *source = IOLINK_OD_SOURCE_APP;
+        }
+        return iolink_result_ok(0U);
+    }
+    /* 枚举不是热路径：标准行在此按索引物化。 */
+    if (!od_table_find(view.row->index, 0U, out)) {
+        return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
+    }
+    if (source != NULL) {
+        *source = IOLINK_OD_SOURCE_STANDARD;
     }
     return iolink_result_ok(0U);
 }

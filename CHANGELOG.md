@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `iolink_device_od_write()` still writes application values only: writable
   built-in objects are services (SystemCommand, DataStorage,
   DeviceAccessLocks, DirectParameters_2) and stay on their service entries.
+- `iolink_od_count(app)` and `iolink_od_at(app, i, out, source)` enumerate the
+  same merged namespace: an entry is listed exactly when the lookup resolves
+  back to it, standard rows first, then application entries. `source` reports
+  the table, so listing devices no longer re-implements the index-ownership
+  rules. The previous standard-table-only signatures are removed.
 
 ### Changed (OD lookup returns a copy)
 - `iolink_od_find`, `iolink_od_at`, `iolink_od_ds_at` and

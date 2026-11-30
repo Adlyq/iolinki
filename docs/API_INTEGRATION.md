@@ -1473,8 +1473,8 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_decode()` | 把标量线上字节解码为原生值。 |
 | `include/iolinki/od.h` | `iolink_od_encode()` | 把标量原生值编码为线上字节（大端）。 |
 | `include/iolinki/od.h` | `iolink_od_default()` | 读取表项默认值的线上字节。 |
-| `include/iolinki/od.h` | `iolink_od_count()` | 协议栈标准 OD 表项数量。 |
-| `include/iolinki/od.h` | `iolink_od_at()` | 取第 i 个标准表项，物化到 out。 |
+| `include/iolinki/od.h` | `iolink_od_count()` | 合并命名空间（标准表 + 应用表）中实际生效的入口数。 |
+| `include/iolinki/od.h` | `iolink_od_at()` | 合并命名空间中第 i 个实际生效的入口。 |
 | `include/iolinki/od.h` | `iolink_od_find()` | 按索引查表项：先标准表，再应用表，命中的表项复制到 out。 |
 | `include/iolinki/od.h` | `iolink_od_find_app()` | 只在应用表中查找表项。 |
 | `include/iolinki/od.h` | `iolink_od_ds_count()` | 标准表中 storage 为 DS 的表项数量。 |

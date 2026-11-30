@@ -15,9 +15,11 @@
  * table, then runs the codec, default, read, write and restore paths on it.
  *
  * What the target asserts (in addition to the sanitizers):
- *  - a lookup either misses or returns an entry whose contents really belong to
- *    one of the two tables (`iolink_od_at()` / the application array);
- *  - `iolink_od_at()` fails exactly past the end of the standard table;
+ *  - a lookup either misses or returns an entry that is really in the merged
+ *    namespace enumerated by `iolink_od_at(app, ...)`;
+ *  - the enumeration is exact and closed under the lookup: `iolink_od_at()`
+ *    fails exactly past `iolink_od_count(app)`, and every enumerated entry
+ *    resolves back to itself with the same source;
  *  - codec and default output never exceed `IOLINK_OD_MAX_SIZE`;
  *  - the application storage is only touched through its declared width.
  *
@@ -116,34 +118,22 @@ static const iolink_od_entry_t k_bad_capacity_entry[] = {
 
 static const iolink_od_app_t k_app = {.entries = k_entries, .count = 3U};
 
-/** @brief Do the contents of @p entry match one of the standard table entries?
+/** @brief Is @p entry one of the effective entries of the merged namespace?
  *
- * A lookup no longer hands out a pointer into the built-in table: the result is
- * a copy owned by the caller, so address identity is meaningless here. The
- * built-in table has static storage duration, so its padding bytes are zero and
- * the byte-wise materialisation keeps them equal; comparing whole objects is
- * therefore exact.
+ * A lookup no longer hands out a pointer into a table: the result is a copy
+ * owned by the caller, so address identity is meaningless here. Both tables
+ * are materialised with zeroed padding, so comparing whole objects is exact.
  */
-static bool in_standard_table(const iolink_od_entry_t* entry)
+static bool in_namespace(const iolink_od_app_t* app, const iolink_od_entry_t* entry)
 {
-    const size_t count = iolink_od_count();
+    const size_t count = iolink_od_count(app);
     for (size_t i = 0U; i < count; i++) {
         iolink_od_entry_t candidate;
-        if (!iolink_result_succeeded(iolink_od_at(i, &candidate))) {
+        iolink_od_source_t source;
+        if (!iolink_result_succeeded(iolink_od_at(app, i, &candidate, &source))) {
             abort(); /* a numbered entry must be materialisable */
         }
         if (memcmp(&candidate, entry, sizeof(candidate)) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/** @brief Do the contents of @p entry match one of the application entries? */
-static bool in_app_table(const iolink_od_entry_t* entry)
-{
-    for (size_t i = 0U; i < k_app.count; i++) {
-        if (memcmp(&k_entries[i], entry, sizeof(k_entries[i])) == 0) {
             return true;
         }
     }
@@ -174,22 +164,42 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     }
     const uint8_t* value = data + 4U;
 
-    /* The standard table boundary is exact. */
-    const size_t std_count = iolink_od_count();
-    iolink_od_entry_t last_std;
-    if ((std_count > 0U) && !iolink_result_succeeded(iolink_od_at(std_count - 1U, &last_std))) {
+    /* The merged namespace boundary is exact, and the enumeration is closed
+     * under the lookup: every enumerated entry resolves back to itself with the
+     * same source. */
+    const size_t namespace_count = iolink_od_count(&k_app);
+    iolink_od_entry_t last;
+    if ((namespace_count > 0U) &&
+        !iolink_result_succeeded(iolink_od_at(&k_app, namespace_count - 1U, &last, NULL))) {
         abort();
     }
     iolink_od_entry_t past_end;
-    if (iolink_result_succeeded(iolink_od_at(std_count, &past_end))) {
+    if (iolink_result_succeeded(iolink_od_at(&k_app, namespace_count, &past_end, NULL))) {
         abort();
+    }
+    for (size_t i = 0U; i < namespace_count; i++) {
+        iolink_od_entry_t enumerated;
+        iolink_od_entry_t resolved;
+        iolink_od_source_t source;
+        iolink_od_source_t resolved_source;
+        if (!iolink_result_succeeded(iolink_od_at(&k_app, i, &enumerated, &source))) {
+            abort();
+        }
+        if (!iolink_result_succeeded(iolink_od_find(&k_app, enumerated.index, enumerated.subindex,
+                                                    &resolved, &resolved_source))) {
+            abort();
+        }
+        if ((memcmp(&enumerated, &resolved, sizeof(enumerated)) != 0) ||
+            (source != resolved_source)) {
+            abort();
+        }
     }
 
     iolink_od_entry_t found;
     const iolink_od_entry_t* entry = NULL;
     if (iolink_result_succeeded(iolink_od_find(&k_app, index, subindex, &found, NULL))) {
         entry = &found;
-        if (!in_standard_table(entry) && !in_app_table(entry)) {
+        if (!in_namespace(&k_app, entry)) {
             /* A lookup must never invent an entry. */
             abort();
         }

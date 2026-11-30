@@ -912,24 +912,8 @@ iolink_result_t iolink_od_encode(const iolink_od_entry_t* entry, uint32_t value,
  */
 iolink_result_t iolink_od_default(const iolink_od_entry_t* entry, uint8_t* out, size_t cap);
 
-/** @brief 协议栈标准 OD 表项数量。 */
-size_t iolink_od_count(void);
-
 /**
- * @brief 取第 @p i 个标准表项，物化到 @p out。
- *
- * 查表接口不返回内建表内的稳定指针：命中的表项在本调用里复制到调用方
- * 对象，调用方此后只使用自己的副本。
- *
- * @param i   表项序号，`0 <= i < iolink_od_count()`
- * @param out 接收表项的调用方对象；NULL 返回 `IOLINK_RESULT_INVALID`
- * @return 命中 `IOLINK_RESULT_OK`；@p i 越界 `IOLINK_RESULT_NOT_HANDLED`
- *         （此时不写 @p out）
- */
-iolink_result_t iolink_od_at(size_t i, iolink_od_entry_t* out);
-
-/**
- * @brief 表项来自哪张表（`iolink_od_find` 的来源出参）。
+ * @brief 表项来自哪张表（`iolink_od_find` / `iolink_od_at` 的来源出参）。
  *
  * 这是“索引归属”的唯一判定结果：调用方不必再用 `handler != NONE`
  * 反推标准表行，来源与查表结果来自同一次解析。
@@ -939,6 +923,40 @@ typedef enum
     IOLINK_OD_SOURCE_APP = 0,      /**< 应用对象字典（含标签数据与设备专用索引）。 */
     IOLINK_OD_SOURCE_STANDARD = 1, /**< 内建标准对象表。 */
 } iolink_od_source_t;
+
+/**
+ * @brief 合并命名空间（标准表 + 应用表）中实际生效的入口数。
+ *
+ * 与 @ref iolink_od_find 使用同一条归属规则：一个入口只被计一次。
+ * 见 @ref iolink_od_at 的枚举判据。
+ *
+ * @param app 应用对象字典；NULL 表示只有标准表。
+ */
+size_t iolink_od_count(const iolink_od_app_t* IOLINK_NULLABLE app);
+
+/**
+ * @brief 合并命名空间中第 @p i 个实际生效的入口。
+ *
+ * **枚举判据（唯一一条）**：一个入口出现在枚举里，当且仅当
+ * `od_find_view(app, entry.index, entry.subindex)` 解析回该入口本身
+ * （标准行比较 `row` 指针，应用表项比较 `app` 指针）。顺序固定：先按
+ * 标准表行序，再按应用表表序；不保证按索引排序。
+ *
+ * 因此合并命名空间与 @ref iolink_od_find 不会给出互相矛盾的归属：
+ * 被应用表覆盖的固定索引只有标准行，被应用表定义的设备专用索引只有应用
+ * 项，两处都出现不了“枚举到但查不到”的入口。标准行在此物化到 @p out
+ * （枚举不是热路径），应用表项以副本交出。
+ *
+ * @param app      应用对象字典；NULL 表示只有标准表。
+ * @param i        序号，`0 <= i < iolink_od_count(app)`。
+ * @param[out] out 接收表项（标准行在此物化）；NULL 返回
+ *                 `IOLINK_RESULT_INVALID`。
+ * @param[out] source 接收来源；NULL 表示调用方不关心。
+ * @return 命中 `IOLINK_RESULT_OK`；@p i 越界 `IOLINK_RESULT_NOT_HANDLED`
+ *         （此时不写 @p out，也不写 @p source）。
+ */
+iolink_result_t iolink_od_at(const iolink_od_app_t* IOLINK_NULLABLE app, size_t i,
+                             iolink_od_entry_t* out, iolink_od_source_t* IOLINK_NULLABLE source);
 
 /**
  * @brief 按索引查表项：先标准表，再应用表，命中的表项复制到 @p out。

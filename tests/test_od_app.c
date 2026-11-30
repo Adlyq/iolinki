@@ -337,16 +337,20 @@ static void test_od_codec_edges(void** state)
     /* 未知 datatype / 表尾索引。 */
     assert_null(iolink_od_codec((uint8_t) IOLINK_OD_DT_COUNT));
     assert_null(iolink_od_codec(0xFFU));
-    /* 内建标准表规模契约：新增内建项时同步更新此处。 */
-    assert_int_equal(iolink_od_count(), 21U);
+    /* 内建标准表规模契约：新增内建项时同步更新此处。NULL 应用表时合并
+       命名空间就是标准表。 */
+    assert_int_equal(iolink_od_count(NULL), 21U);
     iolink_od_entry_t entry;
-    assert_true(iolink_result_succeeded(iolink_od_at(0U, &entry)));
-    assert_true(iolink_result_succeeded(iolink_od_at(iolink_od_count() - 1U, &entry)));
+    assert_true(iolink_result_succeeded(iolink_od_at(NULL, 0U, &entry, NULL)));
+    assert_true(
+        iolink_result_succeeded(iolink_od_at(NULL, iolink_od_count(NULL) - 1U, &entry, NULL)));
     /* 越界不写 out，NULL out 是显式错误而不是静默成功。 */
     entry.index = 0xA5A5U;
-    assert_int_equal(iolink_od_at(iolink_od_count(), &entry).code, IOLINK_RESULT_NOT_HANDLED);
+    assert_int_equal(iolink_od_at(NULL, iolink_od_count(NULL), &entry, NULL).code,
+                     IOLINK_RESULT_NOT_HANDLED);
     assert_int_equal(entry.index, 0xA5A5U);
-    assert_int_equal(iolink_od_at(0U, TEST_NULL(iolink_od_entry_t*)).code, IOLINK_RESULT_INVALID);
+    assert_int_equal(iolink_od_at(NULL, 0U, TEST_NULL(iolink_od_entry_t*), NULL).code,
+                     IOLINK_RESULT_INVALID);
 
     /* decode：空参数、非标量、范围越界。 */
     assert_int_equal(iolink_od_decode(TEST_NULL(const iolink_od_entry_t*), buf, 1U, &value).code,
@@ -636,6 +640,136 @@ static void test_od_table_contract(void** state)
     assert_int_equal(iolink_od_default(&app_tag, buf, sizeof(buf)).len, 0);
     assert_int_equal(iolink_od_default(&k_single_entry[0], buf, sizeof(buf)).len, 2);
     assert_int_equal(buf[1], 0x2AU);
+}
+
+/* -------------------------------------------------------------------------
+ * 合并命名空间枚举：空应用表、设备专用索引、固定索引不被覆盖、find 一致
+ * ------------------------------------------------------------------------- */
+
+static uint16_t g_ns_device_value;
+static uint16_t g_ns_shadow_value;
+
+static const iolink_od_entry_t k_ns_device_entry[] = {
+    IOLINK_OD_STORAGE_SCALAR(0x0200U, &g_ns_device_value, IOLINK_OD_ACCESS_RW,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             "NsDeviceSpecific", NULL, NULL),
+};
+
+static const iolink_od_app_t k_ns_device_app = {.entries = k_ns_device_entry, .count = 1U};
+
+/* 与标准索引同号的固定索引应用项：规范固定索引不允许被应用表覆盖。
+ * 应用构造器拒绝标准索引，所以这一条裸构造。 */
+static const iolink_od_entry_t k_ns_shadow_entry[] = {
+    {.index = IOLINK_IDX_VENDOR_NAME,
+     .datatype = IOLINK_OD_DT_U16,
+     .access = IOLINK_OD_ACCESS_RO,
+     .write_semantics = IOLINK_OD_WRITE_VOLATILE,
+     .storage = IOLINK_OD_STORAGE_VOLATILE,
+     .handler = IOLINK_OD_HANDLER_NONE,
+     .backend = IOLINK_OD_BACKEND_STORAGE,
+     .u.storage = {.value = (uint8_t*) &g_ns_shadow_value, .str_len = NULL},
+     .range_max = 0xFFFFU,
+     .name = "NsShadowVendorName"},
+};
+
+static const iolink_od_app_t k_ns_shadow_app = {.entries = k_ns_shadow_entry, .count = 1U};
+
+/* 空应用表（NULL 与零初始化表等价）时枚举数等于标准表数，来源全是 STANDARD。 */
+static void test_od_namespace_empty_app(void** state)
+{
+    (void) state;
+    const iolink_od_app_t empty = {0};
+    const size_t standard = iolink_od_count(NULL);
+
+    assert_int_equal(standard, 21U);
+    assert_int_equal(iolink_od_count(&empty), standard);
+    for (size_t i = 0U; i < standard; i++) {
+        iolink_od_entry_t entry;
+        iolink_od_source_t source = IOLINK_OD_SOURCE_APP;
+        assert_true(iolink_result_succeeded(iolink_od_at(&empty, i, &entry, &source)));
+        assert_int_equal(source, IOLINK_OD_SOURCE_STANDARD);
+    }
+
+    /* 边界：越界不写 out、NULL out 是显式错误。 */
+    iolink_od_entry_t past_end;
+    past_end.index = 0xA5A5U;
+    assert_int_equal(iolink_od_at(NULL, standard, &past_end, NULL).code, IOLINK_RESULT_NOT_HANDLED);
+    assert_int_equal(past_end.index, 0xA5A5U);
+    assert_int_equal(iolink_od_at(NULL, 0U, TEST_NULL(iolink_od_entry_t*), NULL).code,
+                     IOLINK_RESULT_INVALID);
+}
+
+/* 设备专用索引只出现一次，来源是应用表。 */
+static void test_od_namespace_device_specific_index(void** state)
+{
+    (void) state;
+    const size_t total = iolink_od_count(&k_ns_device_app);
+    size_t hits = 0U;
+
+    assert_int_equal(total, iolink_od_count(NULL) + 1U);
+    for (size_t i = 0U; i < total; i++) {
+        iolink_od_entry_t entry;
+        iolink_od_source_t source = IOLINK_OD_SOURCE_STANDARD;
+        assert_true(iolink_result_succeeded(iolink_od_at(&k_ns_device_app, i, &entry, &source)));
+        if (entry.index == 0x0200U) {
+            hits++;
+            assert_int_equal(source, IOLINK_OD_SOURCE_APP);
+            assert_string_equal(entry.name, "NsDeviceSpecific");
+        }
+    }
+    assert_int_equal(hits, 1U);
+}
+
+/* 规范固定索引（0x0010）只有标准行，应用表同号项不出现在枚举里。 */
+static void test_od_namespace_fixed_index_not_overridden(void** state)
+{
+    (void) state;
+    const size_t total = iolink_od_count(&k_ns_shadow_app);
+    size_t vendor_hits = 0U;
+
+    /* 被遮蔽的应用项不占枚举位。 */
+    assert_int_equal(total, iolink_od_count(NULL));
+    for (size_t i = 0U; i < total; i++) {
+        iolink_od_entry_t entry;
+        iolink_od_source_t source = IOLINK_OD_SOURCE_APP;
+        assert_true(iolink_result_succeeded(iolink_od_at(&k_ns_shadow_app, i, &entry, &source)));
+        assert_true((entry.name == NULL) || (strcmp(entry.name, "NsShadowVendorName") != 0));
+        if (entry.index == IOLINK_IDX_VENDOR_NAME) {
+            vendor_hits++;
+            assert_int_equal(source, IOLINK_OD_SOURCE_STANDARD);
+            assert_string_equal(entry.name, "VendorName");
+        }
+    }
+    assert_int_equal(vendor_hits, 1U);
+}
+
+/* 枚举与 find 互相一致：每个入口都能解析回自身，来源也相同。 */
+static void assert_namespace_matches_find(const iolink_od_app_t* app)
+{
+    const size_t total = iolink_od_count(app);
+
+    for (size_t i = 0U; i < total; i++) {
+        iolink_od_entry_t entry;
+        iolink_od_entry_t found;
+        iolink_od_source_t source = IOLINK_OD_SOURCE_APP;
+        iolink_od_source_t found_source = IOLINK_OD_SOURCE_APP;
+
+        assert_true(iolink_result_succeeded(iolink_od_at(app, i, &entry, &source)));
+        assert_true(iolink_result_succeeded(
+            iolink_od_find(app, entry.index, entry.subindex, &found, &found_source)));
+        assert_memory_equal(&entry, &found, sizeof(entry));
+        assert_int_equal(source, found_source);
+    }
+}
+
+static void test_od_namespace_matches_find(void** state)
+{
+    (void) state;
+
+    assert_namespace_matches_find(NULL);
+    assert_namespace_matches_find(&k_ns_device_app);
+    assert_namespace_matches_find(&k_ns_shadow_app);
+    assert_namespace_matches_find(test_default_tag_od());
 }
 
 /* -------------------------------------------------------------------------
@@ -2038,6 +2172,12 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_switching_sensor, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_table_contract, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_codec_edges, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_namespace_empty_app, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_namespace_device_specific_index, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_namespace_fixed_index_not_overridden, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_namespace_matches_find, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_lookup_edges, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_value_layer_edges, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_value_layer_missing_self_ref, od_setup,
