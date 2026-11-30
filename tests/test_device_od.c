@@ -594,7 +594,7 @@ static void test_builtin_ds_read_reports_full_length(void** state)
     /* 主站块下载期间：ISDU 读被 0x22 拒绝，本地读取是应用侧访问，不受该门控。 */
     iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
     assert_non_null(ds);
-    const uint8_t saved_state = ds->state;
+    const iolink_ds_state_t saved_state = ds->state;
     ds->state = IOLINK_DS_STATE_DOWNLOADING;
     uint8_t response[8] = {0U};
     assert_int_equal(isdu_read(&dev.ctx, IOLINK_IDX_VENDOR_NAME, 0U, response, sizeof(response)),
