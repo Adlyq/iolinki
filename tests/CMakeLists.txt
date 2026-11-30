@@ -243,6 +243,15 @@ iolink_test(NAME test_plan_slots_overflow
     SOURCES test_plan_slots_overflow.c
     LIBS iolink_plan_slots_fixture
     CMOCKA NO_HELPERS)
+# Reply-plan structural minimum: 30 slots fit a Type-0 image, while Type-1/2
+# need 40 and must fail initialisation instead of truncating the table.
+add_library(iolink_plan_slots_min_fixture STATIC ${IOLINK_SOURCES})
+target_include_directories(iolink_plan_slots_min_fixture PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(iolink_plan_slots_min_fixture PUBLIC IOLINK_REPLY_PLAN_SLOTS=30)
+iolink_test(NAME test_plan_slots_minimum
+    SOURCES test_plan_slots_minimum.c
+    LIBS iolink_plan_slots_min_fixture
+    CMOCKA)
 # ISDU 双请求槽（发布字 / ack / 忙槽）的并发切点。
 iolink_test(NAME test_isdu_slots
     SOURCES test_isdu_slots.c
