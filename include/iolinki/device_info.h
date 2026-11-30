@@ -10,6 +10,7 @@
 #define IOLINK_DEVICE_INFO_H
 
 #include <stdint.h>
+#include "iolinki/config.h"
 #include "iolinki/types.h"
 
 IOLINK_ASSUME_NONNULL_BEGIN
@@ -80,7 +81,9 @@ typedef struct iolink_device_info_ctx
     const iolink_device_info_t* configured; /**< 静态配置的身份。 */
     iolink_device_info_t defaults; /**< 配置身份的运行时快照（标签/访问锁指向本上下文）。 */
     char application_tag[33];      /**< 运行时应用标签（32 字节 + NUL）。 */
-    uint16_t access_locks;         /**< 运行时设备访问锁值。 */
+#if IOLINK_FEATURE_ACCESS_LOCKS
+    uint16_t access_locks; /**< 运行时设备访问锁值（Index 0x000C）。 */
+#endif
 } iolink_device_info_ctx_t;
 
 /**
@@ -114,8 +117,13 @@ iolink_device_info_ctx_get(const iolink_device_info_ctx_t* ctx);
 int iolink_device_info_ctx_set_application_tag(iolink_device_info_ctx_t* ctx, const char* tag,
                                                uint8_t len);
 
+#if IOLINK_FEATURE_ACCESS_LOCKS
 /**
  * @brief 从上下文获取设备访问锁（Index 0x000C）。
+ *
+ * 0 档下索引 `0x000C` 不在表里，运行时锁状态没有主站可见的语义，因此本对
+ * 访问器与上下文里的字段一并消失。
+ *
  * @param ctx 设备信息上下文。
  * @return 16 位访问锁值。
  */
@@ -127,6 +135,7 @@ uint16_t iolink_device_info_ctx_get_access_locks(const iolink_device_info_ctx_t*
  * @param locks  16 位访问锁值。
  */
 void iolink_device_info_ctx_set_access_locks(iolink_device_info_ctx_t* ctx, uint16_t locks);
+#endif
 
 /** @} */ /* end of iolinki_device_info */
 

@@ -36,7 +36,9 @@ int iolink_device_info_ctx_init(iolink_device_info_ctx_t* ctx,
 
     ctx->configured = configured;
     ctx->defaults = *source;
+#if IOLINK_FEATURE_ACCESS_LOCKS
     ctx->access_locks = source->access_locks;
+#endif
 
     if (source->application_tag != NULL) {
         size_t len = strlen(source->application_tag);
@@ -51,7 +53,9 @@ int iolink_device_info_ctx_init(iolink_device_info_ctx_t* ctx,
     }
 
     ctx->defaults.application_tag = ctx->application_tag;
+#if IOLINK_FEATURE_ACCESS_LOCKS
     ctx->defaults.access_locks = ctx->access_locks;
+#endif
     return 0;
 }
 
@@ -80,6 +84,7 @@ int iolink_device_info_ctx_set_application_tag(iolink_device_info_ctx_t* ctx, co
     return 0;
 }
 
+#if IOLINK_FEATURE_ACCESS_LOCKS
 uint16_t iolink_device_info_ctx_get_access_locks(const iolink_device_info_ctx_t* ctx)
 {
     if (ctx == NULL) {
@@ -96,3 +101,4 @@ void iolink_device_info_ctx_set_access_locks(iolink_device_info_ctx_t* ctx, uint
     ctx->access_locks = locks;
     ctx->defaults.access_locks = locks;
 }
+#endif
