@@ -133,7 +133,8 @@ bool od_index_is_app_owned(uint16_t index)
 }
 
 iolink_result_t iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index,
-                               uint8_t subindex, iolink_od_entry_t* out)
+                               uint8_t subindex, iolink_od_entry_t* out,
+                               iolink_od_source_t* IOLINK_NULLABLE source)
 {
     const iolink_od_entry_t* entry;
 
@@ -148,12 +149,18 @@ iolink_result_t iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app, uint1
             if (!od_table_find(index, subindex, out)) {
                 return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
             }
+            if (source != NULL) {
+                *source = IOLINK_OD_SOURCE_STANDARD;
+            }
             return iolink_result_ok(0U);
         }
     }
     else {
         /* 规范固定索引不允许被应用表覆盖。 */
         if (od_table_find(index, subindex, out)) {
+            if (source != NULL) {
+                *source = IOLINK_OD_SOURCE_STANDARD;
+            }
             return iolink_result_ok(0U);
         }
         entry = iolink_od_find_app(app, index, subindex);
@@ -162,6 +169,9 @@ iolink_result_t iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app, uint1
         }
     }
     *out = *entry;
+    if (source != NULL) {
+        *source = IOLINK_OD_SOURCE_APP;
+    }
     return iolink_result_ok(0U);
 }
 

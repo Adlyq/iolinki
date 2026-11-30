@@ -688,9 +688,9 @@ static void test_app_ds_builtin_override_resolves_same_entry(void** state)
     const iolink_od_entry_t* app_entry = iolink_od_find_app(&app, IOLINK_IDX_ERROR_STATS, 0U);
 
     assert_true(
-        iolink_result_succeeded(iolink_od_find(NULL, IOLINK_IDX_ERROR_STATS, 0U, &builtin)));
+        iolink_result_succeeded(iolink_od_find(NULL, IOLINK_IDX_ERROR_STATS, 0U, &builtin, NULL)));
     assert_true(
-        iolink_result_succeeded(iolink_od_find(&app, IOLINK_IDX_ERROR_STATS, 0U, &resolved)));
+        iolink_result_succeeded(iolink_od_find(&app, IOLINK_IDX_ERROR_STATS, 0U, &resolved, NULL)));
 
     assert_int_equal(builtin.index, IOLINK_IDX_ERROR_STATS);
     assert_int_equal(builtin.handler, IOLINK_OD_HANDLER_ERROR_STATS);

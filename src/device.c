@@ -22,6 +22,7 @@
 #include "iolinki/internal/wiring.h"
 #include "dll_internal.h"
 #include "dll_isr_internal.h"
+#include "isdu_internal.h"
 #include "od_internal.h"
 #include "pump_schedule_internal.h"
 #include <string.h>
@@ -924,19 +925,42 @@ iolink_result_t iolink_device_od_read(const iolink_device_ctx_t* ctx, uint16_t i
                                       uint8_t subindex, uint8_t* out, size_t cap)
 {
     iolink_od_ctx_t od;
-    const int view = iolink_device_get_od_ctx(ctx, &od);
+    od_entry_view_t view;
+    const int status = iolink_device_get_od_ctx(ctx, &od);
 
-    if (view != 0) {
-        return iolink_result_error((int16_t) ((view == IOLINK_RESULT_NOT_HANDLED)
-                                                  ? IOLINK_RESULT_NOT_HANDLED
-                                                  : IOLINK_RESULT_INVALID));
+    if (status == IOLINK_RESULT_INVALID) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    const iolink_od_entry_t* entry = iolink_od_find_app(od.app, index, subindex);
-
-    if (entry == NULL) {
+    /* `IOLINK_RESULT_NOT_HANDLED` 表示设备没有应用表，而不是没有对象字典：
+     * 标准内建对象仍然可读，此时 `od` 已被清零，应用表视为空表。 */
+    if (!od_find_view((status == 0) ? od.app : NULL, index, subindex, &view)) {
         return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
     }
-    return iolink_od_read_value(&od, entry, subindex, out, cap);
+    if (view.app != NULL) {
+        return iolink_od_read_value(&od, view.app, subindex, out, cap);
+    }
+
+    /* 标准内建对象：方向与子索引检查与值核心同序、同错误码，取值走 ISDU
+     * 的同一个 producer，因此两条入口的字节与错误码不会分叉。 */
+    if (out == NULL) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+    if (!od_view_subindex_allowed(&view, subindex)) {
+        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
+    }
+    if ((od_view_access(&view) & IOLINK_OD_ACCESS_READ) == 0U) {
+        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+    }
+    const iolink_result_t result =
+        isdu_builtin_read(&ctx->dll.main.shared.b_isdu, view.row, subindex, out, cap);
+    if (!iolink_result_succeeded(result)) {
+        return result;
+    }
+    if ((size_t) result.len > cap) {
+        /* 完整值放不下：显式失败，不静默截断。 */
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+    return result;
 }
 
 iolink_result_t iolink_device_od_write(const iolink_device_ctx_t* ctx, uint16_t index,

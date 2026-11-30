@@ -668,7 +668,7 @@ static void test_device_get_od_ctx_reads_and_writes_through_hooks(void** state)
     assert_ptr_equal(*view.self_ref, (iolink_app_t * IOLINK_NULLABLE) & sentinel);
 
     iolink_od_entry_t entry;
-    assert_true(iolink_result_succeeded(iolink_od_find(&od, 0x0200U, 0U, &entry)));
+    assert_true(iolink_result_succeeded(iolink_od_find(&od, 0x0200U, 0U, &entry, NULL)));
 
     /* 真实读：默认值经表项编解码。 */
     uint8_t buf[2] = {0U};
@@ -825,7 +825,7 @@ static void test_device_null_instance_cell_is_legal(void** state)
     /* 同一情形下真实写入：钩子收到的是声明的 NULL 目标，而不是被丢弃的
      * self 或某个替代实例。 */
     iolink_od_entry_t entry;
-    assert_true(iolink_result_succeeded(iolink_od_find(&od, 0x0200U, 0U, &entry)));
+    assert_true(iolink_result_succeeded(iolink_od_find(&od, 0x0200U, 0U, &entry, NULL)));
     const uint8_t wire[2] = {0xABU, 0xCDU};
     g_od_validate_calls = 0U;
     g_od_change_calls = 0U;
@@ -966,8 +966,8 @@ static void test_device_two_instances_do_not_cross(void** state)
 
     iolink_od_entry_t entry_a;
     iolink_od_entry_t entry_b;
-    assert_true(iolink_result_succeeded(iolink_od_find(&od_a, 0x0210U, 0U, &entry_a)));
-    assert_true(iolink_result_succeeded(iolink_od_find(&od_b, 0x0211U, 0U, &entry_b)));
+    assert_true(iolink_result_succeeded(iolink_od_find(&od_a, 0x0210U, 0U, &entry_a, NULL)));
+    assert_true(iolink_result_succeeded(iolink_od_find(&od_b, 0x0211U, 0U, &entry_b, NULL)));
 
     /* 交替次序：A、B、A、B —— 任一次都不得读到对方的单元或值。 */
     assert_true(iolink_result_succeeded(iolink_od_read_value(&view_a, &entry_a, 0U, out_a, 2U)));

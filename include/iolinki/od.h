@@ -929,6 +929,18 @@ size_t iolink_od_count(void);
 iolink_result_t iolink_od_at(size_t i, iolink_od_entry_t* out);
 
 /**
+ * @brief 表项来自哪张表（`iolink_od_find` 的来源出参）。
+ *
+ * 这是“索引归属”的唯一判定结果：调用方不必再用 `handler != NONE`
+ * 反推标准表行，来源与查表结果来自同一次解析。
+ */
+typedef enum
+{
+    IOLINK_OD_SOURCE_APP = 0,      /**< 应用对象字典（含标签数据与设备专用索引）。 */
+    IOLINK_OD_SOURCE_STANDARD = 1, /**< 内建标准对象表。 */
+} iolink_od_source_t;
+
+/**
  * @brief 按索引查表项：先标准表，再应用表，命中的表项复制到 @p out。
  *
  * 标准对象的索引是规范固定值，不允许被应用表覆盖；应用参数使用
@@ -936,15 +948,21 @@ iolink_result_t iolink_od_at(size_t i, iolink_od_entry_t* out);
  * 应用项同样以副本交出；副本只描述表项本身，其中的值后端指针仍指向应用
  * 声明的存储。
  *
+ * 本函数同时是“索引归属”的唯一判定点：@p source 回报命中的表。调用方
+ * 不应再根据 `handler != IOLINK_OD_HANDLER_NONE` 或索引区间自行推断来源，
+ * 那些写法与这里的优先级规则会在标准索引上给出不同答案。
+ *
  * @param app      应用表（可为 NULL）
  * @param index    ISDU 索引
  * @param subindex ISDU 子索引（用于多元素对象的精确匹配）
  * @param out      接收表项的调用方对象；NULL 返回 `IOLINK_RESULT_INVALID`
+ * @param[out] source 接收来源；NULL 表示调用方不关心。失败时不写。
  * @return 命中 `IOLINK_RESULT_OK`；未知索引 `IOLINK_RESULT_NOT_HANDLED`
  *         （此时不写 @p out）
  */
 iolink_result_t iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index,
-                               uint8_t subindex, iolink_od_entry_t* out);
+                               uint8_t subindex, iolink_od_entry_t* out,
+                               iolink_od_source_t* IOLINK_NULLABLE source);
 
 /**
  * @brief 只在应用表中查找表项。

@@ -1385,8 +1385,8 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/device.h` | `iolink_device_get_events_ctx()` | 获取事件处理上下文。 |
 | `include/iolinki/device.h` | `iolink_device_get_ds_ctx()` | 获取数据存储上下文。 |
 | `include/iolinki/device.h` | `iolink_device_get_od_ctx()` | 取得完整的对象字典值访问视图。 |
-| `include/iolinki/device.h` | `iolink_device_od_read()` | 读取一个应用 OD 参数（设备级入口）。 |
-| `include/iolinki/device.h` | `iolink_device_od_write()` | 写入一个应用 OD 参数（设备级入口）。 |
+| `include/iolinki/device.h` | `iolink_device_od_read()` | 读取一个 OD 对象的值（设备级入口）。 |
+| `include/iolinki/device.h` | `iolink_device_od_write()` | 写入一个应用 OD 参数的值（设备级入口）。 |
 | `include/iolinki/device.h` | `iolink_device_get_state()` | 获取当前 DLL 状态。 |
 | `include/iolinki/device.h` | `iolink_device_master_lost()` | 主站是否已静默达到配置的周期数。 |
 | `include/iolinki/device.h` | `iolink_device_service_lag()` | 主泵被饿住了多少个 MasterCycle。 |

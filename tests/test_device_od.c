@@ -349,6 +349,17 @@ static int isdu_write(iolink_device_ctx_t* ctx, uint16_t index, uint8_t subindex
     return isdu_collect_response(isdu, response, response_size);
 }
 
+/* 同一设备上下文上的 ISDU 读应答，用于对照设备级读取的字节。 */
+static int isdu_read(iolink_device_ctx_t* ctx, uint16_t index, uint8_t subindex, uint8_t* response,
+                     size_t response_size)
+{
+    iolink_isdu_ctx_t* isdu = test_dll_isdu(ctx);
+
+    assert_int_equal(isdu_send_read_request(isdu, index, subindex), 1);
+    iolink_isdu_process(isdu);
+    return isdu_collect_response(isdu, response, response_size);
+}
+
 /* -------------------------------------------------------------------------
  * 门控：初始化前后、失败重初始化、无应用 OD、空表与内建索引
  * ------------------------------------------------------------------------- */
@@ -389,6 +400,9 @@ static void test_gates_missing_od(void** state)
     assert_int_equal(init_device(&dev, NULL, NULL), IOLINK_DEVICE_INIT_OK);
     assert_int_equal(iolink_device_od_read(&dev.ctx, APP_U16_IDX, 0U, buf, sizeof(buf)).code,
                      IOLINK_RESULT_NOT_HANDLED);
+    /* 没有应用表不等于没有对象字典：标准内建对象仍然可读。 */
+    assert_int_equal(iolink_device_od_read(&dev.ctx, IOLINK_IDX_DEVICE_STATUS, 0U, buf, 1U).code,
+                     0);
     assert_int_equal(iolink_device_od_write(&dev.ctx, APP_U16_IDX, 0U, wire, sizeof(wire)).code,
                      IOLINK_RESULT_NOT_HANDLED);
 }
@@ -407,25 +421,47 @@ static void test_gates_empty_table(void** state)
                      IOLINK_RESULT_NOT_HANDLED);
 }
 
-/* 有应用表：未命中、标准内建索引与输出参数/子索引边界都不落到内建表。 */
-static void test_gates_builtin_not_proxied(void** state)
+/* 设备级读取覆盖标准内建对象；写仍只限应用值，未知索引仍是 NOT_HANDLED。 */
+static void test_builtin_objects_via_device_entry(void** state)
 {
     (void) state;
     iolink_test_device_t dev;
-    uint8_t buf[4] = {0U};
+    uint8_t buf[8] = {0U};
+    uint8_t response[8] = {0U};
     const uint8_t wire[2] = {0x00U, 0x01U};
+    iolink_result_t result;
 
     reset_state();
     assert_int_equal(init_device(&dev, NULL, &k_app_od), IOLINK_DEVICE_INIT_OK);
+
+    /* 两张表都没有的索引：仍是 NOT_HANDLED。 */
     assert_int_equal(iolink_device_od_read(&dev.ctx, 0x00F0U, 0U, buf, sizeof(buf)).code,
                      IOLINK_RESULT_NOT_HANDLED);
-    assert_int_equal(
-        iolink_device_od_read(&dev.ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, buf, sizeof(buf)).code,
-        IOLINK_RESULT_NOT_HANDLED);
+
+    /* 0x000C DeviceAccessLocks：设备级读取成功，字节与 ISDU 读应答一致。 */
+    const int locks_len =
+        isdu_read(&dev.ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, response, sizeof(response));
+    assert_int_equal(locks_len, 2);
+    result = iolink_device_od_read(&dev.ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U, buf, sizeof(buf));
+    assert_int_equal(result.code, 0);
+    assert_int_equal(result.len, 2U);
+    assert_memory_equal(buf, response, 2U);
+
+    /* 0x0002 SystemCommand 是只写对象：读请求回 0x23。 */
     assert_int_equal(iolink_device_od_read(&dev.ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, buf, 1U).code,
-                     IOLINK_RESULT_NOT_HANDLED);
-    assert_int_equal(iolink_device_od_read(&dev.ctx, IOLINK_IDX_DEVICE_STATUS, 0U, buf, 1U).code,
-                     IOLINK_RESULT_NOT_HANDLED);
+                     IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+
+    /* 0x0024 DeviceStatus：设备级读取成功，字节与 ISDU 读应答一致。 */
+    (void) memset(response, 0, sizeof(response));
+    const int status_len =
+        isdu_read(&dev.ctx, IOLINK_IDX_DEVICE_STATUS, 0U, response, sizeof(response));
+    assert_int_equal(status_len, 1);
+    result = iolink_device_od_read(&dev.ctx, IOLINK_IDX_DEVICE_STATUS, 0U, buf, sizeof(buf));
+    assert_int_equal(result.code, 0);
+    assert_int_equal(result.len, 1U);
+    assert_memory_equal(buf, response, 1U);
+
+    /* 写仍只限应用值：标准可写对象是服务，不经过值写入。 */
     assert_int_equal(iolink_device_od_write(&dev.ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, wire, 1U).code,
                      IOLINK_RESULT_NOT_HANDLED);
 
@@ -436,6 +472,76 @@ static void test_gates_builtin_not_proxied(void** state)
                      IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     assert_int_equal(g_validate_calls, 0U);
     assert_int_equal(g_change_calls, 0U);
+}
+
+/* 标准内建对象的设备级读取必须与同索引的 ISDU 读应答逐字节一致：
+ * 两条入口共用 isdu_builtin_read()，这条断言就是“单一实现”的锚点。 */
+static void assert_builtin_parity(iolink_device_ctx_t* ctx, uint16_t index, uint8_t subindex)
+{
+    uint8_t isdu_buf[64] = {0U};
+    uint8_t dev_buf[64] = {0U};
+    const int isdu_len = isdu_read(ctx, index, subindex, isdu_buf, sizeof(isdu_buf));
+    const iolink_result_t result =
+        iolink_device_od_read(ctx, index, subindex, dev_buf, sizeof(dev_buf));
+
+    assert_true(isdu_len >= 0);
+    if ((isdu_len >= 2) && (isdu_buf[0] == 0x80U)) {
+        /* ISDU 否定应答（0x80 + ErrorCode）：设备级入口回报同一错误码。 */
+        assert_int_equal(result.code, (int16_t) isdu_buf[1]);
+        assert_int_equal(result.len, 0U);
+        return;
+    }
+    assert_int_equal(result.code, 0);
+    assert_int_equal(result.len, (uint16_t) isdu_len);
+    if (isdu_len > 0) {
+        assert_memory_equal(dev_buf, isdu_buf, (size_t) isdu_len);
+    }
+}
+
+static void test_builtin_index_parity_with_isdu(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+
+    reset_state();
+    assert_int_equal(init_device(&dev, NULL, &k_app_od), IOLINK_DEVICE_INIT_OK);
+
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_DIRECT_PARAMETERS_1, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_DIRECT_PARAMETERS_2, 0U);
+#if IOLINK_FEATURE_ACCESS_LOCKS
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_DEVICE_ACCESS_LOCKS, 0U);
+#endif
+    /* ProfileCharacteristic 在测试身份里为 0：两条入口同样回报 0x11。 */
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_PROFILE_CHARACTERISTIC, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_VENDOR_NAME, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_VENDOR_TEXT, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_PRODUCT_NAME, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_PRODUCT_ID, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_PRODUCT_TEXT, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_SERIAL_NUMBER, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_HARDWARE_REVISION, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_FIRMWARE_REVISION, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_PRODUCT_URI, 0U);
+#if IOLINK_FEATURE_ERROR_COUNT
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_ERROR_COUNT, 0U);
+#endif
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_DEVICE_STATUS, 0U);
+#if IOLINK_FEATURE_EVENTS
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_DETAILED_DEVICE_STATUS, 0U);
+#endif
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_PROCESS_DATA_INPUT, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_PROCESS_DATA_OUTPUT, 0U);
+#if IOLINK_FEATURE_ERROR_COUNT
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_ERROR_STATS, 0U);
+#endif
+    /* 只写对象：读请求在两条入口都是 0x23。 */
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U);
+
+    /* 完整值放不下时显式失败，不静默截断。 */
+    uint8_t small[2] = {0U};
+    const iolink_result_t truncated =
+        iolink_device_od_read(&dev.ctx, IOLINK_IDX_VENDOR_NAME, 0U, small, sizeof(small));
+    assert_int_equal(truncated.code, IOLINK_RESULT_INVALID);
 }
 
 static int failing_phy_init(iolink_app_t* IOLINK_NULLABLE self)
@@ -865,7 +971,8 @@ int main(void)
         cmocka_unit_test(test_gates_before_init),
         cmocka_unit_test(test_gates_missing_od),
         cmocka_unit_test(test_gates_empty_table),
-        cmocka_unit_test(test_gates_builtin_not_proxied),
+        cmocka_unit_test(test_builtin_objects_via_device_entry),
+        cmocka_unit_test(test_builtin_index_parity_with_isdu),
         cmocka_unit_test(test_failed_reinit_revokes_binding),
         cmocka_unit_test(test_scalar_be_and_length_errors),
         cmocka_unit_test(test_bool_and_bytes_bounds),

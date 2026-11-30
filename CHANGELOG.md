@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (one namespace for OD reads)
+- `iolink_device_od_read()` resolves through the same lookup as
+  `iolink_od_find()`: application entries keep the value path, and standard
+  built-in objects (identification strings, `0x000C`, `0x0020`, `0x0024`,
+  `0x0025`, process data, `0x0040`, Direct Parameter pages) are projected by
+  the producer the ISDU engine uses, so bytes and error codes cannot diverge.
+  A read is refused with `IOLINK_RESULT_INVALID` when the value does not fit
+  `cap` instead of being truncated, and standard objects stay readable on a
+  device without an application table.
+- `iolink_od_find()` takes a `iolink_od_source_t*` out parameter that reports
+  whether the entry came from the application table or the standard table.
+  Callers no longer infer the source from `handler != IOLINK_OD_HANDLER_NONE`.
+- `iolink_device_od_write()` still writes application values only: writable
+  built-in objects are services (SystemCommand, DataStorage,
+  DeviceAccessLocks, DirectParameters_2) and stay on their service entries.
+
 ### Changed (OD lookup returns a copy)
 - `iolink_od_find`, `iolink_od_at`, `iolink_od_ds_at` and
   `iolink_ds_param_entry` take the destination as an out parameter and return

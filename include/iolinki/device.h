@@ -393,32 +393,46 @@ iolink_ds_ctx_t* IOLINK_NULLABLE iolink_device_get_ds_ctx(iolink_device_ctx_t* c
 int iolink_device_get_od_ctx(const iolink_device_ctx_t* ctx, iolink_od_ctx_t* out);
 
 /**
- * @brief 读取一个应用 OD 参数（设备级入口）。
+ * @brief 读取一个 OD 对象的值（设备级入口）。
  *
- * 只查应用表，包含应用拥有的标签项；标准内建对象不在此代理，命中不了
- * 就返回 `IOLINK_RESULT_NOT_HANDLED`。线上格式与 ISDU 路径一致：标量为
- * IO-Link 大端字节序。
+ * 覆盖应用对象与标准内建对象，解析优先级与 ISDU 一致（唯一判定点是
+ * `od_find_view()`）：规范固定索引的标准表行优先，设备专用索引与
+ * 0x0018-0x001A 标签索引应用表优先。标准内建对象的字节由 ISDU 应答使用的
+ * 同一取值实现产生，因此两条入口逐字节一致；线上格式为 IO-Link 大端。
+ *
+ * 这是主上下文（非 ISR）接口：标准内建对象的投影会读取 DLL/事件/DS 状态，
+ * 并在有同步副作用时（DeviceAccessLocks 的 DS 锁缓存、DataStorage 记录的
+ * 刷新）执行与 ISDU 相同的更新，不能在数据 ISR 中调用。
  *
  * 调用方不必先取得 OD 视图，也不必自行拼装上下文；内部使用设备唯一的
  * self 单元引用，不复制任何状态。
  *
  * @param ctx      设备上下文。
  * @param index    ISDU 索引。
- * @param subindex ISDU 子索引；超出表项 `max_subindex` 时返回 0x12。
+ * @param subindex ISDU 子索引；超出表项 `max_subindex`（内建对象按其标准
+ *                 子索引范围）时返回 0x12。
  * @param[out] out 接收线上字节的缓冲区。
  * @param cap      @p out 的容量。
  * @return 成功时 `len` 为实际输出字节数。`IOLINK_RESULT_INVALID` 表示
- *         @p ctx 为 NULL 或尚未成功初始化；`IOLINK_RESULT_NOT_HANDLED`
- *         表示没有应用 OD 或该索引不在应用表里。RO/WO 方向、子索引与
- *         长度/范围错误沿用共享核心的结果模型（0x23/0x12/0x33/0x30）。
+ *         @p ctx 为 NULL、尚未成功初始化、@p out 为 NULL，或标准内建对象的
+ *         完整值长超过 @p cap（不静默截断）；`IOLINK_RESULT_NOT_HANDLED`
+ *         表示没有应用 OD 或该索引不在两张表里。RO/WO 方向、子索引与
+ *         长度/范围错误沿用共享值核心与 ISDU 的结果模型（0x23/0x12/0x11/0x33/0x30）。
  */
 iolink_result_t iolink_device_od_read(const iolink_device_ctx_t* ctx, uint16_t index,
                                       uint8_t subindex, uint8_t* out, size_t cap);
 
 /**
- * @brief 写入一个应用 OD 参数（设备级入口）。
+ * @brief 写入一个应用 OD 参数的值（设备级入口）。
  *
- * 与 @ref iolink_device_od_read 相同的表查找与结果契约。本地写直接更新
+ * 只写应用表项（含应用拥有的标签项），与 ISDU 值写入共用同一核心。标准
+ * 内建对象不在此代理：它们要么只读，要么可写但**是服务而不是值**——
+ * SystemCommand、DataStorage、DeviceAccessLocks 与 DirectParameters_2 由各自
+ * 的服务入口（ISDU 写请求或 `iolink_isdu_execute_system_command()`）执行，
+ * 带有长度/子索引/锁等协议规则，不能当成一次值写入。因此标准索引在这里
+ * 返回 `IOLINK_RESULT_NOT_HANDLED`，与“索引不存在”同一语义。
+ *
+ * 与 @ref iolink_device_od_read 相同的应用表查找与结果契约。本地写直接更新
  * 当前应用值，不因主站 Parameter 锁或 DS 块下载暂存状态被拒绝；方向、
  * `validate` 钩子与后端 `on_change` 照常执行。成功时 `len` 为 0，不把
  * 请求长度当作成功写返回长度。

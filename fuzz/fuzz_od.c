@@ -187,7 +187,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 
     iolink_od_entry_t found;
     const iolink_od_entry_t* entry = NULL;
-    if (iolink_result_succeeded(iolink_od_find(&k_app, index, subindex, &found))) {
+    if (iolink_result_succeeded(iolink_od_find(&k_app, index, subindex, &found, NULL))) {
         entry = &found;
         if (!in_standard_table(entry) && !in_app_table(entry)) {
             /* A lookup must never invent an entry. */
