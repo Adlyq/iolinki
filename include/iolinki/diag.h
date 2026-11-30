@@ -46,14 +46,16 @@ IOLINK_STATIC_ASSERT(IOLINK_EVENT_PENDING_MAX <= 64U,
 IOLINK_STATIC_ASSERT((3U * IOLINK_EVENT_PENDING_MAX) <= IOLINK_ISDU_BUFFER_SIZE,
                      "DetailedDeviceStatus must fit the ISDU response buffer");
 
-struct iolink_events_ctx;
-typedef struct iolink_events_ctx iolink_events_ctx_t;
-
 /**
  * @defgroup iolinki_diag 诊断注册表
  * @brief 诊断来源、条件缓存与派生视图。
  * @{
  */
+
+#if IOLINK_FEATURE_EVENTS
+
+struct iolink_events_ctx;
+typedef struct iolink_events_ctx iolink_events_ctx_t;
 
 /**
  * @brief 注册表来源编号（固定顺序，条件缓存按此索引）。
@@ -144,8 +146,6 @@ typedef struct
     uint16_t code;     /**< EventCode */
     uint8_t qualifier; /**< EventQualifier（A.6.4） */
 } iolink_diag_dds_entry_t;
-
-#if IOLINK_FEATURE_EVENTS
 
 /**
  * @brief 注册表条目数（Table D.1 覆盖范围）。

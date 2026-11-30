@@ -25,8 +25,10 @@ static void usage(const char* argv0)
     printf("Usage: %s --phy <tty|pty> [--profile full|config|pdout-only|minimal] [--nvm <path>]\n",
            argv0);
     printf("  The process reads control commands from stdin:\n");
+#if IOLINK_FEATURE_EVENTS
     printf("    event <code> <error|warning|notification>\n");
     printf("    clearevent <code>\n");
+#endif
     printf("    pdvalid <0|1>\n");
     printf("    localchange\n");
     printf("    powercycle\n");
@@ -37,6 +39,7 @@ static void usage(const char* argv0)
     printf("    quit\n");
 }
 
+#if IOLINK_FEATURE_EVENTS
 static int parse_event_type(const char* name, iolink_event_type_t* out)
 {
     if (strcmp(name, "error") == 0) {
@@ -53,6 +56,7 @@ static int parse_event_type(const char* name, iolink_event_type_t* out)
     }
     return -1;
 }
+#endif
 
 static const char* reset_reason_name(conformance_reset_reason_t reason)
 {
@@ -100,6 +104,7 @@ static void handle_command(conformance_device_t* app, const iolink_phy_api_t* ph
     if (strcmp(command, "quit") == 0) {
         *quit = true;
     }
+#if IOLINK_FEATURE_EVENTS
     else if ((strcmp(command, "event") == 0) && (fields >= 3)) {
         iolink_event_type_t type = IOLINK_EVENT_TYPE_WARNING;
         if (parse_event_type(arg2, &type) == 0) {
@@ -113,6 +118,7 @@ static void handle_command(conformance_device_t* app, const iolink_phy_api_t* ph
         const unsigned long code = strtoul(arg1, NULL, 0);
         printf("clearevent=%d\n", conformance_device_clear_event(app, (uint16_t) code));
     }
+#endif
     else if ((strcmp(command, "pdvalid") == 0) && (fields >= 2)) {
         conformance_device_set_pd_valid(app, arg1[0] != '0');
         printf("pdvalid=%s\n", arg1[0] != '0' ? "true" : "false");

@@ -39,6 +39,8 @@ IOLINK_STATIC_ASSERT(IOLINK_EVENT_PENDING_MAX > 0U, "IOLINK_EVENT_PENDING_MAX mu
  * @{
  */
 
+#if IOLINK_FEATURE_EVENTS
+
 /**
  * @brief 事件 MODE（A.6.4 / Figure A.24）
  *
@@ -113,24 +115,6 @@ typedef struct
     iolink_event_type_t type; /**< 严重级别 */
     iolink_event_mode_t mode; /**< 出现 / 消失 / 单次触发 */
 } iolink_event_t;
-
-/**
- * @brief 应用时钟：回调与实例单元引用成对出现。
- *
- * 设备层只创建一个实例（DLL 与事件引擎共用），因此时钟只绑定一次；独立使用
- * 事件引擎或 DLL 时由调用方提供。`time_us` 是必需回调，描述符缺失或回调为
- * NULL 会被初始化拒绝。
- *
- * `self_ref` 指向设备的唯一本体单元（`iolink_device_app_t::self`）。它只保存
- * 引用而不复制应用指针，因此时钟与其它模块看到同一个权威值。两级缺失：
- * `self_ref == NULL` 表示绑定缺失（初始化拒绝）；`*self_ref == NULL` 是声明
- * 允许的无实例值，回调收到 NULL。
- */
-typedef struct
-{
-    uint64_t (*time_us)(iolink_app_t* IOLINK_NULLABLE self);
-    iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE self_ref;
-} iolink_clock_t;
 
 /**
  * @brief 单个活动 Error/Warning EventCode 的生命周期跟踪。
@@ -221,7 +205,6 @@ struct iolink_events_ctx
  * @note 独立用户必须在此调用之后绑定 @c ctx->clock 与 @c ctx->log；
  *       iolink_device_init() 会把它们指向设备的共享实例。
  */
-#if IOLINK_FEATURE_EVENTS
 void iolink_events_init(iolink_events_ctx_t* ctx);
 
 /**

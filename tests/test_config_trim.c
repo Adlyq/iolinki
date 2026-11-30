@@ -70,8 +70,9 @@ static void test_capacity_overrides(void** state)
     assert_int_equal(sizeof(((iolink_isdu_ctx_t*) 0)->scratch.frame), 64U + 3U);
 #endif
 
-    iolink_events_ctx_t events;
-    assert_int_equal(sizeof(events.queue) / sizeof(iolink_event_t), 2U);
+    /* 事件引擎随开关消失，事件上下文不再存在；容量覆盖仍由配置宏承载，
+     * 并由 events.h 的编译期断言校验。 */
+    assert_int_equal(IOLINK_EVENT_QUEUE_SIZE, 2U);
 }
 
 int main(void)

@@ -94,9 +94,11 @@ void iolink_dll_reset_error_counters(iolink_dll_main_t* ctx);
  */
 void iolink_dll_reset_diagnostics(iolink_dll_main_t* ctx);
 
+#if IOLINK_FEATURE_EVENTS
 /** @brief 覆盖 A.6.4 事件窗口（初始化期）。 */
 void iolink_events_set_window(iolink_events_ctx_t* ctx, uint16_t min_appear_ms,
                               uint16_t min_repeat_ms);
+#endif
 
 #if IOLINK_FEATURE_DATA_STORAGE
 /** @brief 绑定 DS_UPLOAD_FLAG 持久化钩子（初始化期）。

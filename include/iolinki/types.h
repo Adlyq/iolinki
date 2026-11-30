@@ -9,6 +9,8 @@
 #ifndef IOLINK_TYPES_H
 #define IOLINK_TYPES_H
 
+#include <stdint.h>
+
 /**
  * @file types.h
  * @brief 公共接口共用的应用上下文声明。
@@ -90,5 +92,26 @@ typedef struct iolink_app iolink_app_t;
 #define IOLINK_ASSUME_NONNULL_BEGIN
 #define IOLINK_ASSUME_NONNULL_END
 #endif
+
+/**
+ * @brief 应用时钟：回调与实例单元引用成对出现。
+ *
+ * 设备层只创建一个实例（DLL 与事件引擎共用），因此时钟只绑定一次；独立使用
+ * 事件引擎或 DLL 时由调用方提供。`time_us` 是必需回调，描述符缺失或回调为
+ * NULL 会被初始化拒绝。
+ *
+ * 这是 DLL 与事件引擎共用的基础设施，因此**不随** `IOLINK_FEATURE_EVENTS`
+ * 消失；事件专属的类型仍在 `events.h` / `diag.h` 的特性守卫内。
+ *
+ * `self_ref` 指向设备的唯一本体单元（`iolink_device_app_t::self`）。它只保存
+ * 引用而不复制应用指针，因此时钟与其它模块看到同一个权威值。两级缺失：
+ * `self_ref == NULL` 表示绑定缺失（初始化拒绝）；`*self_ref == NULL` 是声明
+ * 允许的无实例值，回调收到 NULL。
+ */
+typedef struct
+{
+    uint64_t (*time_us)(iolink_app_t* IOLINK_NULLABLE self);
+    iolink_app_t* IOLINK_NULLABLE const * IOLINK_NULLABLE self_ref;
+} iolink_clock_t;
 
 #endif /* IOLINK_TYPES_H */

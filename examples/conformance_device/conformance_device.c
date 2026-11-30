@@ -248,20 +248,15 @@ void conformance_device_process(conformance_device_t* app)
     }
 }
 
+#if IOLINK_FEATURE_EVENTS
 int conformance_device_inject_event(conformance_device_t* app, uint16_t code,
                                     iolink_event_type_t type)
 {
     if (app == NULL) {
         return -1;
     }
-#if IOLINK_FEATURE_EVENTS
     iolink_event_trigger(iolink_device_get_events_ctx(&app->device), code, type);
     return 0;
-#else
-    (void) code;
-    (void) type;
-    return -1;
-#endif
 }
 
 int conformance_device_clear_event(conformance_device_t* app, uint16_t code)
@@ -269,14 +264,10 @@ int conformance_device_clear_event(conformance_device_t* app, uint16_t code)
     if (app == NULL) {
         return -1;
     }
-#if IOLINK_FEATURE_EVENTS
     iolink_event_clear(iolink_device_get_events_ctx(&app->device), code);
     return 0;
-#else
-    (void) code;
-    return -1;
-#endif
 }
+#endif
 
 void conformance_device_set_pd_valid(conformance_device_t* app, bool valid)
 {

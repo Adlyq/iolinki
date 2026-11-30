@@ -94,9 +94,11 @@ int conformance_device_power_cycle(conformance_device_t* app, const iolink_phy_a
 void conformance_device_close(const conformance_device_t* app);
 int conformance_device_tick(conformance_device_t* app, bool button);
 void conformance_device_process(conformance_device_t* app);
+#if IOLINK_FEATURE_EVENTS
 int conformance_device_inject_event(conformance_device_t* app, uint16_t code,
                                     iolink_event_type_t type);
 int conformance_device_clear_event(conformance_device_t* app, uint16_t code);
+#endif
 void conformance_device_set_pd_valid(conformance_device_t* app, bool valid);
 int conformance_device_local_change(conformance_device_t* app);
 int conformance_device_read_param(conformance_device_t* app, uint16_t index, uint8_t subindex,
