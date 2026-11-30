@@ -155,6 +155,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-candidate-package
+          retention-days: 3
           path: dist/*
           if-no-files-found: error
       - name: Archive test evidence even on failure
@@ -162,6 +163,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-host-test-evidence
+          retention-days: 3
           path: |
             test-results.xml
             test_output.log
@@ -214,6 +216,7 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: stm32g0-tiol112-gcc
+        retention-days: 3
         path: 'examples/stm32g0_tiol112/build/reference-device.elf
 
           examples/stm32g0_tiol112/build/reference-device.hex
@@ -251,5 +254,6 @@ jobs:
         if: always()
         with:
           name: labwired-g0-evidence
+          retention-days: 3
           path: labwired-g0.log
           if-no-files-found: error
