@@ -88,10 +88,17 @@ jobs:
           cd build
           lcov --capture --directory . --output-file coverage.info
           lcov --remove coverage.info '/usr/*' '*/tests/*' '*/examples/*' --output-file coverage.filtered.info --ignore-errors unused
-          lcov --list coverage.filtered.info > ../coverage_summary.txt || echo "Coverage: N/A" > ../coverage_summary.txt
+          lcov --list coverage.filtered.info > ../coverage_summary.txt || true
 
-          # Extract percentage for summary file (e.g. "lines......: 85.5%")
-          grep "lines......:" ../coverage_summary.txt | awk '{print $2}' > ../coverage_percent.txt || echo "N/A" > ../coverage_percent.txt
+          # Derive the line rate from the LCOV records. The `lcov --list` /
+          # --summary text formatting changes between lcov releases; the
+          # LF/LH record fields do not.
+          awk -F: '
+            /^LF:/ { lf += $2 }
+            /^LH:/ { lh += $2 }
+            END { if (lf > 0) printf "%.1f%%\n", 100 * lh / lf; else print "N/A" }
+          ' coverage.filtered.info > ../coverage_percent.txt
+          cat ../coverage_percent.txt
 
       - name: Generate Release Notes
         id: notes

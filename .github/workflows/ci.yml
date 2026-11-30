@@ -74,6 +74,7 @@ jobs:
           python3 tools/test_evidence_bundle.py
           python3 tools/test_bench_record.py
           python3 tools/test_bench_run.py
+          python3 tools/test_generate_release_notes.py
 
   # Release optimisations expose warnings that Debug (-O0) never emits
   # (e.g. -Wmaybe-uninitialized). Build and test at -O3 with -Werror.

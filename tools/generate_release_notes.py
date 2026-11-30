@@ -1,7 +1,21 @@
 #!/usr/bin/env python3
+import re
 import sys
 import subprocess
 import json
+
+# Release-notes coverage cell: a percentage as written by the CI coverage step,
+# or the literal placeholder. Anything else is replaced so a broken coverage
+# job cannot inject a malformed Markdown table cell.
+_COVERAGE_PATTERN = re.compile(r"^\d{1,3}(?:\.\d+)?%$")
+
+
+def parse_coverage(text):
+    """Normalise the coverage value for the release-notes table."""
+    value = (text or "").strip()
+    if not value or not _COVERAGE_PATTERN.match(value):
+        return "N/A"
+    return value
 
 
 def get_git_log(from_tag, to_tag):
@@ -65,20 +79,6 @@ def parse_test_results(build_dir):
         print(f"Error parsing tests: {e}")
         return 0, 0
     return 0, 0
-
-
-def get_coverage_summary(coverage_file):
-    """Parse lcov summary."""
-    try:
-        with open(coverage_file, "r") as f:
-            f.read()
-            # extract lines/functions coverage
-            # LCOV output usually has "lines......: 85.5% (123 of 145)" in stdout of --summary
-            # If reading info file, it's harder. Let's rely on lcov --summary output captured file
-            pass
-    except Exception:
-        return "N/A"
-    return "N/A"
 
 
 def generate_markdown(version, date, categories, test_stats, coverage_stats):
@@ -158,7 +158,7 @@ if __name__ == "__main__":
     cov_str = "N/A"
     try:
         with open(cov_file, "r") as f:
-            cov_str = f.read().strip()
+            cov_str = parse_coverage(f.read())
     except Exception:
         pass
 
