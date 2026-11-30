@@ -208,15 +208,6 @@ and silently drop behaviour.
 4. Add or extend a regression test in `tests/`.
 5. Record it in `CHANGELOG.md`, which is the only divergence record.
 
-### Sending a fix upstream
-
-Still possible and encouraged for self-contained spec corrections:
-
-- one behaviour per PR, based on upstream's current `develop` API;
-- include the spec table/clause and a test;
-- do not bundle the fork-private transport, storage backend, or example ports;
-- keep the local implementation independent of whether the PR is accepted.
-
 ## 7. Documents and their status
 
 | Document | Status |

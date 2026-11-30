@@ -1,6 +1,6 @@
 ---
 name: maintenance
-description: Use when maintaining the iolinki `own_dev` branch independently of upstream `w1ne/iolinki`, adopting or evaluating an upstream commit or patch, preparing a single-purpose PR back to upstream or when a task mentions rebasing, merging or syncing with `upstream/develop` (do not — re-implement instead).
+description: Use when maintaining the iolinki `own_dev` branch independently of upstream `w1ne/iolinki`, adopting or evaluating an upstream commit or patch, or when a task mentions rebasing, merging or syncing with `upstream/develop` (do not — re-implement instead).
 ---
 
 # Maintenance playbook (`own_dev`)
@@ -79,21 +79,7 @@ git branch --show-current                                    # expect own_dev or
    Prefer a test that fails before the change.
 
 6. **Document.** Record the spec-level behaviour change under `[Unreleased]`,
-   with the upstream PR link when one exists.
-
-## Sending a fix upstream
-
-Allowed and encouraged for self-contained spec corrections:
-
-- one behaviour per PR, branched from upstream's current `develop`;
-- reference the Table/clause and include a test;
-- do **not** include the ISR-only transport, the unified NVM storage backend,
-  the DS parameter-set accessors, examples, or docs that describe fork-private
-  design;
-- the local implementation must not depend on whether the PR is accepted.
-
-Record the PR link in `CHANGELOG.md`. Do not add a
-"rebase after it lands" step — nothing in this repo waits on upstream.
+   citing the spec table or clause.
 
 ## Verification
 
