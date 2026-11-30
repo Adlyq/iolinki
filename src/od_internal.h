@@ -81,6 +81,9 @@ typedef struct
  */
 size_t od_table_count(void);
 bool od_table_at(size_t i, iolink_od_entry_t* IOLINK_NONNULL out);
+/** @brief 把一行紧凑表器物化到调用方对象（枚举/查表共用）。 */
+void od_table_materialize(const od_table_row_t* IOLINK_NONNULL row,
+                          iolink_od_entry_t* IOLINK_NONNULL out);
 bool od_table_find(uint16_t index, uint8_t subindex, iolink_od_entry_t* IOLINK_NONNULL out);
 
 bool od_table_at_row(size_t i, const od_table_row_t * IOLINK_NONNULL * IOLINK_NONNULL out);

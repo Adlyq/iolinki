@@ -125,15 +125,29 @@ done
 # directions), so their contract is "the symbol is gone from the object". Each
 # case first proves the default build defines it: without that control a typo in
 # the symbol name makes both directions pass and the gate becomes decoration.
+# Entry: name|flags|source|symbol|mode. `def` (default) requires the symbol to
+# be defined by the default build, `undef` requires the default build to
+# reference it from another translation unit. The second form covers switches
+# whose code is a static producer that the optimiser inlines into the single
+# public entry: nothing local survives, but the dependency it pulls in does.
 COMPILED_OUT_CASES=(
-    "sio_off|-DIOLINK_FEATURE_SIO=0|src/dll_api.c|iolink_dll_set_sio_mode"
-    "access_locks_off|-DIOLINK_FEATURE_ACCESS_LOCKS=0|src/isdu_cmd.c|handle_access_locks"
-    "error_count_off|-DIOLINK_FEATURE_ERROR_COUNT=0|src/isdu_cmd.c|isdu_read_error_count"
-    "system_command_off|-DIOLINK_FEATURE_SYSTEM_COMMAND=0|src/isdu_cmd.c|isdu_system_reset"
+    "sio_off|-DIOLINK_FEATURE_SIO=0|src/dll_api.c|iolink_dll_set_sio_mode|def"
+    "access_locks_off|-DIOLINK_FEATURE_ACCESS_LOCKS=0|src/isdu_cmd.c|handle_access_locks|def"
+    "error_count_off|-DIOLINK_FEATURE_ERROR_COUNT=0|src/isdu_builtin.c|iolink_dll_get_stats|undef"
+    "system_command_off|-DIOLINK_FEATURE_SYSTEM_COMMAND=0|src/isdu_cmd.c|isdu_system_reset|def"
 )
 
 for entry in "${COMPILED_OUT_CASES[@]}"; do
-    IFS='|' read -r name cflags src symbol <<<"$entry"
+    IFS='|' read -r name cflags src symbol mode <<<"$entry"
+    case "$mode" in
+        def) nm_args=(--defined-only); nm_word="defined" ;;
+        undef) nm_args=(--undefined-only); nm_word="referenced" ;;
+        *)
+            echo "profile gate: FAIL ($name: unknown probe mode '$mode')" >&2
+            fail=1
+            continue
+            ;;
+    esac
     # nm without -g: the SystemCommand block only leaves static symbols behind,
     # so the probe has to see local symbols as well.
     if ! "$CC_BIN" "${CFLAGS_BASE[@]}" -c "$ROOT/$src" -o "$TMP/co_${name}_on.o" \
@@ -143,8 +157,8 @@ for entry in "${COMPILED_OUT_CASES[@]}"; do
         fail=1
         continue
     fi
-    if ! nm --defined-only "$TMP/co_${name}_on.o" 2>/dev/null | grep -q " $symbol\$"; then
-        echo "profile gate: FAIL ($name: '$symbol' is not defined by the default build)" >&2
+    if ! nm "${nm_args[@]}" "$TMP/co_${name}_on.o" 2>/dev/null | grep -q " $symbol\$"; then
+        echo "profile gate: FAIL ($name: '$symbol' is not $nm_word by the default build)" >&2
         fail=1
         continue
     fi
@@ -156,7 +170,7 @@ for entry in "${COMPILED_OUT_CASES[@]}"; do
         fail=1
         continue
     fi
-    if nm --defined-only "$TMP/co_${name}_off.o" 2>/dev/null | grep -q " $symbol\$"; then
+    if nm "${nm_args[@]}" "$TMP/co_${name}_off.o" 2>/dev/null | grep -q " $symbol\$"; then
         echo "profile gate: FAIL ($name: '$symbol' survived the switch)" >&2
         fail=1
         continue

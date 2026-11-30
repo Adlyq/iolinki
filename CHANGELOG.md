@@ -20,10 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `iolink_od_find()`: application entries keep the value path, and standard
   built-in objects (identification strings, `0x000C`, `0x0020`, `0x0024`,
   `0x0025`, process data, `0x0040`, Direct Parameter pages) are projected by
-  the producer the ISDU engine uses, so bytes and error codes cannot diverge.
-  A read is refused with `IOLINK_RESULT_INVALID` when the value does not fit
-  `cap` instead of being truncated, and standard objects stay readable on a
-  device without an application table.
+  the producer the ISDU engine uses, so the value bytes and the object-level
+  error codes (`0x11`/`0x12`/`0x23`) match the master response. The ISDU-only
+  admission gate for a DS block transfer in progress (`0x22`) keeps covering
+  master requests only; a local read is application-side access.
+  A read is refused with `IOLINK_RESULT_INVALID` when the full value does not
+  fit `cap` instead of being truncated — including the DS index list, which now
+  reports its logical length regardless of the destination capacity — and
+  standard objects stay readable on a device without an application table.
 - `iolink_od_find()` takes a `iolink_od_source_t*` out parameter that reports
   whether the entry came from the application table or the standard table.
   Callers no longer infer the source from `handler != IOLINK_OD_HANDLER_NONE`.

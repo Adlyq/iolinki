@@ -72,6 +72,7 @@ target_link_libraries(your_firmware PRIVATE iolinki::iolinki)
 ```text
 src/device.c src/dll.c src/dll_frame.c src/dll_sm.c src/dll_reply.c src/dll_api.c
 src/dll_isr.c src/dll_isr_rx.c src/isdu.c src/isdu_cmd.c src/isdu_ds.c
+src/isdu_builtin.c src/od_table.c
 src/events.c src/diag.c src/od.c src/data_storage.c src/device_info.c
 src/capability.c src/profile.c src/crc.c
 src/platform.c                    # 或你自己的临界区实现
@@ -794,9 +795,21 @@ DS 下载提交、DS 上传序列化与 DS 出厂复位走同一个共享值核�
 
 **设备级本地访问**：使用 `iolink_device_od_read(&ctx, index, subindex, out, cap)` 和
 `iolink_device_od_write(&ctx, index, subindex, data, len)`，返回 `iolink_result_t`。
-它们只查应用表（含应用标签），不代理标准内建项；无应用 OD、空表或未命中返回
-`IOLINK_RESULT_NOT_HANDLED`，初始化未成功或失败重初始化后返回 `IOLINK_RESULT_INVALID`。
-读成功时 `len` 为输出字节数，写成功时为 0。数据采用 IO-Link 线上格式，标量为大端。
+两者查表都经过与 `iolink_od_find()` 相同的单一解析点，但覆盖面有意不同：
+
+- **读**覆盖应用值**与**标准内建对象（标识字符串、`0x000C`、`0x0020`、`0x0024`、
+  `0x0025`、过程数据、`0x0040`、Direct Parameter 页）。内建对象由 ISDU 引擎同一个
+  producer 投影，因此字节与对象级错误码（`0x11`/`0x12`/`0x23`/`0x30`/`0x33`）与
+  主站读取一致；主站事务门控（DS 块上传/下载进行中的 `0x22`）只作用于主站请求，
+  本地读取不受其影响。完整值放不下 `cap` 时返回 `IOLINK_RESULT_INVALID`，绝不
+  返回截断值。没有应用 OD 时标准内建对象仍可读。
+- **写**只覆盖应用值。标准可写对象（`0x0002` SystemCommand、`0x0003` DataStorage、
+  `0x000C` DeviceAccessLocks、`0x0001` DirectParameters_2）是**服务**而不是值，
+  经各自的服务入口调用，因此写内建索引返回 `NOT_HANDLED`。
+
+两张表都未命中返回 `IOLINK_RESULT_NOT_HANDLED`，初始化未成功或失败重初始化后返回
+`IOLINK_RESULT_INVALID`。读成功时 `len` 为输出字节数，写成功时为 0。数据采用
+IO-Link 线上格式，标量为大端。
 本地写绕过主站 Parameter AccessLock 和块下载暂存，直接更新当前值，但仍执行方向、
 范围、validate 和写副作用；它不自动触发协议上传请求或 NVM 保存。
 调用方须在主上下文与主泵、DS 和其他本地操作串行化，不从 ISR 或 OD 回调重入。

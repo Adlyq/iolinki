@@ -262,11 +262,11 @@ static void isdu_serve_builtin(iolink_isdu_ctx_t* ctx, const od_table_row_t* row
 /**
  * @brief 索引服务入口：值走 OD 核心，标准内建对象的读走唯一 producer。
  *
- * 方向与子索引检查在 @ref isdu_entry_allowed 中先执行。`handler == NONE`
- * 的应用表项走 OD 值核心；其余都是标准行，读请求由
- * @ref isdu_builtin_read 统一投影，写请求仍交给各自的服务处理器——内建可写
- * 对象（SystemCommand、DataStorage、DeviceAccessLocks、DirectParameters_2）
- * 是服务而不是值，写逻辑不在 producer 里。
+ * 方向与子索引检查在 @ref isdu_entry_allowed 中先执行。来源由视图决定：
+ * 应用表项走 OD 值核心；标准行的读请求由 @ref isdu_builtin_read 统一投影，
+ * 写请求交给各自的服务处理器——内建可写对象（SystemCommand、DataStorage、
+ * DeviceAccessLocks、DirectParameters_2）是服务而不是值，写逻辑不在
+ * producer 里。`handler` 只用于在标准对象之间选择服务，不用于判断来源。
  */
 void isdu_serve_entry(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex)
 {
@@ -280,18 +280,13 @@ void isdu_serve_entry(iolink_isdu_ctx_t* ctx, uint16_t index, uint8_t subindex)
         return;
     }
 
-    const iolink_od_handler_t handler = od_view_handler(&view);
-
-    if (handler == IOLINK_OD_HANDLER_NONE) {
-        /* 标准行恒带内建 handler，走到值核心的只可能是应用表项；表被
-         * 破坏时（标准行缺 handler）显式报错，不解引用空指针。 */
-        if (view.app == NULL) {
-            isdu_respond_error(ctx, IOLINK_ISDU_ERROR_IDX_NOT_AVAIL);
-            return;
-        }
+    if (view.app != NULL) {
+        /* 应用表项（handler 恒为 NONE，由 OD 自检保证）：读写都走值核心。 */
         isdu_serve_od_value(ctx, view.app);
         return;
     }
+
+    const iolink_od_handler_t handler = od_view_handler(&view);
 
     if (ctx->header.type == IOLINK_ISDU_SERVICE_TYPE_WRITE) {
         /* 写是服务而不是值：仍走各自的服务处理器，不复制写逻辑。 */

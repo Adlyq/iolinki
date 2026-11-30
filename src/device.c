@@ -945,11 +945,13 @@ iolink_result_t iolink_device_od_read(const iolink_device_ctx_t* ctx, uint16_t i
     if (out == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    if (!od_view_subindex_allowed(&view, subindex)) {
-        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
-    }
+    /* 检查顺序与 isdu_entry_allowed() 一致（方向先于子索引）：同一请求在
+     * 两条入口上得到同一错误码。 */
     if ((od_view_access(&view) & IOLINK_OD_ACCESS_READ) == 0U) {
         return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+    }
+    if (!od_view_subindex_allowed(&view, subindex)) {
+        return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
     }
     const iolink_result_t result =
         isdu_builtin_read(&ctx->dll.main.shared.b_isdu, view.row, subindex, out, cap);

@@ -50,7 +50,8 @@ static void put_u8(uint8_t* out, size_t cap, size_t pos, uint8_t value)
     }
 }
 
-/** @brief 以大端序在 @p pos 处写 32 位值。 */
+#if IOLINK_FEATURE_ERROR_COUNT || IOLINK_FEATURE_DATA_STORAGE
+/** @brief 以大端序在 @p pos 处写 32 位值（DS 记录与错误统计共用）。 */
 static void put_u32_be(uint8_t* out, size_t cap, size_t pos, uint32_t value)
 {
     put_u8(out, cap, pos, (uint8_t) ((value >> 24) & 0xFFU));
@@ -58,6 +59,7 @@ static void put_u32_be(uint8_t* out, size_t cap, size_t pos, uint32_t value)
     put_u8(out, cap, pos + 2U, (uint8_t) ((value >> 8) & 0xFFU));
     put_u8(out, cap, pos + 3U, (uint8_t) (value & 0xFFU));
 }
+#endif /* IOLINK_FEATURE_ERROR_COUNT || IOLINK_FEATURE_DATA_STORAGE */
 
 /* -------------------------------------------------------------------------
  * Direct Parameter page 1：构建器是唯一实现（读路径与 ISR 快照共用）
@@ -173,29 +175,36 @@ static const char* isdu_identification_string(const iolink_device_info_t* info, 
 
 #if IOLINK_FEATURE_DATA_STORAGE
 
-/** @brief 把 DS 参数索引表追加到 @p buf（`[index(2) subindex(1)]*n + 0x0000`）。 */
-static size_t ds_append_index_list(iolink_ds_ctx_t* ds, uint8_t* buf, size_t cap, size_t pos)
+/**
+ * @brief 把 DS 参数索引表写入 @p buf，返回列表的**逻辑**终点。
+ *
+ * 长度按“全部成员 + 终止标记”计算，与 @p cap 无关：容量不足只限制实际写入
+ * 的字节，不缩短返回值。设备级读取据此在 `len > cap` 时显式失败，不会把截断
+ * 的列表当成完整值（ISDU 侧按应答缓冲容量截断，是协议层的既有语义）。
+ *
+ * @return 成功 true，@p total_out 为 `pos + 3n + 2`；索引表自身不一致返回
+ *         false（计数与访问器来自同一张表，出现即内部错误）。
+ */
+static bool ds_write_index_list(iolink_ds_ctx_t* ds, uint8_t* buf, size_t cap, size_t pos,
+                                size_t* total_out)
 {
     const size_t n = iolink_ds_param_count(ds);
     iolink_od_entry_t entry;
+
     for (size_t i = 0U; i < n; i++) {
         if (!iolink_result_succeeded(iolink_ds_param_entry(ds, i, &entry))) {
-            break;
+            return false;
         }
-        if ((pos + 3U) > cap) {
-            break;
-        }
-        put_u8(buf, cap, pos, (uint8_t) (entry.index >> 8));
-        put_u8(buf, cap, pos + 1U, (uint8_t) (entry.index & 0xFFU));
-        put_u8(buf, cap, pos + 2U, entry.subindex);
-        pos += 3U;
+        const size_t at = pos + (i * 3U);
+        put_u8(buf, cap, at, (uint8_t) (entry.index >> 8));
+        put_u8(buf, cap, at + 1U, (uint8_t) (entry.index & 0xFFU));
+        put_u8(buf, cap, at + 2U, entry.subindex);
     }
-    if ((pos + 2U) <= cap) {
-        put_u8(buf, cap, pos, 0x00U); /* 终止标记 */
-        put_u8(buf, cap, pos + 1U, 0x00U);
-        pos += 2U;
-    }
-    return pos;
+    const size_t end = pos + (n * 3U);
+    put_u8(buf, cap, end, 0x00U); /* 终止标记 */
+    put_u8(buf, cap, end + 1U, 0x00U);
+    *total_out = end + 2U;
+    return true;
 }
 
 /** @brief DS 读 subindex 0：拼接记录（或旧的整镜像）。 */
@@ -225,8 +234,11 @@ static iolink_result_t ds_read_record(const iolink_isdu_ctx_t* ctx, iolink_ds_ct
     pos += 4U;
     put_u32_be(out, cap, pos, iolink_ds_checksum(ds));
     pos += 4U;
-    pos = ds_append_index_list(ds, out, cap, pos);
-    return iolink_result_ok((uint16_t) pos);
+    size_t total = 0U;
+    if (!ds_write_index_list(ds, out, cap, pos, &total)) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+    return iolink_result_ok((uint16_t) total);
 }
 
 /** @brief DS 读 subindex 1-5。 */
@@ -257,8 +269,11 @@ static iolink_result_t ds_read_subindex(iolink_ds_ctx_t* ds, uint8_t sub, uint8_
             return iolink_result_ok(4U);
         case 5U: {
             /* Index_List（Table B.11）：[index(2) subindex(1)]*n + 0x0000。 */
-            const size_t pos = ds_append_index_list(ds, out, cap, 0U);
-            return iolink_result_ok((uint16_t) pos);
+            size_t total = 0U;
+            if (!ds_write_index_list(ds, out, cap, 0U, &total)) {
+                return iolink_result_error(IOLINK_RESULT_INVALID);
+            }
+            return iolink_result_ok((uint16_t) total);
         }
         default:
             return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_SUBINDEX_NOT_AVAIL);
@@ -377,6 +392,8 @@ static iolink_result_t read_device_status(const iolink_isdu_ctx_t* ctx, uint8_t*
 #if IOLINK_FEATURE_EVENTS
     put_u8(out, cap, 0U, iolink_diag_device_status(ctx->event_ctx));
 #else
+    /* 没有事件引擎时 DeviceStatus 恒为 0；参数只为保持单一签名。 */
+    (void) ctx;
     put_u8(out, cap, 0U, 0U);
 #endif
     return iolink_result_ok(1U);

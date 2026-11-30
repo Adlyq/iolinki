@@ -11,9 +11,10 @@
  * @brief 设备级应用 OD 入口（`iolink_device_od_read/_write`）的契约。
  *
  * 覆盖：
- *  - 门控：合法初始化前 / 失败重初始化撤销绑定返回 INVALID；无应用 OD、
- *    空表、未命中与应用表里没有的标准内建索引返回 NOT_HANDLED；
- *  - 路由：只查应用表（含应用拥有的标签项），不代理内建对象；
+ *  - 门控：合法初始化前 / 失败重初始化撤销绑定返回 INVALID；未命中与
+ *    空表返回 NOT_HANDLED；无应用 OD 时标准内建对象仍可读；
+ *  - 路由：读覆盖应用值（含标签项）与标准内建对象（与 ISDU 应答逐字节
+ *    一致），写只覆盖应用值，内建可写对象是服务；
  *  - 线上格式与长度：标量大端、精确线长、UNDRUN/OVRRUN、容量不足、范围、
  *    BOOL 值域、字节串协议上限与真实容量；
  *  - 方向：RO 写与 WO 读都拒绝且无副作用；
@@ -485,8 +486,10 @@ static void assert_builtin_parity(iolink_device_ctx_t* ctx, uint16_t index, uint
         iolink_device_od_read(ctx, index, subindex, dev_buf, sizeof(dev_buf));
 
     assert_true(isdu_len >= 0);
-    if ((isdu_len >= 2) && (isdu_buf[0] == 0x80U)) {
-        /* ISDU 否定应答（0x80 + ErrorCode）：设备级入口回报同一错误码。 */
+    if (test_dll_isdu(ctx)->response_negative) {
+        /* 否定应答由引擎的显式标志给出（不能用载荷首字节判断：合法的
+         * 请求数据也可能以 0x80 开头）。设备级入口回报同一错误码。 */
+        assert_true(isdu_len >= 2);
         assert_int_equal(result.code, (int16_t) isdu_buf[1]);
         assert_int_equal(result.len, 0U);
         return;
@@ -543,6 +546,69 @@ static void test_builtin_index_parity_with_isdu(void** state)
         iolink_device_od_read(&dev.ctx, IOLINK_IDX_VENDOR_NAME, 0U, small, sizeof(small));
     assert_int_equal(truncated.code, IOLINK_RESULT_INVALID);
 }
+
+/* 方向检查先于子索引：同一请求在两条入口上得到同一错误码。 */
+static void test_builtin_error_order_matches_isdu(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    uint8_t response[8] = {0U};
+    uint8_t buf[4] = {0U};
+
+    reset_state();
+    assert_int_equal(init_device(&dev, NULL, &k_app_od), IOLINK_DEVICE_INIT_OK);
+
+    /* SystemCommand 是只写对象：子索引越界也不能把 0x23 换成 0x12。 */
+    assert_int_equal(
+        iolink_device_od_read(&dev.ctx, IOLINK_IDX_SYSTEM_COMMAND, 1U, buf, sizeof(buf)).code,
+        IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+    assert_int_equal(isdu_read(&dev.ctx, IOLINK_IDX_SYSTEM_COMMAND, 1U, response, sizeof(response)),
+                     2);
+    assert_int_equal(response[0], 0x80U);
+    assert_int_equal(response[1], IOLINK_ISDU_ERROR_NOT_ACCESSIBLE);
+}
+
+#if IOLINK_FEATURE_DATA_STORAGE
+/* DS 读取按逻辑长度报告：缓冲放不下时设备级入口显式失败，不把截断值当成功。 */
+static void test_builtin_ds_read_reports_full_length(void** state)
+{
+    (void) state;
+    iolink_test_device_t dev;
+    uint8_t small[4] = {0U};
+
+    reset_state();
+    assert_int_equal(init_device(&dev, NULL, &k_app_od), IOLINK_DEVICE_INIT_OK);
+
+    /* sub5 = Index_List（至少一个成员 + 终止标记），sub0 = 12 字节固定字段 + 列表。 */
+    assert_int_equal(
+        iolink_device_od_read(&dev.ctx, IOLINK_IDX_DATA_STORAGE, 5U, small, sizeof(small)).code,
+        IOLINK_RESULT_INVALID);
+    assert_int_equal(
+        iolink_device_od_read(&dev.ctx, IOLINK_IDX_DATA_STORAGE, 0U, small, sizeof(small)).code,
+        IOLINK_RESULT_INVALID);
+
+    /* 容量足够时与 ISDU 应答逐字节一致（含 Index_List 成员）。 */
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_DATA_STORAGE, 0U);
+    assert_builtin_parity(&dev.ctx, IOLINK_IDX_DATA_STORAGE, 5U);
+
+    /* 主站块下载期间：ISDU 读被 0x22 拒绝，本地读取是应用侧访问，不受该门控。 */
+    iolink_ds_ctx_t* ds = iolink_device_get_ds_ctx(&dev.ctx);
+    assert_non_null(ds);
+    const uint8_t saved_state = ds->state;
+    ds->state = IOLINK_DS_STATE_DOWNLOADING;
+    uint8_t response[8] = {0U};
+    assert_int_equal(isdu_read(&dev.ctx, IOLINK_IDX_VENDOR_NAME, 0U, response, sizeof(response)),
+                     2);
+    assert_int_equal(response[1], IOLINK_ISDU_ERROR_SERVICE_NOT_AVAIL_DEV_CTRL);
+    uint8_t buf[16] = {0U};
+    const iolink_result_t local =
+        iolink_device_od_read(&dev.ctx, IOLINK_IDX_VENDOR_NAME, 0U, buf, sizeof(buf));
+    assert_int_equal(local.code, 0);
+    assert_int_equal(local.len, (uint16_t) strlen("iolinki"));
+    assert_memory_equal(buf, "iolinki", local.len);
+    ds->state = saved_state;
+}
+#endif /* IOLINK_FEATURE_DATA_STORAGE */
 
 static int failing_phy_init(iolink_app_t* IOLINK_NULLABLE self)
 {
@@ -973,6 +1039,10 @@ int main(void)
         cmocka_unit_test(test_gates_empty_table),
         cmocka_unit_test(test_builtin_objects_via_device_entry),
         cmocka_unit_test(test_builtin_index_parity_with_isdu),
+        cmocka_unit_test(test_builtin_error_order_matches_isdu),
+#if IOLINK_FEATURE_DATA_STORAGE
+        cmocka_unit_test(test_builtin_ds_read_reports_full_length),
+#endif
         cmocka_unit_test(test_failed_reinit_revokes_binding),
         cmocka_unit_test(test_scalar_be_and_length_errors),
         cmocka_unit_test(test_bool_and_bytes_bounds),

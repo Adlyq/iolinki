@@ -161,10 +161,8 @@ iolink_result_t iolink_od_at(const iolink_od_app_t* IOLINK_NULLABLE app, size_t 
         }
         return iolink_result_ok(0U);
     }
-    /* 枚举不是热路径：标准行在此按索引物化。 */
-    if (!od_table_find(view.row->index, 0U, out)) {
-        return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
-    }
+    /* 枚举不是热路径：标准行在此物化。 */
+    od_table_materialize(view.row, out);
     if (source != NULL) {
         *source = IOLINK_OD_SOURCE_STANDARD;
     }
@@ -216,41 +214,27 @@ iolink_result_t iolink_od_find(const iolink_od_app_t* IOLINK_NULLABLE app, uint1
                                uint8_t subindex, iolink_od_entry_t* out,
                                iolink_od_source_t* IOLINK_NULLABLE source)
 {
-    const iolink_od_entry_t* entry;
+    od_entry_view_t view;
 
     if (out == NULL) {
         return iolink_result_error(IOLINK_RESULT_INVALID);
     }
-    if (od_index_is_device_specific(index) || od_index_is_app_owned(index)) {
-        /* 设备专用索引由产品定义，标签数据也归应用：应用表优先，标准表里
-         * 同索引的内建厂商扩展（如 0x0040 错误统计）只作回落。 */
-        entry = iolink_od_find_app(app, index, subindex);
-        if (entry == NULL) {
-            if (!od_table_find(index, subindex, out)) {
-                return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
-            }
-            if (source != NULL) {
-                *source = IOLINK_OD_SOURCE_STANDARD;
-            }
-            return iolink_result_ok(0U);
+    /* 归属与优先级只在 od_find_view() 里判定一次；这里只负责把命中的来源
+     * 复制给调用方，不重复实现任何一条规则。 */
+    if (!od_find_view(app, index, subindex, &view)) {
+        return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
+    }
+    if (view.app != NULL) {
+        *out = *view.app;
+        if (source != NULL) {
+            *source = IOLINK_OD_SOURCE_APP;
         }
     }
     else {
-        /* 规范固定索引不允许被应用表覆盖。 */
-        if (od_table_find(index, subindex, out)) {
-            if (source != NULL) {
-                *source = IOLINK_OD_SOURCE_STANDARD;
-            }
-            return iolink_result_ok(0U);
+        od_table_materialize(view.row, out);
+        if (source != NULL) {
+            *source = IOLINK_OD_SOURCE_STANDARD;
         }
-        entry = iolink_od_find_app(app, index, subindex);
-        if (entry == NULL) {
-            return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
-        }
-    }
-    *out = *entry;
-    if (source != NULL) {
-        *source = IOLINK_OD_SOURCE_APP;
     }
     return iolink_result_ok(0U);
 }

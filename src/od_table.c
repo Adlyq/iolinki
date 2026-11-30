@@ -84,7 +84,7 @@ static const od_table_row_t k_od_rows[] = {
 };
 
 /** @brief 把紧凑行物化成完整表项（调用方持有对象）。 */
-static void od_row_materialize(const od_table_row_t* row, iolink_od_entry_t* out)
+void od_table_materialize(const od_table_row_t* row, iolink_od_entry_t* out)
 {
     /* 显式 memset：clang 会把聚合零初始化降成 __aeabi_memclr4，而
      * -nostdlib 的 size 探针只带 compiler-rt builtins，没有该符号。 */
@@ -116,7 +116,7 @@ bool od_table_at(size_t i, iolink_od_entry_t* out)
     if ((out == NULL) || (i >= od_table_count())) {
         return false;
     }
-    od_row_materialize(&k_od_rows[i], out);
+    od_table_materialize(&k_od_rows[i], out);
     return true;
 }
 
@@ -152,6 +152,6 @@ bool od_table_find(uint16_t index, uint8_t subindex, iolink_od_entry_t* out)
     if (row == NULL) {
         return false;
     }
-    od_row_materialize(row, out);
+    od_table_materialize(row, out);
     return true;
 }
