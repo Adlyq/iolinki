@@ -135,6 +135,8 @@ COMPILED_OUT_CASES=(
     "access_locks_off|-DIOLINK_FEATURE_ACCESS_LOCKS=0|src/isdu_cmd.c|handle_access_locks|def"
     "error_count_off|-DIOLINK_FEATURE_ERROR_COUNT=0|src/isdu_builtin.c|iolink_dll_get_stats|undef"
     "system_command_off|-DIOLINK_FEATURE_SYSTEM_COMMAND=0|src/isdu_cmd.c|isdu_system_reset|def"
+    "events_off|-DIOLINK_FEATURE_EVENTS=0|src/events.c|iolink_events_init|def"
+    "validate_off|-DIOLINK_FEATURE_VALIDATE=0|src/od_validate.c|od_validate_app|def"
 )
 
 for entry in "${COMPILED_OUT_CASES[@]}"; do
