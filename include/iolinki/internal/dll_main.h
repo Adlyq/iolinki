@@ -117,7 +117,7 @@ struct iolink_dll_main
 
     uint32_t min_cycle_time_us; /**< 最小周期时间，单位为微秒 */
 
-    bool enforce_timing; /**< 启用定时检查（t_ren / t_cycle） */
+    bool enforce_timing; /**< 启用 T_REN 看门狗、t_cycle 与 t_A 软件镜像的检查 */
 
     /* SIO 模式 */
     iolink_phy_mode_t phy_mode; /**< 当前工作模式（SDCI 与 SIO） */
@@ -150,7 +150,7 @@ struct iolink_dll_main
 
     uint32_t timing_errors; /**< 累计定时违规次数 */
 
-    uint32_t t_ren_violations; /**< t_ren 违规次数 */
+    uint32_t t_ren_violations; /**< T_REN 看门狗超时次数（不是 t_A） */
 
     uint32_t t_cycle_violations; /**< t_cycle 违规次数 */
 

@@ -268,7 +268,7 @@ typedef struct
     uint32_t timeout_errors;       /**< 累计超时数 */
     uint32_t framing_errors;       /**< 累计成帧错误数 */
     uint32_t timing_errors;        /**< 累计定时违规次数 */
-    uint32_t t_ren_violations;     /**< t_ren 违规次数 */
+    uint32_t t_ren_violations;     /**< T_REN 看门狗超时次数（Table 10 的唤醒接收使能，不是 t_A） */
     uint32_t t_cycle_violations;   /**< t_cycle 违规次数 */
     uint32_t t_byte_violations;    /**< 字节间定时违规次数 */
     uint32_t t_pd_violations;      /**< t_pd 违规次数 */
@@ -339,9 +339,9 @@ typedef enum
     IOLINK_TIMER_T_PD,            /**< t_PD：上电/PD 保护窗口 */
     IOLINK_TIMER_T_WU,            /**< T_WU：唤醒后首帧窗口 */
     IOLINK_TIMER_T_BYTE,          /**< t_byte：帧内字节间超时 */
-    IOLINK_TIMER_T_REN,           /**< t_REN：应答时间上限（边沿检查） */
+    IOLINK_TIMER_T_REN,           /**< T_REN：请求→应答完成看门狗（非规范 t_A） */
     IOLINK_TIMER_T_CYCLE,         /**< T_CYCLE：最小周期时间（边沿检查） */
-    IOLINK_TIMER_T_A,             /**< t_A：应答起始预算（PHY 定时器为准） */
+    IOLINK_TIMER_T_A,             /**< t_A：1..10 位时间的应答起始预算（PHY 定时器为准） */
     IOLINK_TIMER_COUNT            /**< 表项数量 */
 } iolink_timer_id_t;
 

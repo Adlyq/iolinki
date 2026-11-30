@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (timing terminology follows the specification)
+- `IOLINK_T_REN_US` and the per-frame T_REN window are documented as Table 10's
+  T_REN — the wake receive-enable delay, at most 500 us and independent of the
+  baudrate — used here as an implementation watchdog for
+  request-to-reply-completion. The response-start limit is A.3.5 `t_A`
+  (1..10 bit times), executed by the PHY Timer A; the library's software mirror
+  only arms and cancels it. No behaviour change: `t_ren_violations` keeps
+  counting watchdog expiries, and no software path counts `t_a` violations.
+  Semantics adopted from upstream `2a68788d`, `9c583c19` and `c98cf20f`; their
+  `phy->get_response_timing` API is not adopted because the PHY Timer A is the
+  single timing authority here.
+
 ### Changed (lookup and reply-plan defaults match the measured structures)
 - `src/od_table.c:od_table_find_row()` binary-searches the standard table
   instead of scanning it: the table is index-ascending (a regression test in

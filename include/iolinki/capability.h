@@ -90,7 +90,7 @@ typedef struct
     uint8_t compat_defaults;        /**< IOLINK_STACK_COMPAT_* 构建期默认 */
     uint16_t event_min_appear_ms;   /**< 事件最短出现间隔默认值 */
     uint16_t event_min_repeat_ms;   /**< 同一事件重复上报间隔默认值 */
-    uint8_t timing_enforce_default; /**< 1 = 默认强制 t_ren/t_cycle 检查 */
+    uint8_t timing_enforce_default; /**< 1 = 默认启用 T_REN 看门狗与 t_cycle 检查 */
     uint8_t reserved;               /**< 对齐填充，必须为 0 */
     uint32_t built;                 /**< IOLINK_CAPB_* 位掩码 */
 } iolink_build_caps_t;

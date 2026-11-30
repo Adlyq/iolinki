@@ -247,9 +247,12 @@ IOLINK_ASSUME_NONNULL_BEGIN
 #endif
 
 /**
- * @brief 应答时间上限（T_REN），单位微秒（Table 10，最大 500 us）。
+ * @brief 唤醒接收使能延迟上限（T_REN），单位微秒（Table 10，最大 500 us）。
  *
- * 与波特率无关。设为 0 表示关闭 t_REN 强制检查（不装载 T_REN 表项）。
+ * Table 10 的 T_REN 是设备唤醒后的接收使能延迟，与波特率无关。库把它用作
+ * “请求结束 → 应答发送完成”的实现看门狗；应答起始的规范量是 A.3.5 的 t_A
+ * （1..10 个位时间，由 PHY 的 Timer A 执行），不是本宏。设为 0 表示
+ * 不装载 T_REN 表项。
  */
 #ifndef IOLINK_T_REN_US
 #define IOLINK_T_REN_US 500U

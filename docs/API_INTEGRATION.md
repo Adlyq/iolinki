@@ -479,7 +479,7 @@ COM 切换，因此不接收上下文参数。
 | `timeout_errors` | `uint32_t` | 累计超时数 |
 | `framing_errors` | `uint32_t` | 累计成帧错误数 |
 | `timing_errors` | `uint32_t` | 累计定时违规次数 |
-| `t_ren_violations` | `uint32_t` | t_ren 违规次数 |
+| `t_ren_violations` | `uint32_t` | T_REN 看门狗超时次数（Table 10 的唤醒接收使能，不是 t_A） |
 | `t_cycle_violations` | `uint32_t` | t_cycle 违规次数 |
 | `t_byte_violations` | `uint32_t` | 字节间定时违规次数 |
 | `t_pd_violations` | `uint32_t` | t_pd 违规次数 |

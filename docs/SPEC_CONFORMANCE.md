@@ -146,7 +146,9 @@ document by case ID, test file or test function.
 | Block-parameter download buffering + atomic commit + ParamBreak rollback | PASS | `test_system_commands` |
 | ParamDownloadStore (0x05) → DS_UPLOAD_REQ (event + State_Property flag) | PASS | `test_system_commands` |
 | Back-to-box (0x83): restore delivery values + stop communication after 3 MasterCycles | PASS | `test_dll`, `test_system_commands` |
-| t_ren / t_cycle / t_pd / OPERATE supervision / T_DSIO / T_FBD | PASS | `test_timing` |
+| t_A (A.3.5, 1..10 bit times) | PHY Timer A enforces the window; the software mirror only arms and cancels, and is never counted | `test_timer_table` |
+| T_REN (Table 10, wake receive-enable <=500 us) | Request-to-reply-completion watchdog; not a t_A conformance verdict | `test_timing` (constant only) |
+| t_cycle / t_pd / OPERATE supervision / T_DSIO / T_FBD | PASS | `test_timing` |
 | Access Locks read/write, DS lock | PASS | `test_ident_indices`, `test_ds` |
 | Parameter lock (bit 0) enforcement | PASS | `test_parameter_lock_blocks_tag_write` |
 

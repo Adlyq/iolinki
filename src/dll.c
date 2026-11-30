@@ -159,11 +159,11 @@ static const iolink_timer_contract_t g_timer_contract[IOLINK_TIMER_COUNT] = {
     {"t_wu", "Table 47（T_WU 唤醒后首帧窗口）", IOLINK_TIMER_T_WU, IOLINK_TIMER_KIND_WINDOW, 0U},
     {"t_byte", "Table 47 (MaxUARTFrameTime) / A.3.3", IOLINK_TIMER_T_BYTE,
      IOLINK_TIMER_KIND_DEADLINE, 1U},
-    {"t_ren", "C6 / Table 10（t_REN 应答时间上限）", IOLINK_TIMER_T_REN, IOLINK_TIMER_KIND_WINDOW,
-     0U},
+    {"t_ren", "Table 10 T_REN（唤醒接收使能，≤500 µs）；此处为请求→应答完成看门狗",
+     IOLINK_TIMER_T_REN, IOLINK_TIMER_KIND_WINDOW, 0U},
     {"t_cycle", "C5 / Table 47（MinCycleTime）", IOLINK_TIMER_T_CYCLE, IOLINK_TIMER_KIND_WINDOW,
      0U},
-    {"t_a", "A.3.5 / Table 47（t_A = 10 位时间；PHY 定时器为权威）", IOLINK_TIMER_T_A,
+    {"t_a", "A.3.5（t_A = 1..10 位时间；PHY 定时器为权威）", IOLINK_TIMER_T_A,
      IOLINK_TIMER_KIND_WINDOW, 0U},
 };
 

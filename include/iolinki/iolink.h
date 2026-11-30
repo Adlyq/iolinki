@@ -193,7 +193,7 @@ static inline uint8_t iolink_mseq_operate_code(uint8_t m_seq_type, uint8_t od_wi
  */
 /** @brief 使用构建档位的默认值（`IOLINK_TIMING_ENFORCE_DEFAULT`）。 */
 #define IOLINK_STACK_TIMING_DEFAULT 0U
-/** @brief 强制检查 t_ren / t_cycle。 */
+/** @brief 强制检查 T_REN 看门狗与 t_cycle。 */
 #define IOLINK_STACK_TIMING_ENFORCE 1U
 /** @brief 仅测量并计数，不强制。 */
 #define IOLINK_STACK_TIMING_MEASURE 2U
