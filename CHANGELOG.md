@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (compile-out switches remove their public declarations)
+- `IOLINK_FEATURE_DATA_STORAGE=0` removes `iolink_ds_state_t`,
+  `iolink_ds_flag_persist_fn`, `iolink_ds_ctx_t` and every `iolink_ds_*`
+  declaration: `src/data_storage.c` compiles to an empty object, so the symbols
+  do not exist either; `iolink_ds_set_flag_persist()` is gated the same way.
+- `IOLINK_FEATURE_EVENTS=0` removes the public event types from
+  `events.h` / `diag.h` together with the `iolink_events_*` declarations. The
+  shared `iolink_clock_t` moves to `types.h` and stays visible: the DLL binds it
+  unconditionally.
+- `IOLINK_FEATURE_SYSTEM_COMMAND=0` drops the four `*_pending` reset flags and
+  the code that polls them (`device_dispatch_resets()`), so
+  `sizeof(iolink_isdu_ctx_t)` shrinks from 1472 to 1468 bytes.
+- `IOLINK_FEATURE_ACCESS_LOCKS=0` removes
+  `iolink_device_info_ctx_t::access_locks` and
+  `iolink_device_info_ctx_get_access_locks()` / `_set_access_locks()`. The
+  configured `iolink_device_info_t::access_locks` field stays, because
+  initialisation still rejects a non-zero delivery value.
+- `IOLINK_FEATURE_VALIDATE=0` compiles `src/od_validate.c` to an empty object
+  (`od_validate_app` does not exist); the `IOLINK_DEVICE_INIT_ERR_OD` constant
+  stays in the header.
+- `tools/check_profile_abi.sh` grows from 4 to 6 compile-out cases
+  (`events_off`, `validate_off` added); `docs/feature-trimming.md` is the
+  authoritative description of these switches.
+
 ### Fixed (PD/OD buffer caps are the spec limits)
 - `IOLINK_PD_IN_MAX_SIZE` and `IOLINK_PD_OUT_MAX_SIZE` were only checked
   against `uint8_t` (255), so `-DIOLINK_PD_IN_MAX_SIZE=64` together with
