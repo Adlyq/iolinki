@@ -776,6 +776,39 @@ static void test_dll_diagnosis_channel(void** state)
     assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
 }
 
+/* A.1.6：校验和不匹配的主站报文被丢弃；设备既不应答，也不改变 DL 模式。 */
+static void test_dll_corrupt_request_checksum_not_answered(void** state)
+{
+    (void) state;
+    iolink_stack_config_t config = {
+        .m_seq_type = IOLINK_M_SEQ_TYPE_0, .od_width = 1, .pd_in_len = 0, .pd_out_len = 0};
+    setup_mock_phy();
+    will_return(mock_phy_init, 0);
+    iolink_test_device_t dev;
+    iolink_test_device_init(&dev, &config, NULL);
+    move_type0_to_operate(&dev.ctx);
+
+    iolink_dll_stats_t before;
+    iolink_device_get_dll_stats(&dev.ctx, &before);
+
+    /* MC = READ | diagnosis channel | 地址 0；校验和只翻转一位。 */
+    uint8_t mc = (uint8_t) (IOLINK_MC_RW_MASK | IOLINK_MC_CHANNEL_DIAGNOSIS);
+    uint8_t frame[2] = {mc, 0x00U};
+    frame[1] = (uint8_t) (IOLINK_MSEQ_TYPE_0 | test_expected_checksum6(frame, 1));
+    frame[1] = (uint8_t) (frame[1] ^ 0x01U);
+    feed_frame_bytes(frame, sizeof(frame));
+    deliver_frame_to_main(&dev.ctx);
+
+    /* 丢弃帧意味着零发送：任何应答都会让本用例失败。 */
+    assert_no_tx();
+    assert_int_equal(iolink_device_get_state(&dev.ctx), IOLINK_DLL_STATE_OPERATE);
+
+    iolink_dll_stats_t after;
+    iolink_device_get_dll_stats(&dev.ctx, &after);
+    assert_int_equal(after.crc_errors, before.crc_errors + 1U);
+    assert_int_equal(after.framing_errors, before.framing_errors + 1U);
+}
+
 /* C4/7.3.8.2：应答 CKS 的 Event 位（bit 7）跟随事件标志，
    诊断读取返回 Table 58 中的 StatusCode。 */
 static void test_dll_event_flag_in_cks(void** state)
@@ -2109,6 +2142,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_dll_illegal_mseq_type, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_dll_isdu_channel_idle, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_dll_diagnosis_channel, test_setup, test_teardown),
+        cmocka_unit_test_setup_teardown(test_dll_corrupt_request_checksum_not_answered, test_setup,
+                                        test_teardown),
         cmocka_unit_test_setup_teardown(test_dll_event_flag_in_cks, test_setup, test_teardown),
         cmocka_unit_test_setup_teardown(test_dll_preoperate_type0_od_write_ignores_operate_widths,
                                         test_setup, test_teardown),
