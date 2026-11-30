@@ -31,3 +31,6 @@ Open-Source IO-Link Stack Business Case.md
 # Documentation
 docs/html/
 docs/latex/
+
+# Local agent memory: per-checkout state, not part of the source tree
+.opencode/memory/
