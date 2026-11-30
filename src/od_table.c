@@ -132,10 +132,24 @@ bool od_table_at_row(size_t i, const od_table_row_t** out)
 const od_table_row_t* od_table_find_row(uint16_t index)
 {
     /* 内建表每个索引只有一行，且该行的 subindex 恒为 0：任何请求子索引都
-     * 落到这一行，子索引上界由 od_subindex_allowed() 判定（与拆分前一致）。 */
-    for (size_t i = 0U; i < od_table_count(); i++) {
-        if (k_od_rows[i].index == index) {
-            return &k_od_rows[i];
+     * 落到这一行，子索引上界由 od_subindex_allowed() 判定（与拆分前一致）。
+     *
+     * 表按 index 严格升序（`tests/test_od_app.c` 有回归）；二分因此不需要
+     * 生成索引表，也不需要重排或兜底路径。 */
+    size_t lo = 0U;
+    size_t hi = od_table_count();
+
+    while (lo < hi) {
+        const size_t mid = lo + ((hi - lo) / 2U);
+        const uint16_t mid_index = k_od_rows[mid].index;
+        if (mid_index == index) {
+            return &k_od_rows[mid];
+        }
+        if (mid_index < index) {
+            lo = mid + 1U;
+        }
+        else {
+            hi = mid;
         }
     }
     return NULL;

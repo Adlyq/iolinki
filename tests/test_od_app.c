@@ -674,6 +674,24 @@ static const iolink_od_entry_t k_ns_shadow_entry[] = {
 
 static const iolink_od_app_t k_ns_shadow_app = {.entries = k_ns_shadow_entry, .count = 1U};
 
+/* 标准表必须按 index 严格升序：`od_table_find_row()` 的二分以此为前提。 */
+static void test_od_table_sorted(void** state)
+{
+    (void) state;
+    const size_t count = iolink_od_count(NULL);
+    uint16_t previous = 0U;
+
+    assert_true(count > 0U);
+    for (size_t i = 0U; i < count; i++) {
+        iolink_od_entry_t entry;
+        assert_true(iolink_result_succeeded(iolink_od_at(NULL, i, &entry, NULL)));
+        if (i > 0U) {
+            assert_true(entry.index > previous);
+        }
+        previous = entry.index;
+    }
+}
+
 /* 空应用表（NULL 与零初始化表等价）时枚举数等于标准表数，来源全是 STANDARD。 */
 static void test_od_namespace_empty_app(void** state)
 {
@@ -2172,6 +2190,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_switching_sensor, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_table_contract, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_codec_edges, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_table_sorted, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_namespace_empty_app, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_namespace_device_specific_index, od_setup,
                                         od_teardown),

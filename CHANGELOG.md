@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (lookup and reply-plan defaults match the measured structures)
+- `src/od_table.c:od_table_find_row()` binary-searches the standard table
+  instead of scanning it: the table is index-ascending (a regression test in
+  `tests/test_od_app.c` keeps it that way), so a hit or a miss costs
+  `log2(21)` comparisons instead of 21, at the price of ~50 B `.text` and no
+  `.rodata` table. The `iolink_od_at()` enumeration order is unchanged.
+
 ### Changed (compile-out switches remove their public declarations)
 - `IOLINK_FEATURE_DATA_STORAGE=0` removes `iolink_ds_state_t`,
   `iolink_ds_flag_persist_fn`, `iolink_ds_ctx_t` and every `iolink_ds_*`
