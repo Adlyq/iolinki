@@ -92,6 +92,18 @@ static void conformance_observe_reset(conformance_device_t* app, conformance_res
     }
 }
 
+/* 默认值入口：恢复示例设备的应用参数默认值，并记录这是一次复位事件。 */
+static iolink_result_t conformance_od_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) notify;
+    conformance_device_t* app = (conformance_device_t*) self;
+    if (app == NULL) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+    conformance_defaults(app);
+    return iolink_result_ok(0U);
+}
+
 static void conformance_reset_handler(iolink_app_t* IOLINK_NULLABLE self, iolink_reset_type_t type)
 {
     conformance_device_t* app = (conformance_device_t*) self;
@@ -159,6 +171,7 @@ int conformance_device_init(conformance_device_t* app, const conformance_profile
     app->config.stack = &profile->stack;
     app->config.device_info = profile->identity;
     conformance_od_init(&app->od);
+    app->od.defaults = conformance_od_defaults;
     app->config.od = &app->od;
 
     const int rc = iolink_device_init(&app->device, &app->config);

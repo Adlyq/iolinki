@@ -77,7 +77,6 @@ static const iolink_od_entry_t k_factory_fail_entries[] = {
      .u.storage = {.value = &g_factory_fail_value, .str_len = NULL},
      .range_min = 5U,
      .range_max = 10U,
-     .scalar_default = 1U,
      .name = "FailingDefault"},
     IOLINK_OD_HANDLER_BYTES(FACTORY_HANDLER_IDX, 0U, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS,
                             sizeof(g_factory_handler_value), "FactoryHandler", factory_handler_read,
@@ -830,12 +829,11 @@ static void test_factory_reset_discards_active_download(void** state)
     }
 }
 
-/** @brief 0x83 用的失败钩子：应用表复位不被接受。 */
-static iolink_result_t back_to_box_failing_hook(iolink_app_t* IOLINK_NULLABLE self,
-                                                const iolink_od_app_t* app)
+/** @brief 0x83 用的失败钩子：应用默认值写入不被接受。 */
+static iolink_result_t back_to_box_failing_hook(iolink_app_t* IOLINK_NULLABLE self, bool notify)
 {
     (void) self;
-    (void) app;
+    (void) notify;
     return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
 }
 
@@ -851,7 +849,7 @@ static void test_back_to_box_hook_failure_keeps_communication(void** state)
     (void) state;
     iolink_isdu_ctx_t ctx;
     iolink_dll_main_t dll;
-    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = back_to_box_failing_hook};
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .defaults = back_to_box_failing_hook};
     uint8_t resp[2] = {0U};
 
     (void) memset(&dll, 0, sizeof(dll));
@@ -859,7 +857,7 @@ static void test_back_to_box_hook_failure_keeps_communication(void** state)
 
     assert_int_equal(iolink_isdu_init(&ctx, &g_null_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
-    /* 本用例自己的表：它带一个会失败的 reset 钩子。 */
+    /* 本用例自己的表：它带一个会失败的 defaults 回调。 */
     ctx.od = &app;
     ctx.dll_ctx = &dll;
     ctx.event_ctx = test_events_ctx(&dll);

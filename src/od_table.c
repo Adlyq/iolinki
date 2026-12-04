@@ -17,8 +17,7 @@
  * 不需要知道表怎么存。
  *
  * 标量的 `range_max` 由 datatype 的原生上限推导（内建表的 5 个标量都用原生
- * 上限），`range_min`、`scalar_default`、`block_default`、`capacity` 恒为 0，
- * `subindex` 恒为 0。
+ * 上限），`range_min`、`capacity` 恒为 0，`subindex` 恒为 0。
  */
 
 #include "iolinki/od.h"

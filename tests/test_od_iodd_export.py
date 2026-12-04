@@ -89,9 +89,9 @@ class OdIoddExport(unittest.TestCase):
             self.assertEqual(table['datatype'], iodd['datatype'], msg)
             self.assertEqual(table['bitLength'], iodd['bitLength'], msg)
             self.assertEqual(table['accessRights'], iodd['accessRights'], msg)
-            expected_default = table.get('defaultValue')
-            expected_default = None if expected_default is None else str(expected_default)
-            self.assertEqual(expected_default, iodd['defaultValue'], msg)
+            # 默认值由应用整块提供，不再是表项元数据：IODD 不导出 defaultValue。
+            self.assertIsNone(table.get('defaultValue'), msg)
+            self.assertIsNone(iodd['defaultValue'], msg)
             self.assertEqual(table['lowerValue'], iodd['lowerValue'], msg)
             self.assertEqual(table['upperValue'], iodd['upperValue'], msg)
 
@@ -138,7 +138,7 @@ class OdIoddExport(unittest.TestCase):
     def test_duplicate_index_is_rejected(self):
         table = ('IOLINK_OD_STORAGE_SCALAR(%s, &g_value, IOLINK_OD_ACCESS_RW, '
                  'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, '
-                 '0U, 1U, 0U, "%s", NULL, NULL),\n')
+                 '0U, 1U, "%s", NULL, NULL),\n')
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'duplicate.c'
             path.write_text('#include "iolinki/od.h"\nstatic uint16_t g_value;\n'
@@ -228,7 +228,6 @@ def bare_scalar(**overrides):
         'u.storage': '{.value = (uint8_t *) &g_value}',
         'range_min': '0U',
         'range_max': '10U',
-        'scalar_default': '0U',
         'name': '"T"',
     }
     fields.update(overrides)
@@ -246,7 +245,6 @@ def bare_handler(**overrides):
         'u.handler': '{.read = stub_read, .write = stub_write}',
         'range_min': '0U',
         'range_max': '10U',
-        'scalar_default': '0U',
         'name': '"T"',
     }
     fields.update(overrides)
@@ -323,7 +321,7 @@ class OdIoddExtractionRules(unittest.TestCase):
                                               on_change='stub_change'))
         variable, = self.extract_entries(
             bare_scalar(write_semantics='IOLINK_OD_WRITE_TRIGGER', range_min='1U',
-                        range_max='1U', scalar_default='0U', on_change='stub_change'))
+                        range_max='1U', on_change='stub_change'))
         self.assertEqual(variable['accessRights'], 'rw')
         self.assertNotIn('defaultValue', variable)
 
@@ -335,7 +333,6 @@ class OdIoddExtractionRules(unittest.TestCase):
              'lower bound 10 exceeds upper bound 5'),
             (bare_scalar(datatype='IOLINK_OD_DT_BOOL', range_max='2U'),
              'upper bound 2 exceeds the BOOL maximum 1'),
-            (bare_scalar(range_max='10U', scalar_default='50U'), 'default value 50 outside'),
         )
         for entry, reason in cases:
             with self.subTest(reason=reason):
@@ -415,7 +412,7 @@ class OdIoddExtractionRules(unittest.TestCase):
                  '.access = IOLINK_OD_ACCESS_RW, .write_semantics = IOLINK_OD_WRITE_VOLATILE, '
                  '.storage = IOLINK_OD_STORAGE_VOLATILE, .backend = IOLINK_OD_BACKEND_STORAGE, '
                  '.u.storage = {.value = (uint8_t *) &g_value}, '
-                 '.block_default = (const uint8_t *) "decoy", .range_min = 0U, '
+                 '.range_min = 0U, '
                  '.range_max = 10U, .name = "Real"}')
         variables = self.extract_entries(
             bare_scalar(index='0x0100U', name='"xName" + 1'),
@@ -468,11 +465,11 @@ class OdIoddExtractionRules(unittest.TestCase):
             '#if defined(__OPTIMIZE__)\n'
             '    IOLINK_OD_STORAGE_BOOL(0x0100U, &g_flag, IOLINK_OD_ACCESS_RW,\n'
             '                           IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
-            '                           0U, 1U, 0U, "Optimized", NULL, NULL),\n'
+            '                           0U, 1U, "Optimized", NULL, NULL),\n'
             '#else\n'
             '    IOLINK_OD_STORAGE_SCALAR(0x0101U, &g_value, IOLINK_OD_ACCESS_RW,\n'
             '                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
-            '                             0U, 100U, 0U, "Plain", NULL, NULL),\n'
+            '                             0U, 100U, "Plain", NULL, NULL),\n'
             '#endif\n'
             '};\n')
         plain = self.extract_source(source, cflags=['-O0'])

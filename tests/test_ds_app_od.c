@@ -57,17 +57,21 @@ static iolink_od_app_t g_merged_od;
 /* 0x0180 属于 DS；0x0181 只是普通可写参数。值直接绑定应用变量。 */
 static const iolink_od_entry_t k_app_entries[] = {
     IOLINK_OD_STORAGE_SCALAR(APP_DS_IDX, &g_app_state.ds_value, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U,
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU,
                              "AppStoredParameter", NULL, NULL),
     IOLINK_OD_STORAGE_SCALAR(APP_VOLATILE_IDX, &g_app_state.volatile_value, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
                              "AppVolatileParameter", NULL, NULL),
 };
+
+/* 默认值入口：把本文件的应用参数恢复成初始值。 */
+static iolink_result_t app_values_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify);
 
 static void app_od_init(iolink_od_app_t* app)
 {
     app->entries = k_app_entries;
     app->count = sizeof(k_app_entries) / sizeof(k_app_entries[0]);
+    app->defaults = app_values_defaults;
 }
 
 static int ds_app_setup(void** state)
@@ -324,10 +328,10 @@ static uint16_t g_wo_ds_value;
  * 整个参数集，不代表主站对这些对象有对应方向的外部访问权。 */
 static const iolink_od_entry_t k_directional_entries[] = {
     IOLINK_OD_STORAGE_SCALAR(APP_RO_DS_IDX, &g_ro_ds_value, IOLINK_OD_ACCESS_RO,
-                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U,
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU,
                              "ReadOnlyStored", NULL, NULL),
     IOLINK_OD_STORAGE_SCALAR(APP_WO_DS_IDX, &g_wo_ds_value, IOLINK_OD_ACCESS_WO,
-                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U,
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU,
                              "WriteOnlyStored", NULL, NULL),
 };
 
@@ -357,7 +361,8 @@ static void test_app_ds_single_direction_internal_access(void** state)
 {
     (void) state;
     iolink_test_device_t dev;
-    iolink_od_app_t app = {.entries = k_directional_entries, .count = 2U};
+    iolink_od_app_t app = {
+        .entries = k_directional_entries, .count = 2U, .defaults = app_values_defaults};
     uint8_t resp[8] = {0U};
     uint8_t buf[8] = {0U};
 
@@ -421,7 +426,8 @@ static void test_app_ds_single_direction_factory_reset(void** state)
 {
     (void) state;
     iolink_test_device_t dev;
-    iolink_od_app_t app = {.entries = k_directional_entries, .count = 2U};
+    iolink_od_app_t app = {
+        .entries = k_directional_entries, .count = 2U, .defaults = app_values_defaults};
 
     g_ro_ds_value = 0x1234U;
     g_wo_ds_value = 0x5678U;
@@ -448,6 +454,17 @@ static void test_app_ds_single_direction_factory_reset(void** state)
 
 static uint8_t g_hook_block[8];
 static uint8_t g_hook_len;
+
+/* 旧行为由表项默认值承担；现在由这里整块恢复。 */
+static iolink_result_t app_values_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) self;
+    (void) notify;
+    g_ro_ds_value = 0U;
+    g_wo_ds_value = 0U;
+    g_hook_len = 0U;
+    return iolink_result_ok(0U);
+}
 static int g_hook_validate_calls;
 static int g_hook_change_calls;
 static uint8_t g_hook_last_len;
@@ -496,7 +513,7 @@ static void test_app_ds_internal_mode_keeps_hooks(void** state)
 {
     (void) state;
     iolink_test_device_t dev;
-    iolink_od_app_t app = {.entries = k_hook_entries, .count = 1U};
+    iolink_od_app_t app = {.entries = k_hook_entries, .count = 1U, .defaults = app_values_defaults};
     static const uint8_t seed[2] = {0x11U, 0x22U};
 
     g_hook_len = sizeof(seed);
@@ -526,12 +543,12 @@ static void test_app_ds_internal_mode_keeps_hooks(void** state)
     assert_int_equal(g_hook_len, 3U);
     assert_memory_equal(g_hook_block, &accepted[4], 3U);
 
-    /* 出厂复位：直接写默认空串，没有预校验阶段。 */
+    /* 出厂复位只调用应用默认值回调；库不再逐条写值，因此 validate 与
+     * on_change 都不触发，值由回调自己恢复。 */
     hook_counters_reset();
     assert_int_equal(iolink_ds_factory_reset(ds), 0);
-    assert_int_equal(g_hook_validate_calls, 1);
-    assert_int_equal(g_hook_change_calls, 1);
-    assert_int_equal(g_hook_last_len, 0U);
+    assert_int_equal(g_hook_validate_calls, 0);
+    assert_int_equal(g_hook_change_calls, 0);
     assert_int_equal(g_hook_len, 0U);
 }
 
@@ -541,7 +558,8 @@ static void test_app_ds_download_start_keeps_external_direction(void** state)
 {
     (void) state;
     iolink_test_device_t dev;
-    iolink_od_app_t app = {.entries = k_directional_entries, .count = 2U};
+    iolink_od_app_t app = {
+        .entries = k_directional_entries, .count = 2U, .defaults = app_values_defaults};
     uint8_t resp[8] = {0U};
     uint8_t buf[8] = {0U};
 
@@ -673,7 +691,7 @@ static void test_app_ds_serialize_rejects_capacity_overflow(void** state)
 static const iolink_od_entry_t k_override_entries[] = {
     IOLINK_OD_STORAGE_SCALAR(IOLINK_IDX_ERROR_STATS, &g_app_state.override_value,
                              IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U,
-                             0xFFFFU, 0U, "OverrideErrorStats", NULL, NULL),
+                             0xFFFFU, "OverrideErrorStats", NULL, NULL),
 };
 
 static void test_app_ds_builtin_override_resolves_same_entry(void** state)

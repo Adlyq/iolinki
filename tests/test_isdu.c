@@ -307,6 +307,15 @@ static void test_system_cmd_app_reset_raises_ds_upload_req(void** state)
     assert_int_equal(ev.code, IOLINK_EVENTCODE_DS_UPLOAD_REQUEST);
 }
 
+/* 0x82/0x83 的默认值入口：恢复成测试参数的初始值（旧行为由表项默认值承担）。 */
+static iolink_result_t reset_params_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) self;
+    (void) notify;
+    test_params_factory_reset(test_env_params(&g_test_env));
+    return iolink_result_ok(0U);
+}
+
 static void test_system_cmd_factory_restore(void** state)
 {
     IOLINK_CONFORMANCE_CASE("SDCI_TC_0155");
@@ -318,7 +327,9 @@ static void test_system_cmd_factory_restore(void** state)
     assert_int_equal(iolink_isdu_init(&ctx, &s_no_instance_cell), 0);
     test_isdu_bind_params(&ctx, &g_test_env);
     assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
+    iolink_od_app_t app = *test_params_od(test_env_params(&g_test_env));
+    app.defaults = reset_params_defaults;
+    iolink_ds_bind_sources(&ds, &app);
     ctx.ds_ctx = &ds;
 
     /* 先设置一个自定义应用标签 */

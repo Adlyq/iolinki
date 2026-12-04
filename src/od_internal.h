@@ -334,7 +334,6 @@ typedef enum
     OD_VALIDATE_ERR_BYTES_UNBOUNDED = -8, /**< 可写字节串未给长度上限。 */
     OD_VALIDATE_ERR_RO_HOOK = -9,         /**< 只读项带写钩子（永不触发）。 */
     OD_VALIDATE_ERR_RANGE = -10,          /**< range_min > range_max。 */
-    OD_VALIDATE_ERR_DEFAULT_RANGE = -11,  /**< 默认值越界。 */
     OD_VALIDATE_ERR_BACKEND = -12,        /**< backend 取值非法。 */
     OD_VALIDATE_ERR_STORAGE_NULL = -13,   /**< STORAGE 后端缺变量/长度指针。 */
     OD_VALIDATE_ERR_HANDLER_READ = -14,   /**< 可读 HANDLER 缺 read。 */

@@ -17,7 +17,7 @@
  * 本文件钉住三件事：
  *  - 登记之后立刻复位是不允许的（否则主站会读到半旧半新的参数集）；
  *  - 攒够周期之后确实执行了；
- *  - 执行时调用了应用 OD 的 `reset` 钩子。
+ *  - 执行时调用了应用 OD 的 `defaults` 回调（`notify = true`）。
  */
 
 #include <stdarg.h>
@@ -57,15 +57,7 @@ static uint64_t test_clock_us(iolink_app_t* IOLINK_NULLABLE self)
 }
 
 static unsigned g_reset_calls;
-
-static iolink_result_t app_reset_hook(iolink_app_t* IOLINK_NULLABLE self,
-                                      const iolink_od_app_t* app)
-{
-    (void) self;
-    (void) app;
-    g_reset_calls++;
-    return iolink_result_ok(0U);
-}
+static bool g_reset_notify;
 
 static uint8_t g_scalar;
 static uint8_t g_tag[8];
@@ -73,11 +65,22 @@ static uint8_t g_tag_len;
 static iolink_od_entry_t g_entries[2];
 static iolink_od_app_t g_od;
 
+/* 默认值只存在于应用侧：复位入口调用本回调，由它整块写回默认值。 */
+static iolink_result_t app_defaults_hook(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) self;
+    g_reset_calls++;
+    g_reset_notify = notify;
+    g_scalar = 7U;
+    g_tag_len = 0U;
+    return iolink_result_ok(0U);
+}
+
 /**
  * @brief 建一个有 DS 标量表项 + 复位钩子的设备。
  *
- * 标量带 `IOLINK_OD_STORAGE_DS`，因此库的 `iolink_ds_factory_reset()` 会把它
- * 写回 `scalar_default`；钩子则负责库不管的那部分（这里只用来断言被调用）。
+ * 标量带 `IOLINK_OD_STORAGE_DS`，默认值由应用的 `defaults` 回调整块写回；
+ * 这里只用来断言回调被调用一次且 `notify == true`。
  */
 static void init_device(iolink_device_ctx_t* dev, const iolink_device_app_t* app)
 {
@@ -95,19 +98,20 @@ static void init_device(iolink_device_ctx_t* dev, const iolink_device_app_t* app
     (void) memset(&config, 0, sizeof(config));
 
     g_now_us = 1000000U;
-    g_scalar = 0x5AU; /* 非默认值，复位后应回到 scalar_default */
+    g_scalar = 0x5AU; /* 非默认值，复位后应回到回调写入的默认值 */
     g_tag_len = 0U;
     g_reset_calls = 0U;
+    g_reset_notify = false;
 
     g_entries[0] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
         0x0040U, &g_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 1U,
-        200U, 7U, "VendorScalar", NULL, NULL);
+        200U, "VendorScalar", NULL, NULL);
     g_entries[1] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
         0x0041U, g_tag, sizeof(g_tag), &g_tag_len, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
         IOLINK_OD_STORAGE_VOLATILE, 8U, "VendorTag", NULL, NULL);
     g_od.entries = g_entries;
     g_od.count = 2U;
-    g_od.reset = app_reset_hook;
+    g_od.defaults = app_defaults_hook;
 
     stack.m_seq_type = IOLINK_M_SEQ_TYPE_2_V;
     stack.od_width = 1U;
@@ -168,8 +172,9 @@ static void test_request_executes_after_cycles(void** state)
     test_count_served_cycle(dll);
     (void) iolink_device_process(&dev);
 
-    assert_int_equal(g_scalar, 7U); /* 回到 scalar_default */
+    assert_int_equal(g_scalar, 7U); /* 回到回调写入的默认值 */
     assert_int_equal(g_reset_calls, 1U);
+    assert_true(g_reset_notify);
 }
 
 /** @brief 重复请求覆盖前一个动作，并为自己重新计时。 */

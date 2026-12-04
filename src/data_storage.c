@@ -412,55 +412,23 @@ int iolink_ds_factory_reset(iolink_ds_ctx_t* ctx)
      * DS_UPLOAD_FLAG）。 */
     (void) iolink_ds_abort(ctx);
 
-    iolink_od_ctx_t od;
-    od.app = ctx->od_app;
-    od.self_ref = ctx->self_ref;
-
-    /* 复位 DS 集合：它是主站可备份/恢复的参数集，也是库当前唯一持有的
-       集合标记。纯应用持久化参数由应用自行复位。 */
-    /* `block_default` 可以为 NULL（无显式默认值）；空串复位需要一个有效指针。 */
-    static const uint8_t k_empty_default = 0U;
-    const size_t count = ds_entry_count(ctx, IOLINK_OD_STORAGE_DS);
+    /* 恢复出厂/交付状态 = 把运行期参数集恢复成**应用默认值**，随后按同一
+     * 路径重建大小与校验和。默认值只有应用知道（`defaults` 整块写入），库
+     * 不再逐项读表项里的初始值；DS 集合的成员也由同一回调覆盖——复位语义
+     * 本就如此。这与"主站备份恢复"（`iolink_ds_apply_image()`，把主站镜像
+     * 逐条写回）是两件事。
+     *
+     * 没有应用表（`od_app == NULL`）时没有可复位的默认值，与拆分前一致地
+     * 直接成功。 */
     int first_error = 0;
-    for (size_t i = 0U; i < count; i++) {
-        const iolink_od_entry_t* const entry = ds_entry_ptr(ctx, i, IOLINK_OD_STORAGE_DS);
-        if (entry == NULL) {
-            break;
-        }
-        if ((entry->handler != (uint8_t) IOLINK_OD_HANDLER_NONE) ||
-            (entry->backend != (uint8_t) IOLINK_OD_BACKEND_STORAGE)) {
-            /* 内建处理器与 HANDLER 后端由设备/应用复位：库不知道它们的
-             * 出厂值。 */
-            continue;
-        }
-        if (entry->datatype == (uint8_t) IOLINK_OD_DT_OCTET_STRING) {
-            /* STORAGE 字节串的出厂默认值由 block_default 给出；没有显式
-             * 默认值时清零为长度 0（空串），与表项初始化语义一致。 */
-            const uint8_t* def =
-                (entry->block_default != NULL) ? entry->block_default : &k_empty_default;
-            const size_t def_len = (entry->block_default != NULL) ? (size_t) entry->block_len : 0U;
-            const iolink_result_t written =
-                od_value_write(&od, entry, entry->subindex, def, def_len, OD_VALUE_ACCESS_DS);
-            if (!iolink_result_succeeded(written) && (first_error == 0)) {
-                first_error = (written.code > 0) ? (int) written.code : -1;
-            }
-            continue;
-        }
-        uint8_t wire[4] = {0U};
-        const iolink_result_t encoded =
-            iolink_od_encode(entry, entry->scalar_default, wire, sizeof(wire));
-        if (!iolink_result_succeeded(encoded)) {
-            if (first_error == 0) {
-                first_error = (encoded.code > 0) ? (int) encoded.code : -1;
-            }
-            continue;
-        }
-        const iolink_result_t written =
-            od_value_write(&od, entry, entry->subindex, wire, encoded.len, OD_VALUE_ACCESS_DS);
-        if (!iolink_result_succeeded(written) && (first_error == 0)) {
-            first_error = (written.code > 0) ? (int) written.code : -1;
+    if (ctx->od_app != NULL) {
+        const iolink_result_t applied =
+            iolink_od_apply_defaults(ctx->od_app, *ctx->self_ref, /*notify=*/true);
+        if (!iolink_result_succeeded(applied)) {
+            first_error = (applied.code > 0) ? (int) applied.code : -1;
         }
     }
+
     /* 参数集已确定：按与上报/上传**同源**的路径重建大小与校验和。
      *
      * 不能用 `ds_serialize_entries(ctx, NULL, 0U, ...)`：它的只统计分支按

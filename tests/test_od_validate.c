@@ -78,14 +78,13 @@ enum
 
 static const iolink_od_entry_t k_valid_table[] = {
     IOLINK_OD_STORAGE_SCALAR(0x0100U, &g_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "ValidScalar", NULL,
-                             NULL),
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "ValidScalar", NULL, NULL),
     IOLINK_OD_STORAGE_BYTES(0x0101U, g_buf, sizeof(g_buf), &g_len, IOLINK_OD_ACCESS_RW,
                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 16U, "ValidBytes",
                             NULL, NULL),
     IOLINK_OD_HANDLER_SCALAR(0x0102U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U, "ValidHandler", h_read,
-                             h_write, NULL, NULL),
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, "ValidHandler", h_read, h_write,
+                             NULL, NULL),
 };
 
 /** @brief 单表项应用表。 */
@@ -221,10 +220,10 @@ static void test_range(void** state)
     entry.range_max = 5U;
     assert_int_equal(validate_one(&entry), OD_VALIDATE_ERR_RANGE);
 
+    /* 默认值不再属于表项：范围检查只覆盖 range_min/max 自身。 */
     entry.range_min = 0U;
     entry.range_max = 10U;
-    entry.scalar_default = 11U;
-    assert_int_equal(validate_one(&entry), OD_VALIDATE_ERR_DEFAULT_RANGE);
+    assert_int_equal(validate_one(&entry), OD_VALIDATE_OK);
 }
 
 static void test_backend(void** state)
@@ -325,7 +324,7 @@ static void test_reject_has_no_side_effects(void** state)
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0103U, &g_runtime_value, IOLINK_OD_ACCESS_RW,
                                  IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
-                                 0U, "RuntimeReject", runtime_validate, runtime_change),
+                                 "RuntimeReject", runtime_validate, runtime_change),
     };
     iolink_od_app_t app = {.entries = entries, .count = 1U};
     iolink_app_t* cell = NULL;
@@ -360,7 +359,7 @@ static void test_trigger_accepts_out_of_range_default(void** state)
     (void) state;
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_HANDLER_SCALAR(0x0110U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER,
-                                 IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U, "Teach", NULL, NULL, NULL,
+                                 IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, "Teach", NULL, NULL, NULL,
                                  h_change),
     };
 
@@ -373,13 +372,13 @@ static void test_trigger_rejects_write_and_missing_action(void** state)
     (void) state;
     static const iolink_od_entry_t bound_write[] = {
         IOLINK_OD_HANDLER_SCALAR(0x0111U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "TeachWrite", h_read,
-                                 h_write, NULL, h_change),
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "TeachWrite", h_read, h_write,
+                                 NULL, h_change),
     };
     static const iolink_od_entry_t no_action[] = {
         IOLINK_OD_HANDLER_SCALAR(0x0112U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "TeachNoAction", h_read,
-                                 NULL, NULL, NULL),
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "TeachNoAction", h_read, NULL,
+                                 NULL, NULL),
     };
 
     assert_int_equal(validate_one(&bound_write[0]), OD_VALIDATE_ERR_TRIGGER_WRITE);
@@ -403,7 +402,6 @@ static void test_codec_range_upper_bound(void** state)
                             .u.storage = {.value = &u8_value, .str_len = NULL},
                             .range_min = 0U,
                             .range_max = 256U,
-                            .scalar_default = 0U,
                             .name = "U8OverCodec"};
     iolink_od_entry_t u16 = {.index = 0x0124U,
                              .datatype = IOLINK_OD_DT_U16,
@@ -415,7 +413,6 @@ static void test_codec_range_upper_bound(void** state)
                              .u.storage = {.value = (uint8_t*) &u16_value, .str_len = NULL},
                              .range_min = 0U,
                              .range_max = 65536U,
-                             .scalar_default = 0U,
                              .name = "U16OverCodec"};
 
     assert_int_equal(validate_one(&u8), OD_VALIDATE_ERR_RANGE);
@@ -443,7 +440,6 @@ static void test_storage_trigger_requires_action(void** state)
                                  .u.storage = {.value = &trigger_value, .str_len = NULL},
                                  .range_min = 0U,
                                  .range_max = 255U,
-                                 .scalar_default = 0U,
                                  .name = "StorageTeach"};
 
     assert_int_equal(validate_one(&trigger), OD_VALIDATE_ERR_TRIGGER_ACTION);
@@ -464,7 +460,7 @@ static void test_handler_read_only_lock_is_legal(void** state)
     assert_int_equal(validate_one(&entry), OD_VALIDATE_OK);
 }
 
-/* BOOL 的 codec 上限是 1：范围越界与默认值越界各报一个原因。 */
+/* BOOL 的 codec 上限是 1：范围越界（默认值已不在表项里）。 */
 static void test_bool_bounds(void** state)
 {
     (void) state;
@@ -480,13 +476,8 @@ static void test_bool_bounds(void** state)
                                          .range_min = 0U,
                                          .range_max = 2U,
                                          .name = "BoolRange"};
-    iolink_od_entry_t default_bad = range_bad;
-
-    default_bad.range_max = 1U;
-    default_bad.scalar_default = 2U;
 
     assert_int_equal(validate_one(&range_bad), OD_VALIDATE_ERR_BOOL_RANGE);
-    assert_int_equal(validate_one(&default_bad), OD_VALIDATE_ERR_DEFAULT_RANGE);
 }
 
 /* 字节串容量：缺容量、协议上限超出容量、初始长度超出两者之一都不接受。 */
@@ -556,8 +547,8 @@ static void test_reserved_and_ds_subindex(void** state)
     static uint8_t storage_len;
     static const iolink_od_entry_t reserved[] = {
         IOLINK_OD_HANDLER_SCALAR(0x0103U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U, "Reserved", h_read,
-                                 h_write, NULL, NULL),
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, "Reserved", h_read, h_write,
+                                 NULL, NULL),
     };
     iolink_od_entry_t reserved_entry = reserved[0];
     iolink_od_entry_t ds_multi = reserved[0];

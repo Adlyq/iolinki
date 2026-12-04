@@ -735,20 +735,27 @@ static void device_run_deferred(iolink_device_ctx_t* ctx)
     dll->deferred = IOLINK_DEFERRED_NONE;
     dll->deferred_cycles = 0U;
 
-    /* 两段复位各在自己的 TU 里：DS 集合归 `data_storage.c`，应用表归 `od.c`。
-     * 这里只编排顺序——先库知道的默认值，再应用自己那部分。库侧失败时不调用
-     * 应用钩子：它无法撤销库已写入的部分复位。 */
+    /* 默认值只有一份：DS 引擎的工厂复位同时写回应用默认值并刷新镜像，
+     * 因此有 DS 上下文时不再另调 `iolink_od_reset_app()`（否则默认值回调
+     * 会被调用两次）。没有 DS 上下文（裁剪构建或独立 OD）时由本层直接走
+     * 复位入口。 */
     int rc = 0;
 #if IOLINK_FEATURE_DATA_STORAGE
-    rc = iolink_ds_factory_reset(&dll->ds);
-#endif
-    if (rc == 0) {
+    if (ctx->config->od == NULL) {
+        rc = 0; /* 没有应用表：没有可复位的参量（与拆分前一致） */
+    }
+    else {
+        rc = iolink_ds_factory_reset(&dll->ds);
+    }
+#else
+    {
         const iolink_result_t applied =
             iolink_od_reset_app(ctx->config->od, ctx->config->app->self);
         if (!iolink_result_succeeded(applied)) {
             rc = (applied.code > 0) ? (int) applied.code : -1;
         }
     }
+#endif
     if (rc != 0) {
         /* 调用方早已返回，失败只能记录。设备此时处于"部分复位"状态。 */
         IOLINK_LOG_ERROR(&dll->shared.c_log, "deferred reset failed: rc=%d", rc);

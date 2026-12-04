@@ -532,6 +532,18 @@ const iolink_phy_api_t g_phy_mock = {.init = mock_phy_init,
                                      .request_service = mock_phy_request_service};
 
 /* 显式测试环境（替代进程级单例）。调用方拥有存储并负责初始化。 */
+/* 最近一次初始化的参数表：默认值回调只能拿到实例指针（这些用例里为
+ * NULL），因此由测试夹具记住"当前参数表"并在复位时恢复它。 */
+static iolink_test_params_t* g_params_defaults_owner;
+
+static iolink_result_t test_params_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) self;
+    (void) notify;
+    test_params_factory_reset(g_params_defaults_owner);
+    return iolink_result_ok(0U);
+}
+
 void test_params_init(iolink_test_params_t* params, iolink_device_info_ctx_t* info)
 {
     if (params == NULL) {
@@ -561,6 +573,8 @@ void test_params_init(iolink_test_params_t* params, iolink_device_info_ctx_t* in
         NULL, NULL);
     params->od.entries = params->entries;
     params->od.count = 3U;
+    params->od.defaults = test_params_defaults;
+    g_params_defaults_owner = params;
 }
 
 void test_params_factory_reset(iolink_test_params_t* params)
@@ -623,7 +637,7 @@ iolink_od_app_t* test_default_tag_od(void)
 iolink_od_app_t test_od_with_tags(const iolink_od_app_t* app, const iolink_od_app_t* tags,
                                   iolink_od_entry_t* storage, size_t capacity)
 {
-    iolink_od_app_t merged;
+    iolink_od_app_t merged = {0};
     const iolink_od_app_t* tag_table = (tags != NULL) ? tags : test_default_tag_od();
     size_t n = 0U;
 
@@ -637,6 +651,8 @@ iolink_od_app_t test_od_with_tags(const iolink_od_app_t* app, const iolink_od_ap
     }
     merged.entries = storage;
     merged.count = n;
+    /* 默认值入口属于应用，不属于表：合并后的表沿用原应用的回调。 */
+    merged.defaults = (app != NULL) ? app->defaults : NULL;
     return merged;
 }
 

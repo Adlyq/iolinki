@@ -59,7 +59,6 @@ static const iolink_od_entry_t k_entries[] = {
         .u.storage = {.value = &g_scalar, .str_len = NULL},
         .range_min = 0U,
         .range_max = 255U,
-        .scalar_default = 0U,
         .name = "fuzz.scalar",
     },
     {
@@ -75,7 +74,6 @@ static const iolink_od_entry_t k_entries[] = {
         .u.storage = {.value = g_u16, .str_len = NULL},
         .range_min = 0U,
         .range_max = 65535U,
-        .scalar_default = 0U,
         .name = "fuzz.u16",
     },
     {
@@ -224,7 +222,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     (void) iolink_od_decode(entry, value, len, &decoded);
     (void) iolink_od_encode(entry, decoded, out, sizeof(out));
 
-    if (iolink_od_default(entry, out, sizeof(out)).len > (int) IOLINK_OD_MAX_SIZE) {
+    /* 默认值入口：`k_app` 没有 defaults 回调，必须显式失败，而不是静默成功。 */
+    if (iolink_result_succeeded(iolink_od_apply_defaults(&k_app, NULL, false))) {
         abort();
     }
 

@@ -134,21 +134,18 @@ static void isdu_ds_abort_active(iolink_isdu_ctx_t* ctx)
  */
 static int isdu_ds_factory_reset(iolink_isdu_ctx_t* ctx)
 {
-    int first_error = 0;
+    iolink_app_t* IOLINK_NULLABLE reset_self =
+        (ctx->od_self_ref != NULL) ? *ctx->od_self_ref : NULL;
 #if IOLINK_FEATURE_DATA_STORAGE
     if (ctx->ds_ctx != NULL) {
-        first_error = iolink_ds_factory_reset(ctx->ds_ctx);
+        /* DS 引擎的工厂复位同时完成"应用默认值整块写入 + 序列化刷新"，
+         * 因此这里**不再**另调 `iolink_od_reset_app()`：那会让默认值回调
+         * 在一次 0x82 里被调用两次。 */
+        return iolink_ds_factory_reset(ctx->ds_ctx);
     }
 #endif
-    if (first_error == 0) {
-        iolink_app_t* IOLINK_NULLABLE reset_self =
-            (ctx->od_self_ref != NULL) ? *ctx->od_self_ref : NULL;
-        const iolink_result_t applied = iolink_od_reset_app(ctx->od, reset_self);
-        if (!iolink_result_succeeded(applied)) {
-            first_error = (applied.code > 0) ? (int) applied.code : -1;
-        }
-    }
-    return first_error;
+    const iolink_result_t applied = iolink_od_reset_app(ctx->od, reset_self);
+    return iolink_result_succeeded(applied) ? 0 : ((applied.code > 0) ? (int) applied.code : -1);
 }
 
 #if IOLINK_FEATURE_ACCESS_LOCKS

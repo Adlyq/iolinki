@@ -15,14 +15,14 @@ TRIGGER = "IOLINK_OD_WRITE_TRIGGER"
 
 
 def scalar(index="0x0100U", pointer="&u8", access="3U", semantics=STORE,
-           storage=STORAGE, low="0U", high="255U", default="0U"):
+           storage=STORAGE, low="0U", high="255U"):
     return (f'IOLINK_OD_STORAGE_SCALAR({index}, {pointer}, {access}, {semantics}, '
-            f'{storage}, {low}, {high}, {default}, "Scalar", NULL, NULL)')
+            f'{storage}, {low}, {high}, "Scalar", NULL, NULL)')
 
 
-def boolean(low="0U", high="1U", default="0U", semantics=STORE, pointer="&u8", access="3U"):
+def boolean(low="0U", high="1U", semantics=STORE, pointer="&u8", access="3U"):
     return (f'IOLINK_OD_STORAGE_BOOL(0x0100U, {pointer}, {access}, {semantics}, {STORAGE}, '
-            f'{low}, {high}, {default}, "Bool", NULL, NULL)')
+            f'{low}, {high}, "Bool", NULL, NULL)')
 
 
 def byte_storage(capacity="sizeof(bytes)", length="8U", access="3U"):
@@ -32,7 +32,7 @@ def byte_storage(capacity="sizeof(bytes)", length="8U", access="3U"):
 
 def handler(datatype="IOLINK_OD_DT_U8", policy="0U"):
     return (f'IOLINK_OD_HANDLER_SCALAR(0x0100U, {datatype}, {policy}, {STORE}, '
-            f'{STORAGE}, 0U, 1U, 0U, "Handler", NULL, NULL, NULL, NULL)')
+            f'{STORAGE}, 0U, 1U, "Handler", NULL, NULL, NULL, NULL)')
 
 
 def cases():
@@ -48,24 +48,16 @@ def cases():
         ("handler_scalar", handler(), None),
         ("handler_bytes", 'IOLINK_OD_HANDLER_BYTES(0x0100U, 0U, '
          f'{STORE}, {STORAGE}, 8U, "HandlerBytes", NULL, NULL, NULL, NULL)', None),
-        ("bool_trigger_default_2", boolean(default="2U", semantics=TRIGGER), None),
-        ("trigger_default_outside_range", scalar(low="1U", high="1U", semantics=TRIGGER), None),
         ("bool_negative_low_signed", boolean(low="-1", high="1"),
          "IOLINK_OD_DETAIL_BOOL_RANGE_OK(-1, 1)"),
         ("bool_negative_low_unsigned", boolean(low="-1", high="1U"),
          "IOLINK_OD_DETAIL_BOOL_RANGE_OK(-1, 1U)"),
         ("bool_high_2", boolean(high="2U"), "IOLINK_OD_DETAIL_BOOL_RANGE_OK(0U, 2U)"),
-        ("bool_store_default_2", boolean(default="2U"),
-         f"IOLINK_OD_DETAIL_BOOL_DEFAULT_OK({STORE}, 2U)"),
-        ("bool_volatile_default_2", boolean(default="2U", semantics="IOLINK_OD_WRITE_VOLATILE"),
-         "IOLINK_OD_DETAIL_BOOL_DEFAULT_OK(IOLINK_OD_WRITE_VOLATILE, 2U)"),
         ("scalar_width_8", scalar(pointer="&u64", high="1U"),
          "IOLINK_OD_DETAIL_SCALAR_WIDTH_OK(&u64)"),
         ("bool_width_2", boolean(pointer="&u16"), "IOLINK_OD_DETAIL_BOOL_WIDTH_OK(&u16)"),
         ("scalar_range_overflow", scalar(high="256U"),
          "IOLINK_OD_DETAIL_DT_RANGE_OK(IOLINK_OD_DT_U8, 256U)"),
-        ("scalar_default_below_min", scalar(low="1U"),
-         f"IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK({STORE}, 1U, 255U, 0U)"),
         ("negative_capacity", byte_storage(capacity="-1"), "IOLINK_OD_DETAIL_FITS_SIZE(-1)"),
         ("capacity_below_protocol", byte_storage(capacity="4U"),
          "IOLINK_OD_DETAIL_BYTES_FIT_OK(8U, 4U)"),

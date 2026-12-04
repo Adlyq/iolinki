@@ -202,7 +202,7 @@ static uint8_t g_string_len;
 
 static const iolink_od_entry_t g_app_entries[] = {
     IOLINK_OD_STORAGE_SCALAR(TEST_SCALAR_INDEX, &g_scalar, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
                              "MinimalScalar", NULL, NULL),
     IOLINK_OD_STORAGE_BYTES(TEST_STRING_INDEX, g_string, sizeof(g_string), &g_string_len,
                             IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
@@ -213,7 +213,6 @@ static const iolink_od_entry_t g_app_entries[] = {
 static const iolink_od_app_t g_app_od = {
     .entries = g_app_entries,
     .count = sizeof(g_app_entries) / sizeof(g_app_entries[0]),
-    .reset = NULL,
 };
 
 /** @brief 用给定栈配置重新初始化设备；PHY mock 与时钟一并复位。 */

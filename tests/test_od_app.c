@@ -103,7 +103,7 @@ static iolink_result_t single_write(iolink_app_t* IOLINK_NULLABLE self,
 /* 一行表项新增一个 ISDU 参数 0x0200。 */
 static const iolink_od_entry_t k_single_entry[] = {
     IOLINK_OD_HANDLER_SCALAR(0x0200U, IOLINK_OD_DT_U16, 0U, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 42U, "TestOnlyParameter",
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "TestOnlyParameter",
                              single_read, single_write, NULL, NULL),
 };
 
@@ -125,11 +125,8 @@ static void test_od_single_entry_parameter(void** state)
     app.count = sizeof(k_single_entry) / sizeof(k_single_entry[0]);
     iolink_isdu_bind_od(&ctx, &app);
 
-    /* 表项默认值经 od_default 解析，与应用初值一致；应用后端读出同一值。 */
+    /* 表项不再保存默认值；应用初值就是唯一事实源。 */
     assert_int_equal(cell.value, 42U);
-    assert_int_equal(iolink_od_default(&k_single_entry[0], buf, sizeof(buf)).len, 2U);
-    assert_int_equal(buf[0], 0x00U);
-    assert_int_equal(buf[1], 0x2AU);
     assert_int_equal(od_read(&ctx, 0x0200U, 0U, buf, sizeof(buf)), 2);
     assert_int_equal(buf[0], 0x00U);
     assert_int_equal(buf[1], 0x2AU);
@@ -173,12 +170,7 @@ static void test_od_switching_sensor(void** state)
     switching_sensor_od_init(&app);
     iolink_isdu_bind_od(&ctx, &app);
 
-    /* 表项默认值与应用初值一致，并据此读出。 */
-    iolink_od_entry_t threshold_entry;
-    assert_true(iolink_result_succeeded(
-        iolink_od_find(&app, SWITCHING_SENSOR_IDX_THRESHOLD, 0U, &threshold_entry, NULL)));
-    assert_int_equal(iolink_od_default(&threshold_entry, buf, sizeof(buf)).len, 2U);
-    assert_int_equal((buf[0] << 8) | buf[1], 5000);
+    /* 默认值由应用侧维护，表项只做绑定；读回的初值就是唯一事实源。 */
     assert_int_equal(od_read(&ctx, SWITCHING_SENSOR_IDX_THRESHOLD, 0U, buf, sizeof(buf)), 2);
     assert_int_equal((buf[0] << 8) | buf[1], 5000);
     assert_int_equal(od_read(&ctx, SWITCHING_SENSOR_IDX_HYSTERESIS, 0U, buf, sizeof(buf)), 2);
@@ -234,8 +226,7 @@ static void test_od_switching_sensor(void** state)
  * codec 与值层的错误/边界路径
  * ------------------------------------------------------------------------- */
 
-/* 带默认值块的字节串表项（用于 iolink_od_default 的拷贝与容量不足分支）。 */
-static const uint8_t k_block_default[] = {'A', 'B', 'C', 'D'};
+/* 字节串表项（默认值已不在表项里：由应用的 `defaults` 回调整块写入）。 */
 static const iolink_od_entry_t k_octet_entry[] = {
     {.index = 0x0300U,
      .datatype = IOLINK_OD_DT_OCTET_STRING,
@@ -245,7 +236,6 @@ static const iolink_od_entry_t k_octet_entry[] = {
      .handler = IOLINK_OD_HANDLER_NONE,
      .backend = IOLINK_OD_BACKEND_HANDLER,
      .block_len = 4U,
-     .block_default = k_block_default,
      .name = "OctetParameter"},
 };
 
@@ -265,14 +255,14 @@ static const iolink_od_entry_t k_trigger_no_hook[] = {
 /* 0..1 的小范围，用于验证 codec 的越界错误码。 */
 static const iolink_od_entry_t k_range_entry[] = {
     IOLINK_OD_HANDLER_SCALAR(0x0302U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "RangeOnly", NULL, NULL, NULL,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "RangeOnly", NULL, NULL, NULL,
                              NULL),
 };
 
 static const iolink_od_entry_t k_no_read_entry[] = {
     IOLINK_OD_HANDLER_SCALAR(0x0305U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "NoRead", NULL, single_write,
-                             NULL, NULL),
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "NoRead", NULL, single_write, NULL,
+                             NULL),
 };
 
 static int g_od_change_calls;
@@ -290,7 +280,7 @@ static void track_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_ent
 /* STORE/VOLATILE 写后仍要执行 on_change。 */
 static const iolink_od_entry_t k_change_entry[] = {
     IOLINK_OD_HANDLER_SCALAR(0x0303U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "WriteWithHook", single_read,
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "WriteWithHook", single_read,
                              single_write, NULL, track_change),
 };
 
@@ -435,20 +425,11 @@ static void test_od_value_layer_edges(void** state)
     uint8_t buf[8] = {0U};
     const uint8_t one = 1U;
     const iolink_od_entry_t* scalar = &k_single_entry[0];
-    const iolink_od_entry_t* octet = &k_octet_entry[0];
 
-    /* default：空参数、块默认值拷贝与容量不足。容量不足用独立哨兵缓冲，
-     * 并断言库没有先复制一部分再报错。 */
-    uint8_t short_out[8];
-    (void) memset(short_out, 0xA5, sizeof(short_out));
-    assert_int_equal(iolink_od_default(TEST_NULL(const iolink_od_entry_t*), buf, sizeof(buf)).code,
+    /* 默认值入口：表项不再携带默认值，缺失应用表或回调是显式错误。 */
+    (void) buf;
+    assert_int_equal(iolink_od_apply_defaults(TEST_NULL(const iolink_od_app_t*), NULL, false).code,
                      IOLINK_RESULT_INVALID);
-    assert_int_equal(iolink_od_default(octet, buf, sizeof(buf)).len, 4);
-    assert_memory_equal(buf, k_block_default, sizeof(k_block_default));
-    assert_int_equal(iolink_od_default(octet, short_out, 3U).code, IOLINK_RESULT_INVALID);
-    for (size_t i = 0U; i < sizeof(short_out); i++) {
-        assert_int_equal(short_out[i], 0xA5U);
-    }
 
     /* read_value：空参数、缺应用表、缺 read、后端失败、线长不符、超出容量。 */
     iolink_app_t* no_cell = (iolink_app_t * IOLINK_NULLABLE) NULL;
@@ -529,8 +510,8 @@ static void test_od_value_layer_missing_self_ref(void** state)
     static uint16_t value = 1U;
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0230U, &value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "MissingSelfRef",
-                                 NULL, track_change),
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "MissingSelfRef", NULL,
+                                 track_change),
     };
     const iolink_od_app_t app = {.entries = entries, .count = 1U};
     const iolink_od_ctx_t ctx = {.app = &app, .self_ref = NULL};
@@ -556,8 +537,8 @@ static void test_od_value_layer_null_cell(void** state)
     static uint16_t value = 0U;
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0231U, &value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "NullSelfStorage",
-                                 NULL, track_change),
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "NullSelfStorage", NULL,
+                                 track_change),
     };
     const iolink_od_app_t app = {.entries = entries, .count = 1U};
     iolink_app_t* cell = NULL;
@@ -633,13 +614,6 @@ static void test_od_table_contract(void** state)
                      IOLINK_ISDU_ERROR_VAL_LEN_UNDRUN);
     assert_int_equal(iolink_od_decode(&status_entry, buf, 2U, &value).code,
                      IOLINK_ISDU_ERROR_VAL_LEN_OVRRUN);
-
-    iolink_od_entry_t app_tag;
-    assert_true(iolink_result_succeeded(
-        iolink_od_find(tags, IOLINK_IDX_APPLICATION_TAG, 0U, &app_tag, NULL)));
-    assert_int_equal(iolink_od_default(&app_tag, buf, sizeof(buf)).len, 0);
-    assert_int_equal(iolink_od_default(&k_single_entry[0], buf, sizeof(buf)).len, 2);
-    assert_int_equal(buf[1], 0x2AU);
 }
 
 /* -------------------------------------------------------------------------
@@ -651,7 +625,7 @@ static uint16_t g_ns_shadow_value;
 
 static const iolink_od_entry_t k_ns_device_entry[] = {
     IOLINK_OD_STORAGE_SCALAR(0x0200U, &g_ns_device_value, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
                              "NsDeviceSpecific", NULL, NULL),
 };
 
@@ -820,7 +794,7 @@ static const iolink_od_entry_t k_shadow_entries[] = {
      .range_max = 0xFFU,
      .name = "ShadowDeviceStatus"},
     IOLINK_OD_HANDLER_SCALAR(0x0040U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U, "DeviceSpecificParam",
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, "DeviceSpecificParam",
                              shadow_read, NULL, NULL, NULL),
 };
 
@@ -910,8 +884,8 @@ static void test_od_truncated_requests_never_execute(void** state)
     static uint16_t target = 0x1234U;
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0200U, &target, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "TruncatedTarget",
-                                 NULL, truncated_change),
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "TruncatedTarget", NULL,
+                                 truncated_change),
     };
     /* 每条向量都以自身的长度 nibble 声明帧长，末字节是合法 CHKPDU（异或为 0），
        因此只有 index/subindex 缺失，解析层必须拒绝。 */
@@ -991,7 +965,7 @@ static void test_od_storage_scalar_round_trip(void** state)
     static uint16_t value = 0x1111U;
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0200U, &value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "StorageScalar", NULL,
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "StorageScalar", NULL,
                                  NULL),
     };
     iolink_od_app_t app = {.entries = entries, .count = 1U};
@@ -1099,18 +1073,16 @@ static void test_od_write_hook_semantics(void** state)
     static const iolink_od_entry_t reject_entry[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0202U, &rejected_value, IOLINK_OD_ACCESS_RW,
                                  IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
-                                 0U, "RejectedByValidate", rejecting_write_validate,
-                                 counting_change),
+                                 "RejectedByValidate", rejecting_write_validate, counting_change),
     };
     static const iolink_od_entry_t accept_entry[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0203U, &accepted_value, IOLINK_OD_ACCESS_RW,
                                  IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
-                                 0U, "AcceptedByValidate", accepting_write_validate,
-                                 counting_change),
+                                 "AcceptedByValidate", accepting_write_validate, counting_change),
     };
     static const iolink_od_entry_t trigger_entry[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0204U, &trigger_value, IOLINK_OD_ACCESS_WO,
-                                 IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
+                                 IOLINK_OD_WRITE_TRIGGER, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U,
                                  "TriggerOnlyHook", NULL, counting_change),
     };
     iolink_app_t* cell = NULL;
@@ -1189,14 +1161,14 @@ static void test_od_restore_value_paths(void** state)
     static uint8_t string_length;
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0210U, &storage_value, IOLINK_OD_ACCESS_RW,
-                                 IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                                 IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
                                  "RestoreStorage", restore_validate, restore_change),
         IOLINK_OD_HANDLER_SCALAR(0x0211U, IOLINK_OD_DT_U16, 0U, IOLINK_OD_WRITE_STORE,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "RestoreHandler",
-                                 NULL, restore_handler_write, NULL, NULL),
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "RestoreHandler", NULL,
+                                 restore_handler_write, NULL, NULL),
         IOLINK_OD_HANDLER_SCALAR(0x0213U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,
-                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "NoWriter", NULL, NULL,
-                                 NULL, NULL),
+                                 IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "NoWriter", NULL, NULL, NULL,
+                                 NULL),
         IOLINK_OD_STORAGE_BYTES(0x0214U, string_buffer, sizeof(string_buffer), &string_length,
                                 IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
                                 IOLINK_OD_STORAGE_VOLATILE, 4U, "RestoreBytes", NULL, NULL),
@@ -1520,22 +1492,22 @@ static void test_od_constructor_fields(void** state)
     (void) state;
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_STORAGE_SCALAR(0x0300U, &g_field_u8, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-                                 IOLINK_OD_STORAGE_VOLATILE, 1U, 200U, 7U, "FieldU8",
+                                 IOLINK_OD_STORAGE_VOLATILE, 1U, 200U, "FieldU8",
                                  accepting_write_validate, counting_change),
         IOLINK_OD_STORAGE_SCALAR(0x0301U, &g_field_u16, IOLINK_OD_ACCESS_RW,
-                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 9U,
+                                 IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU,
                                  "FieldU16", NULL, NULL),
         IOLINK_OD_STORAGE_SCALAR(0x0302U, &g_field_u32, IOLINK_OD_ACCESS_RO,
                                  IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U,
-                                 0xFFFFFFFFU, 0U, "FieldU32", NULL, NULL),
+                                 0xFFFFFFFFU, "FieldU32", NULL, NULL),
         IOLINK_OD_STORAGE_BOOL(0x0303U, &g_field_bool, IOLINK_OD_ACCESS_RW,
-                               IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U,
+                               IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U,
                                "FieldBool", NULL, counting_change),
         IOLINK_OD_STORAGE_BYTES(0x0304U, g_field_bytes, sizeof(g_field_bytes), &g_field_bytes_len,
                                 IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
                                 IOLINK_OD_STORAGE_VOLATILE, 5U, "FieldBytes", NULL, NULL),
         IOLINK_OD_HANDLER_SCALAR(0x0305U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_LOCK_PARAM,
-                                 IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 3U,
+                                 IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU,
                                  "FieldHandler", single_read, single_write,
                                  accepting_write_validate, counting_change),
     };
@@ -1549,7 +1521,6 @@ static void test_od_constructor_fields(void** state)
     assert_int_equal(entries[0].capacity, 0U);
     assert_int_equal(entries[0].range_min, 1U);
     assert_int_equal(entries[0].range_max, 200U);
-    assert_int_equal(entries[0].scalar_default, 7U);
     assert_ptr_equal(entries[0].validate, accepting_write_validate);
     assert_ptr_equal(entries[0].on_change, counting_change);
     assert_string_equal(entries[0].name, "FieldU8");
@@ -1646,63 +1617,56 @@ static void test_od_handler_bytes_fields(void** state)
     assert_string_equal(entries[0].name, "FieldHandlerBytes");
 }
 
-/* --- 应用表复位钩子（SystemCommand 0x82 / 0x83） ------------------------- */
+/* --- 复位入口（SystemCommand 0x82 / 0x83） ------------------------------- */
 
-/** @brief 记录钩子收到的参数，并可选择返回一个错误。 */
+/** @brief 记录回调收到的参数，并可选择返回一个错误。 */
 typedef struct
 {
     unsigned calls;
-    uint8_t scalar_at_call; /* 钩子被调用时 VOLATILE 标量已是什么值 */
-    iolink_app_t* last_self;
-    const iolink_od_app_t* last_app;
+    bool notify_seen;
+    bool notify;
+    iolink_app_t* IOLINK_NULLABLE last_self;
     iolink_result_t result;
 } od_reset_probe_t;
 
-static uint8_t g_reset_vol_scalar;
-
 static od_reset_probe_t g_reset_probe;
 
-static iolink_result_t od_reset_hook(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_app_t* app)
+static iolink_result_t od_defaults_hook(iolink_app_t* IOLINK_NULLABLE self, bool notify)
 {
     g_reset_probe.calls++;
-    g_reset_probe.scalar_at_call = g_reset_vol_scalar;
     g_reset_probe.last_self = self;
-    g_reset_probe.last_app = app;
+    g_reset_probe.notify_seen = true;
+    g_reset_probe.notify = notify;
     return g_reset_probe.result;
 }
 
 /**
- * @brief 没有钩子时 0x82 仍然成功（库只复位 DS 集合）。
+ * @brief 没有 `defaults` 时复位显式失败（配置自相矛盾）。
  *
- * 应用没有额外表项要处理时不必提供钩子；复位不应因此失败。
+ * 库不再逐项复位表项，因此没有"没有钩子也能成功"的旧行为：默认值只有应用
+ * 知道，缺失就是错误。没有应用表（`app == NULL`）时没有可复位的参量，与
+ * 拆分前一致地成功。
  */
-static void test_od_reset_without_hook_succeeds(void** state)
+static void test_od_reset_without_defaults_fails(void** state)
 {
     (void) state;
-    iolink_isdu_ctx_t ctx;
-    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = NULL};
-    uint8_t buf[8] = {0U};
+    const iolink_od_app_t app = {.entries = NULL, .count = 0U};
 
-    test_env_init(&g_od_env, NULL);
-    assert_int_equal(iolink_isdu_init(&ctx, &s_od_no_instance_cell), 0);
-    ctx.od = &app;
-    ctx.device_info = test_env_info(&g_od_env);
-
-    const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
-    assert_int_equal(od_write(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U, buf, sizeof(buf)), 0);
+    assert_int_equal(iolink_od_reset_app(&app, NULL).code, IOLINK_RESULT_INVALID);
+    assert_int_equal(iolink_od_reset_app(NULL, NULL).code, 0);
 }
 
 /**
- * @brief 钩子收到 `self` 与表本身（通过真实的 0x82 分发）。
+ * @brief 复位经真实的 0x82 分发调用一次 `defaults`，且 `notify == true`。
  *
- * 返回非零是唯一能报告复位失败的路径；这里只验证成功时 `self`/`app` 的传递，
- * 失败路径由下一条用例覆盖。
+ * 返回非零是唯一能报告复位失败的路径；这里验证成功时 `self`/`notify` 的
+ * 传递，失败路径由下一条用例覆盖。
  */
-static void test_od_reset_hook_receives_self_and_table(void** state)
+static void test_od_reset_calls_defaults_with_notify(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = od_reset_hook};
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .defaults = od_defaults_hook};
     uint8_t buf[8] = {0U};
     int app_state = 0;
 
@@ -1718,21 +1682,22 @@ static void test_od_reset_hook_receives_self_and_table(void** state)
     const uint8_t cmd = (uint8_t) IOLINK_CMD_RESTORE_FACTORY_SETTINGS;
     assert_int_equal(od_write(&ctx, IOLINK_IDX_SYSTEM_COMMAND, 0U, &cmd, 1U, buf, sizeof(buf)), 0);
     assert_int_equal(g_reset_probe.calls, 1U);
+    assert_true(g_reset_probe.notify_seen);
+    assert_true(g_reset_probe.notify);
     assert_ptr_equal(g_reset_probe.last_self, (iolink_app_t*) &app_state);
-    assert_ptr_equal(g_reset_probe.last_app, &app);
 }
 
 /**
- * @brief 0x82 会把应用钩子的失败报告成否定应答。
+ * @brief 0x82 会把 `defaults` 回调的失败报告成否定应答。
  *
- * 这条用例走真实的 ISDU 命令分发，确认钩子确实被接进了复位流程，而不是
+ * 这条用例走真实的 ISDU 命令分发，确认回调确实被接进了复位流程，而不是
  * 只在本模块里可调用。
  */
-static void test_od_reset_hook_failure_rejects_factory_reset(void** state)
+static void test_od_reset_defaults_failure_rejects_factory_reset(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = od_reset_hook};
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .defaults = od_defaults_hook};
     uint8_t buf[8] = {0U};
 
     (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
@@ -1740,7 +1705,7 @@ static void test_od_reset_hook_failure_rejects_factory_reset(void** state)
 
     test_env_init(&g_od_env, NULL);
     assert_int_equal(iolink_isdu_init(&ctx, &s_od_no_instance_cell), 0);
-    /* 用本用例自己的表（带钩子），不用环境里那张。 */
+    /* 用本用例自己的表（带回调），不用环境里那张。 */
     ctx.od = &app;
     ctx.device_info = test_env_info(&g_od_env);
 
@@ -1752,12 +1717,12 @@ static void test_od_reset_hook_failure_rejects_factory_reset(void** state)
     assert_int_equal(g_reset_probe.calls, 1U);
 }
 
-/** @brief 钩子成功时 0x82 回肯定应答，且只调用一次。 */
-static void test_od_reset_hook_success_accepts_factory_reset(void** state)
+/** @brief 回调成功时 0x82 回肯定应答，且只调用一次。 */
+static void test_od_reset_defaults_success_accepts_factory_reset(void** state)
 {
     (void) state;
     iolink_isdu_ctx_t ctx;
-    iolink_od_app_t app = {.entries = NULL, .count = 0U, .reset = od_reset_hook};
+    iolink_od_app_t app = {.entries = NULL, .count = 0U, .defaults = od_defaults_hook};
     uint8_t buf[8] = {0U};
 
     (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
@@ -1774,317 +1739,39 @@ static void test_od_reset_hook_success_accepts_factory_reset(void** state)
     assert_int_equal(g_reset_probe.calls, 1U);
 }
 
-/* --- `iolink_od_reset_app()` 自己复位的表项 ------------------------------ */
-
-/** @brief 库自己复位的两类表项：VOLATILE 标量与 VOLATILE 字节串。 */
-#define RESET_VOL_SCALAR_IDX 0x0070U
-#define RESET_VOL_BYTES_IDX 0x0071U
-#define RESET_DS_SCALAR_IDX 0x0072U
-#define RESET_HANDLER_IDX 0x0073U
-#define RESET_TRIGGER_IDX 0x0074U
-#define RESET_RO_IDX 0x0075U
-#define RESET_VOL_BYTES_CAP 8U
-#define RESET_VOL_BYTES_DEFAULT_LEN 3U
-
-static uint8_t g_reset_vol_bytes[RESET_VOL_BYTES_CAP];
-static uint8_t g_reset_vol_bytes_len;
-static uint8_t g_reset_ds_scalar;
-static unsigned g_reset_on_change_calls;
-static unsigned g_reset_validate_calls;
-
-/** @brief 记录 `on_change` 被触发的次数（应用靠它落盘）。 */
-static void reset_on_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
-                            const uint8_t* data, size_t len)
-{
-    (void) self;
-    (void) entry;
-    (void) data;
-    (void) len;
-    g_reset_on_change_calls++;
-}
-
-/** @brief 复位不应经过 validate：默认值是构造期常量，不是待审输入。 */
-static iolink_result_t reset_validate(iolink_app_t* IOLINK_NULLABLE self,
-                                      const iolink_od_entry_t* entry, const uint8_t* data,
-                                      size_t len)
-{
-    (void) self;
-    (void) entry;
-    (void) data;
-    (void) len;
-    g_reset_validate_calls++;
-    return iolink_result_ok(0U);
-}
-
-/** @brief HANDLER 后端的读回调：库不知道它的默认值，只做占位。 */
-static iolink_result_t reset_handler_read(iolink_app_t* IOLINK_NULLABLE self,
-                                          const iolink_od_entry_t* entry, uint8_t* out, size_t cap)
-{
-    (void) self;
-    (void) entry;
-    (void) out;
-    (void) cap;
-    return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
-}
-
-/** @brief HANDLER 后端的复位钩子：库不知道它的默认值。 */
-static iolink_result_t reset_handler_write(iolink_app_t* IOLINK_NULLABLE self,
-                                           const iolink_od_entry_t* entry, uint8_t subindex,
-                                           const uint8_t* data, size_t len)
-{
-    (void) self;
-    (void) entry;
-    (void) subindex;
-    (void) data;
-    (void) len;
-    return iolink_result_error(IOLINK_RESULT_NOT_HANDLED);
-}
-
-static uint8_t g_reset_handler_value;
-static uint8_t g_reset_trigger_value;
-static uint8_t g_reset_ro_value;
-
-static unsigned g_reset_trigger_actions;
-
-/** @brief TRIGGER 表项的动作钩子：复位时**不**应被执行。 */
-static void reset_trigger_action(iolink_app_t* IOLINK_NULLABLE self, const iolink_od_entry_t* entry,
-                                 const uint8_t* data, size_t len)
-{
-    (void) self;
-    (void) entry;
-    (void) data;
-    (void) len;
-    g_reset_trigger_actions++;
-}
-
-static iolink_od_entry_t g_reset_entries[6];
-static iolink_od_app_t g_reset_app;
-static const uint8_t k_reset_bytes_default[RESET_VOL_BYTES_DEFAULT_LEN] = {0x11U, 0x22U, 0x33U};
-
-/** @brief 建一张含四类表项的表：VOLATILE 标量/字节串、DS 标量、HANDLER。 */
-static int reset_setup(void** state)
+/** @brief 回调的失败码原样透传（正值 ISDU ErrorCode）。 */
+static void test_od_reset_reports_defaults_failure(void** state)
 {
     (void) state;
-    g_reset_vol_scalar = 0x5AU;
-    g_reset_vol_bytes_len = RESET_VOL_BYTES_CAP;
-    (void) memset(g_reset_vol_bytes, 0xEE, sizeof(g_reset_vol_bytes));
-    g_reset_ds_scalar = 0x5AU;
-    g_reset_handler_value = 0x5AU;
-    g_reset_trigger_value = 0x5AU;
-    g_reset_ro_value = 0x5AU;
-    g_reset_trigger_actions = 0U;
-    g_reset_on_change_calls = 0U;
-    g_reset_validate_calls = 0U;
+    const iolink_od_app_t app = {.entries = NULL, .count = 0U, .defaults = od_defaults_hook};
 
-    g_reset_entries[0] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
-        RESET_VOL_SCALAR_IDX, &g_reset_vol_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "VolScalar", reset_validate, reset_on_change);
-    g_reset_entries[1] = (iolink_od_entry_t) IOLINK_OD_STORAGE_BYTES(
-        RESET_VOL_BYTES_IDX, g_reset_vol_bytes, RESET_VOL_BYTES_CAP, &g_reset_vol_bytes_len,
-        IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, RESET_VOL_BYTES_CAP,
-        "VolBytes", NULL, reset_on_change);
-    /* 带上 `block_default` 需要结构体赋值，宏不暴露这个字段。 */
-    g_reset_entries[1].block_default = k_reset_bytes_default;
-    g_reset_entries[2] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
-        RESET_DS_SCALAR_IDX, &g_reset_ds_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_DS, 0U, 200U, 9U, "DsScalar", NULL, reset_on_change);
-    g_reset_entries[3] = (iolink_od_entry_t) IOLINK_OD_HANDLER_SCALAR(
-        RESET_HANDLER_IDX, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE,
-        0U, 200U, 3U, "HandlerScalar", reset_handler_read, reset_handler_write, NULL, NULL);
-    /* TRIGGER：值不保存、动作由 on_change 实现。工厂复位不应凭空执行它。 */
-    g_reset_entries[4] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
-        RESET_TRIGGER_IDX, &g_reset_trigger_value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_TRIGGER,
-        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "TriggerScalar", NULL, reset_trigger_action);
-    /* 只读 STORAGE：主站也写不了它，不是"可复位的参量"。 */
-    g_reset_entries[5] = (iolink_od_entry_t) IOLINK_OD_STORAGE_SCALAR(
-        RESET_RO_IDX, &g_reset_ro_value, IOLINK_OD_ACCESS_RO, IOLINK_OD_WRITE_STORE,
-        IOLINK_OD_STORAGE_VOLATILE, 0U, 200U, 7U, "RoScalar", NULL, NULL);
-    (void) g_reset_handler_value;
-
-    g_reset_app.entries = g_reset_entries;
-    g_reset_app.count = 6U;
-    g_reset_app.reset = od_reset_hook;
     (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
-    g_reset_probe.result = iolink_result_ok(0U);
-    return 0;
-}
-
-/**
- * @brief VOLATILE 标量写回 `scalar_default`，且不经过 validate。
- *
- * 默认值是构造期常量，不是主站送来的待审输入；跑 `validate` 只会让"表项自己
- * 声明的默认值"被应用逻辑否决。
- */
-static void test_od_reset_restores_volatile_scalar(void** state)
-{
-    (void) state;
-    assert_int_equal(g_reset_vol_scalar, 0x5AU);
-
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(&g_reset_app, NULL)));
-
-    assert_int_equal(g_reset_vol_scalar, 7U);
-    assert_int_equal(g_reset_validate_calls, 0U);
-}
-
-/**
- * @brief VOLATILE 字节串把长度置 0（空串），不写 `block_default`。
- *
- * `block_len` 是容量上限，不是默认值长度——库无从知道默认内容多长。需要恢复
- * 具体默认字节的应用在 `reset` 钩子里做。
- */
-static void test_od_reset_restores_volatile_bytes(void** state)
-{
-    (void) state;
-    assert_int_equal(g_reset_vol_bytes_len, RESET_VOL_BYTES_CAP);
-
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(&g_reset_app, NULL)));
-    assert_int_equal(g_reset_vol_bytes_len, 0U);
-
-    /* 表项已经声明了 block_default（见 reset_setup），长度照样归 0：库不猜
-     * 默认内容的长度。 */
-    assert_memory_equal(g_reset_entries[1].block_default, k_reset_bytes_default,
-                        RESET_VOL_BYTES_DEFAULT_LEN);
-    assert_int_equal(g_reset_vol_bytes_len, 0U);
-}
-
-/**
- * @brief DS 集合的表项**不**由本函数复位（归 `iolink_ds_factory_reset()`）。
- *
- * 两边都处理会让同一条表项被写两次、`on_change` 触发两次。
- */
-static void test_od_reset_skips_ds_entries(void** state)
-{
-    (void) state;
-    assert_int_equal(g_reset_ds_scalar, 0x5AU);
-
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(&g_reset_app, NULL)));
-
-    assert_int_equal(g_reset_ds_scalar, 0x5AU);
-}
-
-/** @brief `on_change` 对每条被库复位的表项各触发一次，应用据此落盘。 */
-static void test_od_reset_notifies_on_change_per_entry(void** state)
-{
-    (void) state;
-    assert_int_equal(g_reset_on_change_calls, 0U);
-
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(&g_reset_app, NULL)));
-
-    /* 标量 + 字节串；DS 与 HANDLER 表项不参与。 */
-    assert_int_equal(g_reset_on_change_calls, 2U);
-}
-
-/**
- * @brief `IOLINK_OD_WRITE_TRIGGER` 表项不被复位：值不保存，动作也不执行。
- *
- * TRIGGER 的语义是"写只触发动作、不保存值"（示教/学习一类）。工厂复位时写
- * 默认值会让 0x82 凭空执行一次动作，这是可观测量（应用会重新标定）。
- */
-static void test_od_reset_skips_trigger_entries(void** state)
-{
-    (void) state;
-    assert_int_equal(g_reset_trigger_value, 0x5AU);
-
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(&g_reset_app, NULL)));
-
-    assert_int_equal(g_reset_trigger_value, 0x5AU);
-    assert_int_equal(g_reset_trigger_actions, 0U);
-}
-
-/** @brief 只读 STORAGE 表项不被复位：主站写不了它，它也不是参量。 */
-static void test_od_reset_skips_read_only_entries(void** state)
-{
-    (void) state;
-    assert_int_equal(g_reset_ro_value, 0x5AU);
-
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(&g_reset_app, NULL)));
-
-    assert_int_equal(g_reset_ro_value, 0x5AU);
-}
-
-/**
- * @brief `scalar_default` 越界时复位失败，而不是"不判范围"地硬写。
- *
- * 复位跳过应用自己的 `validate`，但 datatype codec 的长度/范围检查仍然生效
- * （与 `iolink_ds_factory_reset()` 同一口径）。默认值越界说明表项自相矛盾，
- * 此时失败是正确结果。这里用裸表项绕开初始化自检（`IOLINK_FEATURE_VALIDATE`
- * 开启时它会被 `OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝）。
- */
-static void test_od_reset_reports_out_of_range_default(void** state)
-{
-    (void) state;
-    uint8_t value = 0x5AU;
-    iolink_od_entry_t entry = {.index = RESET_VOL_SCALAR_IDX,
-                               .datatype = IOLINK_OD_DT_U8,
-                               .access = IOLINK_OD_ACCESS_RW,
-                               .write_semantics = IOLINK_OD_WRITE_STORE,
-                               .storage = IOLINK_OD_STORAGE_VOLATILE,
-                               .handler = IOLINK_OD_HANDLER_NONE,
-                               .backend = IOLINK_OD_BACKEND_STORAGE,
-                               .u.storage = {.value = &value, .str_len = NULL},
-                               .range_min = 0U,
-                               .range_max = 10U,
-                               .scalar_default = 200U,
-                               .name = "BadDefault"};
-    iolink_od_app_t app = {.entries = &entry, .count = 1U, .reset = NULL};
-
-    const iolink_result_t failed = iolink_od_reset_app(&app, NULL);
-
-    assert_false(iolink_result_succeeded(failed));
-    assert_int_equal(failed.code, IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
-    /* 越界值没有被硬写进去。 */
-    assert_int_equal(value, 0x5AU);
-}
-
-/**
- * @brief `entries == NULL && count > 0` 是畸形表：显式失败，不解引用空指针。
- *
- * 初始化自检只在 `IOLINK_FEATURE_VALIDATE=1` 时跑，OD-only 集成方与裁剪构建
- * 都可能把畸形表送到这里。
- */
-static void test_od_reset_rejects_entries_null_with_count(void** state)
-{
-    (void) state;
-    const iolink_od_app_t app = {.entries = NULL, .count = 3U, .reset = od_reset_hook};
-
-    const iolink_result_t failed = iolink_od_reset_app(&app, NULL);
-
-    assert_false(iolink_result_succeeded(failed));
-    assert_int_equal(failed.code, IOLINK_RESULT_INVALID);
-    assert_int_equal(g_reset_probe.calls, 0U);
-}
-
-/**
- * @brief 钩子在库侧复位**之后**被调用一次。
- *
- * 顺序是契约的一部分：钩子负责应用私有状态，它看到 VOLATILE 参量时那些参量
- * 必须已经是默认值，否则钩子会基于旧值做判断。只断言 `calls == 1` 无法区分
- * "先钩子后表项"。
- */
-static void test_od_reset_calls_hook_after_entries(void** state)
-{
-    (void) state;
-    assert_int_equal(g_reset_probe.calls, 0U);
-
-    assert_true(iolink_result_succeeded(iolink_od_reset_app(&g_reset_app, NULL)));
-
-    assert_int_equal(g_reset_probe.calls, 1U);
-    assert_ptr_equal(g_reset_probe.last_app, &g_reset_app);
-    assert_int_equal(g_reset_probe.scalar_at_call, 7U);
-}
-
-/** @brief 库侧成功但钩子失败：整体失败，错误来自钩子。 */
-static void test_od_reset_reports_hook_failure(void** state)
-{
-    (void) state;
     g_reset_probe.result = iolink_result_error((int16_t) IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
 
-    const iolink_result_t failed = iolink_od_reset_app(&g_reset_app, NULL);
+    const iolink_result_t failed = iolink_od_reset_app(&app, NULL);
 
     assert_false(iolink_result_succeeded(failed));
     assert_int_equal(failed.code, IOLINK_ISDU_ERROR_FUNCTION_TEMP_UNAVAIL);
-    /* 库侧仍然生效了：失败不回滚已复位的表项。 */
-    assert_int_equal(g_reset_vol_scalar, 7U);
+    assert_int_equal(g_reset_probe.calls, 1U);
+}
+
+/**
+ * @brief 复位不碰表项：不调用 `validate`、不触发 `on_change`、不改应用值。
+ *
+ * 默认值整块写入是应用侧的事；库只负责在正确时机调用一次回调。
+ */
+static void test_od_reset_leaves_entries_alone(void** state)
+{
+    (void) state;
+    iolink_od_app_t app = {.entries = k_change_entry, .count = 1U, .defaults = od_defaults_hook};
+
+    (void) memset(&g_reset_probe, 0, sizeof(g_reset_probe));
+    g_reset_probe.result = iolink_result_ok(0U);
+    g_od_change_calls = 0;
+
+    assert_true(iolink_result_succeeded(iolink_od_reset_app(&app, NULL)));
+    assert_int_equal(g_reset_probe.calls, 1U);
+    assert_int_equal(g_od_change_calls, 0);
 }
 
 /** @brief NULL 表：直接成功，不解引用任何东西。 */
@@ -2104,10 +1791,10 @@ static void test_od_reset_null_table_succeeds(void** state)
 static uint16_t g_subindex_values[2];
 static iolink_od_entry_t k_subindex_entries[] = {
     IOLINK_OD_STORAGE_SCALAR(SUBINDEX_IDX, &g_subindex_values[0], IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
                              "SubindexOne", NULL, NULL),
     IOLINK_OD_STORAGE_SCALAR(SUBINDEX_IDX, &g_subindex_values[1], IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U,
+                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU,
                              "SubindexTwo", NULL, NULL),
 };
 
@@ -2118,7 +1805,6 @@ static iolink_od_entry_t k_subindex_entries[] = {
 typedef struct
 {
     unsigned calls;                          /**< 回调被调用次数 */
-    unsigned reset_calls;                    /**< 旧 `reset` 钩子被调用次数 */
     iolink_result_t result;                  /**< 回调返回值 */
     iolink_app_t* IOLINK_NULLABLE last_self; /**< 回调收到的实例指针 */
     bool last_notify;                        /**< 回调收到的 notify */
@@ -2134,21 +1820,11 @@ static iolink_result_t defaults_hook(iolink_app_t* IOLINK_NULLABLE self, bool no
     return g_defaults_probe.result;
 }
 
-static iolink_result_t defaults_reset_hook(iolink_app_t* IOLINK_NULLABLE self,
-                                           const iolink_od_app_t* app)
-{
-    (void) self;
-    (void) app;
-    g_defaults_probe.reset_calls++;
-    return iolink_result_ok(0U);
-}
-
 /* 参数错误必须显式失败，且不得退化为调用旧 `reset` 钩子。 */
 static void test_od_apply_defaults_rejects_missing_hook(void** state)
 {
     (void) state;
-    const iolink_od_app_t no_defaults = {
-        .entries = k_change_entry, .count = 1U, .reset = defaults_reset_hook};
+    const iolink_od_app_t no_defaults = {.entries = k_change_entry, .count = 1U};
 
     (void) memset(&g_defaults_probe, 0, sizeof(g_defaults_probe));
     g_defaults_probe.result = iolink_result_ok(0U);
@@ -2158,7 +1834,6 @@ static void test_od_apply_defaults_rejects_missing_hook(void** state)
     assert_int_equal(iolink_od_apply_defaults(&no_defaults, NULL, true).code,
                      IOLINK_RESULT_INVALID);
     assert_int_equal(g_defaults_probe.calls, 0U);
-    assert_int_equal(g_defaults_probe.reset_calls, 0U);
     /* 表项上的 on_change 同样不得触发。 */
     assert_int_equal(g_od_change_calls, 0);
 }
@@ -2168,8 +1843,7 @@ static void test_od_apply_defaults_passes_arguments(void** state)
 {
     (void) state;
     static int sentinel;
-    iolink_od_app_t app = {.entries = k_change_entry, .count = 1U, .reset = defaults_reset_hook};
-    app.defaults = defaults_hook;
+    iolink_od_app_t app = {.entries = k_change_entry, .count = 1U, .defaults = defaults_hook};
 
     (void) memset(&g_defaults_probe, 0, sizeof(g_defaults_probe));
     g_defaults_probe.result = iolink_result_ok(0U);
@@ -2189,8 +1863,7 @@ static void test_od_apply_defaults_passes_arguments(void** state)
     assert_false(g_defaults_probe.last_notify);
     assert_ptr_equal(g_defaults_probe.last_self, (iolink_app_t*) &sentinel);
 
-    /* 整块入口不碰表项：不调用旧 reset，也不触发 on_change。 */
-    assert_int_equal(g_defaults_probe.reset_calls, 0U);
+    /* 整块入口不碰表项：不触发 on_change。 */
     assert_int_equal(g_od_change_calls, 0);
 }
 
@@ -2317,34 +1990,18 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_device_specific_fallback, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_truncated_requests_never_execute, od_setup,
                                         od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_without_hook_succeeds, od_setup, od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_hook_receives_self_and_table, od_setup,
+        cmocka_unit_test_setup_teardown(test_od_reset_without_defaults_fails, od_setup,
                                         od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_hook_failure_rejects_factory_reset, od_setup,
+        cmocka_unit_test_setup_teardown(test_od_reset_calls_defaults_with_notify, od_setup,
                                         od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_hook_success_accepts_factory_reset, od_setup,
+        cmocka_unit_test_setup_teardown(test_od_reset_defaults_failure_rejects_factory_reset,
+                                        od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_defaults_success_accepts_factory_reset,
+                                        od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_reports_defaults_failure, od_setup,
                                         od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_restores_volatile_scalar, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_restores_volatile_bytes, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_skips_ds_entries, reset_setup, od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_notifies_on_change_per_entry, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_skips_trigger_entries, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_skips_read_only_entries, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_reports_out_of_range_default, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_rejects_entries_null_with_count, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_calls_hook_after_entries, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_reports_hook_failure, reset_setup,
-                                        od_teardown),
-        cmocka_unit_test_setup_teardown(test_od_reset_null_table_succeeds, reset_setup,
-                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_leaves_entries_alone, od_setup, od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_reset_null_table_succeeds, od_setup, od_teardown),
         cmocka_unit_test_setup_teardown(test_od_apply_defaults_rejects_missing_hook, od_setup,
                                         od_teardown),
         cmocka_unit_test_setup_teardown(test_od_apply_defaults_passes_arguments, od_setup,

@@ -635,7 +635,7 @@ static void device_od_change(iolink_app_t* IOLINK_NULLABLE self, const iolink_od
 
 static const iolink_od_entry_t k_device_od_entries[] = {
     IOLINK_OD_STORAGE_SCALAR(0x0200U, &g_od_scalar, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 7U, "DeviceOdScalar",
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "DeviceOdScalar",
                              device_od_validate, device_od_change),
 };
 
@@ -884,13 +884,13 @@ static iolink_result_t pair_read_b(iolink_app_t* IOLINK_NULLABLE self,
 
 static const iolink_od_entry_t k_pair_entries_a[] = {
     IOLINK_OD_HANDLER_SCALAR(0x0210U, IOLINK_OD_DT_U16, 0U, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "PairA", pair_read_a,
-                             NULL, NULL, NULL),
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "PairA", pair_read_a, NULL,
+                             NULL, NULL),
 };
 static const iolink_od_entry_t k_pair_entries_b[] = {
     IOLINK_OD_HANDLER_SCALAR(0x0211U, IOLINK_OD_DT_U16, 0U, IOLINK_OD_WRITE_VOLATILE,
-                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, 0U, "PairB", pair_read_b,
-                             NULL, NULL, NULL),
+                             IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFFFU, "PairB", pair_read_b, NULL,
+                             NULL, NULL),
 };
 
 static void test_device_two_instances_do_not_cross(void** state)

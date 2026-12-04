@@ -38,7 +38,7 @@
           <Datatype xsi:type="OctetStringT" fixedLength="64" />
           <Name textId="T_V_OD_0100" />
         </Variable>
-        <Variable id="V_OD_0101" index="257" accessRights="rw" defaultValue="0">
+        <Variable id="V_OD_0101" index="257" accessRights="rw">
           <Datatype xsi:type="UIntegerT" bitLength="16">
             <ValueRange lowerValue="0" upperValue="65535" />
           </Datatype>
@@ -166,7 +166,7 @@
       <Text id="T_Menu_Parameter" value="Parameter" />
     </PrimaryLanguage>
   </ExternalTextCollection>
-  <Stamp crc="2807710422">
+  <Stamp crc="262092118">
     <Checker name="iolinki-iodd-cli" version="V1.0" />
   </Stamp>
 </IODevice>

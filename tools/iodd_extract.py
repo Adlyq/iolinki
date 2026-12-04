@@ -204,7 +204,7 @@ def _field_paths(record, prefix=()):
 
 VALUE_FIELDS = ('index', 'subindex', 'max_subindex', 'datatype', 'access', 'write_semantics',
                 'storage', 'handler', 'backend', 'block_len', 'capacity', 'range_min',
-                'range_max', 'scalar_default')
+                'range_max')
 HANDLER_FIELDS = ('u_handler_read', 'u_handler_write')
 STORAGE_POINTER_FIELDS = ('u_storage_value', 'u_storage_str_len')
 NULLABLE_FIELDS = ('name', 'validate', 'on_change')
@@ -500,23 +500,6 @@ def _range_bounds(values, prefix, kind, where):
     return low, high
 
 
-def _apply_default(variable, kind, default, semantics, where):
-    """标量默认值：非 TRIGGER 项必须落在合法值域，TRIGGER 项不参与值存储。
-
-    默认值是表项自己的字段，STORAGE 与 HANDLER 标量都携带它（HANDLER 的默认
-    值由应用复位钩子落地），因此这里不按 backend 区分。字节串没有默认内容
-    模型（`block_default` 不在 IODD 导出范围）。`src/od.c` 的同名规则是
-    `IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK`。
-    """
-    if kind == 'OCTET_STRING':
-        return
-    low, high = variable['lowerValue'], variable['upperValue']
-    if low <= default <= high:
-        variable['defaultValue'] = default
-    elif semantics != 'TRIGGER':
-        raise ExtractionError(f'{where}: default value {default} outside [{low}, {high}]')
-
-
 def _tables(ast, source):
     declarations = ast.entries(source)
     if not declarations:
@@ -658,8 +641,6 @@ def extract(source, config):
                     bit_length = SCALAR_WIDTHS.get(kind, 1)
                     low, high = _range_bounds(values, prefix, kind, where)
                     variable = _variable(index, None, kind, bit_length, access_rights, low, high)
-                    _apply_default(variable, kind, values[prefix + '_scalar_default'],
-                                   write_semantics, where)
                 key = (index, subindex)
                 if key in seen:
                     raise ExtractionError(

@@ -186,42 +186,12 @@ typedef iolink_result_t (*iolink_od_write_fn)(iolink_app_t* IOLINK_NULLABLE self
                                               const uint8_t* IOLINK_NULLABLE data, size_t len);
 
 /**
- * @brief 应用表复位钩子（SystemCommand 0x82 / 0x83 与设备层复位）。
- *
- * 库先复位它自己能决定的表项（见 @ref iolink_od_reset_app 的分工：DS 集合归
- * `iolink_ds_factory_reset()`，`IOLINK_OD_STORAGE_VOLATILE` 参数归
- * `iolink_od_reset_app()`），**然后**调用本钩子。留给钩子的是默认值只存在于
- * 应用实现里的那部分：`HANDLER` 后端（计算型对象）与应用私有状态。
- * 内建处理器表项由 ISDU 层各自的复位逻辑处理（`isdu_reset_access_locks()`、
- * `isdu_reset_error_counters()`、`isdu_reset_diagnostics()` 等），不经过本钩子。
- *
- * 它是**唯一能报告"库不知道默认值那部分"失败**的位置：返回非零会让协议层回
- * 否定应答 `0x36`（FUNCTION_TEMP_UNAVAIL；具体错误码只进设备侧日志，主站看到
- * 的恒为 `0x36`），且 0x82/0x83 后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与
- * `on_reset` 通知都不再执行，主站因此看到一个一致的"复位未完成"状态。
- * `on_reset` 是提交后的通知，无法否决。
- *
- * @param self 应用实例指针（`iolink_device_app_t::self`，可为 NULL）
- * @param app  本表（即包含本钩子的那个 `iolink_od_app_t`）
- * @return 0 表示成功；非零使 0x82/0x83 回 `0x36`，设备层复位接口则把它作为
- *         失败码返回。成功用 `iolink_result_ok(0U)`
- *
- * @note 回调在主上下文的 ISDU 服务过程中运行，不得阻塞或重入 `iolink_*`。
- */
-typedef iolink_result_t (*iolink_od_reset_fn)(iolink_app_t* IOLINK_NULLABLE self,
-                                              const iolink_od_app_t* app);
-
-/**
  * @brief 应用默认值整块写入。
  *
  * 库只负责在正确时机调用；内容与长度由应用决定（通常是 `od_data_t` 整块赋值
  * 加定长对象的发布长度）。`notify == true` 表示这次默认值属于**复位事件**，
  * 应用应当持久化（例如置脏 NV）；`notify == false` 表示**初始化**，回调必须
  * 无副作用。
- *
- * 与 @ref iolink_od_reset_fn 的关系：`reset` 是逐项复位库能处理的表项之后再
- * 调用一次的旧钩子，`defaults` 是整块写入的新入口。当前阶段两者并存，库不会
- * 因为存在 `defaults` 而跳过 `reset`（见 `iolink_od_apply_defaults()`）。
  *
  * @param self   应用实例指针（声明允许为 NULL 的实现原样接收）。
  * @param notify 见上。
@@ -397,18 +367,6 @@ typedef enum
 #define IOLINK_OD_DETAIL_DT_RANGE_OK(datatype_, high_) \
     (((uint64_t) (high_)) <= ((uint64_t) IOLINK_OD_DETAIL_DT_MAX(datatype_)))
 
-/**
- * @brief 非 TRIGGER 项的默认值必须落在声明范围内。
- *
- * TRIGGER 项的值不参与存储，默认值只是"未被使用的占位"，因此不施加值域
- * 约束——否则会误拒 Teach 一类 `low = high = 1` 而默认值写 0 的合法描述。
- * 比较统一提升到 `int64_t`，避免 `uint32_t` 上限与有符号实参混比时的
- * 整型提升陷阱。
- */
-#define IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK(semantics_, low_, high_, def_) \
-    (((semantics_) == IOLINK_OD_WRITE_TRIGGER) ||                           \
-     (((int64_t) (low_) <= (int64_t) (def_)) && ((int64_t) (def_) <= (int64_t) (high_))))
-
 /** @brief 可写 STORAGE 字节串必须给出协议长度上限（否则写入越过应用缓冲）。 */
 #define IOLINK_OD_DETAIL_BYTES_BOUND_OK(access_, block_len_) \
     (!(((access_) & IOLINK_OD_ACCESS_WRITE) != 0U) || ((block_len_) > 0U))
@@ -449,15 +407,6 @@ typedef enum
     (IOLINK_OD_DETAIL_BOOL_VALUE_OK(low_) && IOLINK_OD_DETAIL_BOOL_VALUE_OK(high_) && \
      ((low_) <= (high_)))
 
-/**
- * @brief BOOL 的默认值约束：非 TRIGGER 项必须落在 0..1，TRIGGER 项不受限。
- *
- * TRIGGER 的值不参与存储，默认值只是占位，因此只要求能被 `uint32_t` 字段
- * 表示（由构造器的 `FITS_U32` 负责）；对它施加值域约束会误拒合法描述。
- */
-#define IOLINK_OD_DETAIL_BOOL_DEFAULT_OK(semantics_, def_) \
-    (((semantics_) == IOLINK_OD_WRITE_TRIGGER) || IOLINK_OD_DETAIL_BOOL_VALUE_OK(def_))
-
 /** @brief BOOL 绑定一个单字节对象。 */
 #define IOLINK_OD_DETAIL_BOOL_WIDTH_OK(ptr_) (sizeof(*(ptr_)) == 1U)
 
@@ -468,9 +417,12 @@ typedef enum
  * 可表示性单独列出：`index_`（`0x10040` 会截断成合法的 `0x0040`）、
  * `access_`（`0x0101` 会截断成合法的 `RO`）、`block_len_`（`256` 会截断
  * 成 `0`，而 `0` 在协议语义里表示"无上限"）、`capacity_`。
+ *
+ * 默认值不再属于表项，因此这里没有默认值的值域检查：默认值由应用的
+ * @ref iolink_od_defaults_fn 整块写入，合法性由应用自己的测试保证。
  */
 #define IOLINK_OD_DETAIL_CHECKS_STORAGE_SCALAR(index_, ptr_, access_, semantics_, storage_, low_, \
-                                               high_, def_)                                       \
+                                               high_)                                             \
     (IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U16(index_)) +                                 \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_INDEX_OK(index_)) +                                 \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SCALAR_WIDTH_OK(ptr_)) +                            \
@@ -480,14 +432,12 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +               \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(low_)) +                                   \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(high_)) +                                  \
-     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(def_)) +                                   \
      IOLINK_OD_DETAIL_ASSERT(                                                                     \
          IOLINK_OD_DETAIL_DT_RANGE_OK(IOLINK_OD_DETAIL_DT_FROM_WIDTH(ptr_), high_)) +             \
-     IOLINK_OD_DETAIL_ASSERT(((int64_t) (low_) <= (int64_t) (high_))) +                           \
-     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK(semantics_, low_, high_, def_)))
+     IOLINK_OD_DETAIL_ASSERT(((int64_t) (low_) <= (int64_t) (high_))))
 
 #define IOLINK_OD_DETAIL_CHECKS_STORAGE_BOOL(index_, ptr_, access_, semantics_, storage_, low_, \
-                                             high_, def_)                                       \
+                                             high_)                                             \
     (IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U16(index_)) +                               \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_INDEX_OK(index_)) +                               \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BOOL_WIDTH_OK(ptr_)) +                            \
@@ -495,12 +445,7 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_ACCESS_MASK_OK(access_)) +                        \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_LOCK_IMPL_OK(access_)) +                          \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +             \
-     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BOOL_RANGE_OK(low_, high_)) +                     \
-     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(def_)) +                                 \
-     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BOOL_DEFAULT_OK(semantics_, def_)) +              \
-     IOLINK_OD_DETAIL_ASSERT(                                                                   \
-         IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK(semantics_, low_, high_, def_)) *                 \
-         0U)
+     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BOOL_RANGE_OK(low_, high_)))
 
 #define IOLINK_OD_DETAIL_CHECKS_STORAGE_BYTES(index_, access_, semantics_, storage_, block_len_, \
                                               capacity_)                                         \
@@ -515,7 +460,7 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(block_len_)))
 
 #define IOLINK_OD_DETAIL_CHECKS_HANDLER_SCALAR(index_, datatype_, policy_, semantics_, storage_, \
-                                               low_, high_, def_)                                \
+                                               low_, high_)                                      \
     (IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U16(index_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_INDEX_OK(index_)) +                                \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(policy_)) +                                \
@@ -526,10 +471,8 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +              \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(low_)) +                                  \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(high_)) +                                 \
-     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U32(def_)) +                                  \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_DT_RANGE_OK(datatype_, high_)) +                   \
-     IOLINK_OD_DETAIL_ASSERT(((int64_t) (low_) <= (int64_t) (high_))) +                          \
-     IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_DEFAULT_IN_RANGE_OK(semantics_, low_, high_, def_)))
+     IOLINK_OD_DETAIL_ASSERT(((int64_t) (low_) <= (int64_t) (high_))))
 
 #define IOLINK_OD_DETAIL_CHECKS_HANDLER_BYTES(index_, policy_, semantics_, storage_, block_len_) \
     (IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U16(index_)) +                                \
@@ -540,8 +483,6 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_SEMANTICS_OK(semantics_, storage_)) +              \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BYTES_BOUND_OK(policy_, block_len_)) +             \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(block_len_)))
-
-/** @} */ /* end of iolinki_od_detail */
 
 /**
  * @brief 一个对象字典表项。
@@ -582,20 +523,10 @@ struct iolink_od_entry
             iolink_od_write_fn IOLINK_NULLABLE write; /**< 写值函数（只读对象可为 NULL）。 */
         } handler;
     } u;
-    size_t capacity;         /**< STORAGE 字节串缓冲的真实容量（标量/HANDLER 为 0）。 */
-    uint32_t range_min;      /**< 标量下限（含）。 */
-    uint32_t range_max;      /**< 标量上限（含）。 */
-    uint32_t scalar_default; /**< 标量默认值。 */
-    /**
-     * @brief OctetString 默认值字节；可为 NULL（无默认内容）。
-     *
-     * 非 NULL 时**必须提供至少 @ref iolink_od_entry_t::block_len 个可读字节**：
-     * 消费者按 `block_len` 取内容，字段本身不带长度。这条长度约定与
-     * @ref iolink_od_reset_app 把字节串清成空串的分工无关——那是复位路径
-     * 的选择，不是本字段的契约。
-     */
-    const uint8_t* IOLINK_NULLABLE block_default;
-    const char* name;                               /**< 对象名称（IODD/文档）。 */
+    size_t capacity;    /**< STORAGE 字节串缓冲的真实容量（标量/HANDLER 为 0）。 */
+    uint32_t range_min; /**< 标量下限（含）。 */
+    uint32_t range_max; /**< 标量上限（含）。 */
+    const char* name;   /**< 对象名称（IODD/文档）。 */
     iolink_od_validate_fn IOLINK_NULLABLE validate; /**< 写校验钩子（可为 NULL）。 */
     iolink_od_change_fn IOLINK_NULLABLE on_change;  /**< 写后/触发钩子（可为 NULL）。 */
 };
@@ -625,19 +556,18 @@ struct iolink_od_entry
  * @param storage_   @ref IOLINK_OD_STORAGE_VOLATILE 或 `_DS`。
  * @param low_       下限（含）。
  * @param high_      上限（含）。
- * @param def_       默认值。
  * @param name_      对象名称。
  * @param validate_  写校验钩子，无则 NULL。
  * @param change_    写后/触发钩子，无则 NULL。
  */
-#define IOLINK_OD_STORAGE_SCALAR(index_, ptr_, access_, semantics_, storage_, low_, high_, def_,  \
-                                 name_, validate_, change_)                                       \
+#define IOLINK_OD_STORAGE_SCALAR(index_, ptr_, access_, semantics_, storage_, low_, high_, name_, \
+                                 validate_, change_)                                              \
     {.index = (index_),                                                                           \
      .subindex = 0U,                                                                              \
      .max_subindex = 0U,                                                                          \
      .datatype = (uint8_t) (IOLINK_OD_DETAIL_DT_FROM_WIDTH(ptr_) +                                \
                             IOLINK_OD_DETAIL_CHECKS_STORAGE_SCALAR(                               \
-                                index_, ptr_, access_, semantics_, storage_, low_, high_, def_)), \
+                                index_, ptr_, access_, semantics_, storage_, low_, high_)),       \
      .access = (access_),                                                                         \
      .write_semantics = (semantics_),                                                             \
      .storage = (storage_),                                                                       \
@@ -648,8 +578,6 @@ struct iolink_od_entry
      .capacity = 0U,                                                                              \
      .range_min = (low_),                                                                         \
      .range_max = (high_),                                                                        \
-     .scalar_default = (def_),                                                                    \
-     .block_default = NULL,                                                                       \
      .name = (name_),                                                                             \
      .validate = (validate_),                                                                     \
      .on_change = (change_)}
@@ -658,9 +586,7 @@ struct iolink_od_entry
  * @brief STORAGE BOOL：绑定一个 `uint8_t` 对象，datatype 固定为 BooleanT。
  *
  * 显式构造器而不是"一字节即 BOOL"的猜测：BOOLEAN 的线上值域只有 0/1，
- * `low_`/`high_` 必须落在其中，常量越界在编译期拒绝。`def_` 只在写语义
- * 会保存值时（STORE/VOLATILE）受同一值域限制；@ref IOLINK_OD_WRITE_TRIGGER
- * 的默认值不参与值存储，只要求能被 `uint32_t` 字段表示。
+ * `low_`/`high_` 必须落在其中，常量越界在编译期拒绝。
  *
  * @param index_     ISDU 索引；必须是设备专用范围或标签 0x0018-0x001A。
  * @param ptr_       `uint8_t*` 应用变量地址。
@@ -669,33 +595,30 @@ struct iolink_od_entry
  * @param storage_   `IOLINK_OD_STORAGE_*`。
  * @param low_       下限（0 或 1）。
  * @param high_      上限（0 或 1）。
- * @param def_       默认值；非 TRIGGER 为 0 或 1，TRIGGER 只须能被 uint32_t 表示。
  * @param name_      对象名称。
  * @param validate_  写校验钩子，无则 NULL。
  * @param change_    写后/触发钩子，无则 NULL。
  */
-#define IOLINK_OD_STORAGE_BOOL(index_, ptr_, access_, semantics_, storage_, low_, high_, def_,    \
-                               name_, validate_, change_)                                         \
-    {.index = (index_),                                                                           \
-     .subindex = 0U,                                                                              \
-     .max_subindex = 0U,                                                                          \
-     .datatype = (uint8_t) (IOLINK_OD_DT_BOOL +                                                   \
-                            IOLINK_OD_DETAIL_CHECKS_STORAGE_BOOL(                                 \
-                                index_, ptr_, access_, semantics_, storage_, low_, high_, def_)), \
-     .access = (access_),                                                                         \
-     .write_semantics = (semantics_),                                                             \
-     .storage = (storage_),                                                                       \
-     .handler = IOLINK_OD_HANDLER_NONE,                                                           \
-     .backend = IOLINK_OD_BACKEND_STORAGE,                                                        \
-     .u.storage = {.value = (uint8_t*) (ptr_), .str_len = NULL},                                  \
-     .block_len = 0U,                                                                             \
-     .capacity = 0U,                                                                              \
-     .range_min = (low_),                                                                         \
-     .range_max = (high_),                                                                        \
-     .scalar_default = (def_),                                                                    \
-     .block_default = NULL,                                                                       \
-     .name = (name_),                                                                             \
-     .validate = (validate_),                                                                     \
+#define IOLINK_OD_STORAGE_BOOL(index_, ptr_, access_, semantics_, storage_, low_, high_, name_, \
+                               validate_, change_)                                              \
+    {.index = (index_),                                                                         \
+     .subindex = 0U,                                                                            \
+     .max_subindex = 0U,                                                                        \
+     .datatype = (uint8_t) (IOLINK_OD_DT_BOOL +                                                 \
+                            IOLINK_OD_DETAIL_CHECKS_STORAGE_BOOL(                               \
+                                index_, ptr_, access_, semantics_, storage_, low_, high_)),     \
+     .access = (access_),                                                                       \
+     .write_semantics = (semantics_),                                                           \
+     .storage = (storage_),                                                                     \
+     .handler = IOLINK_OD_HANDLER_NONE,                                                         \
+     .backend = IOLINK_OD_BACKEND_STORAGE,                                                      \
+     .u.storage = {.value = (uint8_t*) (ptr_), .str_len = NULL},                                \
+     .block_len = 0U,                                                                           \
+     .capacity = 0U,                                                                            \
+     .range_min = (low_),                                                                       \
+     .range_max = (high_),                                                                      \
+     .name = (name_),                                                                           \
+     .validate = (validate_),                                                                   \
      .on_change = (change_)}
 
 /**
@@ -738,8 +661,6 @@ struct iolink_od_entry
                    IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BYTES_FIT_OK(block_len_, capacity_))), \
      .range_min = 0U,                                                                              \
      .range_max = 0U,                                                                              \
-     .scalar_default = 0U,                                                                         \
-     .block_default = NULL,                                                                        \
      .name = (name_),                                                                              \
      .validate = (validate_),                                                                      \
      .on_change = (change_)}
@@ -763,7 +684,6 @@ struct iolink_od_entry
  * @param storage_       `IOLINK_OD_STORAGE_*`。
  * @param low_           下限（含）。
  * @param high_          上限（含）。
- * @param def_           默认值。
  * @param name_          对象名称。
  * @param read_          读回调，无则 NULL。
  * @param write_         写回调，无则 NULL。
@@ -771,13 +691,13 @@ struct iolink_od_entry
  * @param change_        写后/触发钩子，无则 NULL。
  */
 #define IOLINK_OD_HANDLER_SCALAR(index_, datatype_, access_policy_, semantics_, storage_, low_, \
-                                 high_, def_, name_, read_, write_, validate_, change_)         \
+                                 high_, name_, read_, write_, validate_, change_)               \
     {.index = (index_),                                                                         \
      .subindex = 0U,                                                                            \
      .max_subindex = 0U,                                                                        \
      .datatype = (uint8_t) ((datatype_) + IOLINK_OD_DETAIL_CHECKS_HANDLER_SCALAR(               \
                                               index_, datatype_, access_policy_, semantics_,    \
-                                              storage_, low_, high_, def_)),                    \
+                                              storage_, low_, high_)),                          \
      .access = (access_policy_),                                                                \
      .write_semantics = (semantics_),                                                           \
      .storage = (storage_),                                                                     \
@@ -788,8 +708,6 @@ struct iolink_od_entry
      .capacity = 0U,                                                                            \
      .range_min = (low_),                                                                       \
      .range_max = (high_),                                                                      \
-     .scalar_default = (def_),                                                                  \
-     .block_default = NULL,                                                                     \
      .name = (name_),                                                                           \
      .validate = (validate_),                                                                   \
      .on_change = (change_)}
@@ -826,8 +744,6 @@ struct iolink_od_entry
      .capacity = 0U,                                                                             \
      .range_min = 0U,                                                                            \
      .range_max = 0U,                                                                            \
-     .scalar_default = 0U,                                                                       \
-     .block_default = NULL,                                                                      \
      .name = (name_),                                                                            \
      .validate = (validate_),                                                                    \
      .on_change = (change_)}
@@ -843,16 +759,6 @@ struct iolink_od_app
 {
     const iolink_od_entry_t* IOLINK_NULLABLE entries; /**< 应用表项数组（空表可为 NULL）。 */
     size_t count;                                     /**< 表项数量。 */
-
-    /**
-     * @brief 把应用表项恢复到出厂默认值（可选，见 @c iolink_od_reset_fn ）。
-     *
-     * NULL 表示应用没有需要额外复位的表项（库只做 DS 集合的复位）。
-     *
-     * 这是逐项复位的旧钩子；@ref defaults 是整块写入的新入口，两者当前并存。
-     * 本包不改变 `reset` 的调用时机与错误语义。
-     */
-    iolink_od_reset_fn IOLINK_NULLABLE reset;
 
     /**
      * @brief 整块写入应用默认值（可选，见 @c iolink_od_defaults_fn ）。
@@ -937,11 +843,6 @@ iolink_result_t iolink_od_decode(const iolink_od_entry_t* entry, const uint8_t* 
  */
 iolink_result_t iolink_od_encode(const iolink_od_entry_t* entry, uint32_t value, uint8_t* out,
                                  size_t cap);
-
-/**
- * @brief 读取表项默认值的线上字节。
- */
-iolink_result_t iolink_od_default(const iolink_od_entry_t* entry, uint8_t* out, size_t cap);
 
 /**
  * @brief 表项来自哪张表（`iolink_od_find` / `iolink_od_at` 的来源出参）。
@@ -1045,43 +946,20 @@ iolink_od_ds_at_app(const iolink_od_app_t* IOLINK_NULLABLE app, size_t i);
 bool iolink_od_is_ds(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index, uint8_t subindex);
 
 /**
- * @brief 把应用表能自己复位的表项写回默认值，再调用应用钩子。
+ * @brief 把运行期参数集恢复成应用默认值（复位入口）。
  *
- * SystemCommand 0x82/0x83 与设备层复位共用。库能处理的是
- * `STORAGE` 后端、`handler == IOLINK_OD_HANDLER_NONE`、可写、且**不在 DS 集合**
- * 里的表项——即 `IOLINK_OD_STORAGE_VOLATILE` 参数：它们的默认值就写在表项里
- * （标量 `scalar_default`），但主站无法通过 DS 备份/恢复它们，因此没有别的
- * 路径会复位。标量按 codec 编码后写入；字节串只把长度置 0（空串）。
- *
- * **这里的"清空"是本函数的分工，不是默认值的通用长度约定。**
- * @ref iolink_od_entry_t::block_default 非 NULL 时仍须提供至少 `block_len`
- * 字节（见该字段的说明）；本函数只是选择不用它——`block_len` 是协议上限，
- * 库无从知道"默认内容有多长"。需要具体默认字节的应用在 `reset` 钩子里写。
- *
- * 跳过 `IOLINK_OD_WRITE_TRIGGER` 表项：该语义是"值不保存、动作由 `on_change`
- * 实现"，复位时写默认值会让工厂复位凭空执行一次动作。也跳过不可写
- * （`IOLINK_OD_ACCESS_RO`）表项：它们不是可复位的参量。
- *
- * 复位走统一写路径，所以每条的 `on_change` 都会触发（应用靠它落盘），但
- * **跳过应用自己的 `validate` 钩子**——默认值是构造期常量，不是主站送来的待审
- * 输入。datatype codec 的长度与范围检查仍然生效（与 `iolink_ds_factory_reset()`
- * 同一口径），因此默认值越界的表项会让复位失败。
- *
- * 跳过 `IOLINK_OD_STORAGE_DS` 表项是有意的分工：那部分由
- * `iolink_ds_factory_reset()` 负责（它还要收敛暂存镜像与校验和）。两边都处理
- * 会让同一条表项被写两次、`on_change` 触发两次。调用方按先 DS、后本函数的
- * 顺序组合即可。
- *
- * `HANDLER` 后端（计算型对象）不归库：默认值只存在于应用的实现里，交给
- * `app->reset`。内建处理器表项由 ISDU 层的复位步骤处理，不经过本函数与钩子。
- * 逐项继续——某个表项失败不回滚已生效的，也不阻止其后的表项；返回第一个错误。
+ * SystemCommand 0x82/0x83、设备层复位与 DS 出厂复位共用。库不逐项复位表项，
+ * 也不跳过任何表项：调用一次 @ref iolink_od_apply_defaults 并把 `notify` 置为
+ * `true`，内容与长度完全由应用的 `defaults` 回调决定（DS 集合的成员同样由应用
+ * 默认值覆盖——复位语义本就如此）。
  *
  * @param app  应用表（可为 NULL；为 NULL 时直接成功）
- * @param self 应用实例指针，原样传给写钩子与 `app->reset`
- * @return 0 全部成功；否则是第一个失败的编码/写入/钩子错误码（正值是 ISDU
- *         ErrorCode，负值是内部错误）
- * @note 只有 `app->reset` 能报告"库不知道默认值的那部分"的失败。调用方负责把
- *       返回值转成自己的失败形式（ISDU 否定应答，或设备层接口的返回码）。
+ * @param self 应用实例指针，原样传给回调
+ * @return `app == NULL` 时为 `IOLINK_RESULT_OK(0U)`；`app->defaults == NULL`
+ *         时为 `IOLINK_RESULT_INVALID`（配置自相矛盾）；否则是回调的返回值
+ *         原样透传（正值是 ISDU ErrorCode，负值是内部错误）。
+ * @note 只有 `app->defaults` 能报告默认值写入的失败。调用方负责把返回值转成
+ *       自己的失败形式（ISDU 否定应答，或设备层接口的返回码）。
  */
 iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
                                     iolink_app_t* IOLINK_NULLABLE self);
@@ -1092,7 +970,8 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
  * 只调用 `app->defaults(self, notify)`；库不解释内容、不逐项复位、不跳过任何
  * 表项，也不做部分回滚。`notify == true` 时等同于一次复位事件。
  *
- * 只允许在主上下文调用（与 @ref iolink_od_reset_app 相同的并发前提）。
+ * 只允许在主上下文调用（与 @ref iolink_od_reset_app 相同的并发前提，后者只是
+ * 本函数的复位专用包装）。
  *
  * @param app    应用对象字典；NULL 或 `app->defaults == NULL` 返回
  *               `IOLINK_RESULT_INVALID`（表项自相矛盾，不静默跳过）。

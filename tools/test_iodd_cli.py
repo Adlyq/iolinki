@@ -45,12 +45,12 @@ def od_flags(*include_dirs, defines=()):
 
 def storage_scalar(index, ptr='g_value', datatype=None, access='IOLINK_OD_ACCESS_RW',
                    semantics='IOLINK_OD_WRITE_VOLATILE', storage='IOLINK_OD_STORAGE_VOLATILE',
-                   low='0U', high='0xFFFFU', default='0U', name='T', validate='NULL',
+                   low='0U', high='0xFFFFU', name='T', validate='NULL',
                    change='NULL'):
     """STORAGE 标量的 datatype 由 `sizeof(*ptr)` 推导，因此这里不传 datatype。"""
     assert datatype is None, 'storage scalars derive the datatype from the object width'
     return (f'IOLINK_OD_STORAGE_SCALAR({index}, &{ptr}, {access}, {semantics}, {storage}, '
-            f'{low}, {high}, {default}, "{name}", {validate}, {change})')
+            f'{low}, {high}, "{name}", {validate}, {change})')
 
 
 SCALAR_OBJECTS = 'static uint16_t g_value;\nstatic uint32_t g_word;\nstatic uint8_t g_flag;\n'
@@ -195,7 +195,7 @@ class IoddCLI(unittest.TestCase):
             tree = ET.parse(self.xml)
             self.assertEqual(tree.find('.//i:PhysicalLayer',NS).get('mSequenceCapability'), '11')
             if name == 'switching_sensor':
-                self.assertEqual([v['defaultValue'] for v in info['variables']], ['5000','200','0',None])
+                self.assertEqual([v['defaultValue'] for v in info['variables']], [None] * 4)
 
     def test_invalid_test_configs_rejected_before_output(self):
         for test in [{'Config2': {'index': 24, 'testValue': '0x49'}},
@@ -316,12 +316,11 @@ class IoddCLI(unittest.TestCase):
         # 或别处的编译错误当成规则命中。
         assert_hit = ('parsing the C object dictionary failed', 'iolink_od_check_')
         handler = (f'IOLINK_OD_HANDLER_SCALAR(0x0100U, IOLINK_OD_DT_U8, 0U, '
-                   f'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "T", '
+                   f'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "T", '
                    f'stub_read, stub_write, NULL, NULL)')
         cases = {
             # 常量范围/默认值越界与保留区索引由头文件断言在编译期拒绝。
             'range': (storage_scalar('0x0100U', low='100U', high='10U'), assert_hit),
-            'default': (storage_scalar('0x0100U', default='70000U'), assert_hit),
             'reserved-index': (storage_scalar('0x0004U'), assert_hit),
             # 可写字节串必须给出协议长度上限。
             'bytes-block': ('IOLINK_OD_STORAGE_BYTES(0x0100U, g_tag, sizeof(g_tag), &g_tag_len, '
@@ -352,34 +351,33 @@ class IoddCLI(unittest.TestCase):
         self.assertFalse(self.xml.exists())
 
     def test_export_datatypes_match_the_c_description(self):
-        """U8/U16/U32/BOOL/bytes 与 HANDLER 的 datatype、长度、权限和默认值。"""
+        """U8/U16/U32/BOOL/bytes 与 HANDLER 的 datatype、长度与权限。"""
         entries = ', '.join([
-            storage_scalar('0x0200U', ptr='g_value', low='0U', high='1000U', default='7U',
-                           name='Counter'),
+            storage_scalar('0x0200U', ptr='g_value', low='0U', high='1000U', name='Counter'),
             storage_scalar('0x0201U', ptr='g_word', access='IOLINK_OD_ACCESS_READ',
-                           low='0U', high='0xFFFFU', default='1U', name='Serial'),
+                           low='0U', high='0xFFFFU', name='Serial'),
             storage_scalar('0x0202U', ptr='g_flag', access='IOLINK_OD_ACCESS_WRITE',
-                           low='0U', high='0xFFU', default='0U', name='Command'),
+                           low='0U', high='0xFFU', name='Command'),
             ('IOLINK_OD_STORAGE_BOOL(0x0203U, &g_flag, IOLINK_OD_ACCESS_RW, '
-             'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 1U, "Enabled", '
+             'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "Enabled", '
              'NULL, NULL)'),
             ('IOLINK_OD_STORAGE_BYTES(0x0204U, g_tag, sizeof(g_tag), &g_tag_len, '
              'IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 4U, '
              '"Tag", NULL, NULL)'),
             ('IOLINK_OD_HANDLER_SCALAR(0x0205U, IOLINK_OD_DT_U16, IOLINK_OD_ACCESS_LOCK_PARAM, '
-             'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 100U, 9U, "Handler", '
+             'IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE, 0U, 100U, "Handler", '
              'stub_read, stub_write, NULL, NULL)'),
             ('IOLINK_OD_HANDLER_SCALAR(0x0206U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE, '
-             'IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, 0U, "ReadOnly", stub_read, NULL, NULL, NULL)'),
+             'IOLINK_OD_STORAGE_VOLATILE, 0U, 0xFFU, "ReadOnly", stub_read, NULL, NULL, NULL)'),
             ('IOLINK_OD_HANDLER_BYTES(0x0207U, 0U, IOLINK_OD_WRITE_VOLATILE, '
              'IOLINK_OD_STORAGE_VOLATILE, 6U, "Block", NULL, stub_write, NULL, NULL)'),
             # TRIGGER + read：可读的动作对象；动作本身给写方向。
             ('IOLINK_OD_HANDLER_SCALAR(0x0208U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER, '
-             'IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U, "Teach", stub_read, NULL, NULL, '
+             'IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, "Teach", stub_read, NULL, NULL, '
              'stub_change)'),
             # 只有动作的 TRIGGER：只写。
             ('IOLINK_OD_HANDLER_SCALAR(0x0209U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_TRIGGER, '
-             'IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, 0U, "Reset", NULL, NULL, NULL, stub_change)'),
+             'IOLINK_OD_STORAGE_VOLATILE, 1U, 1U, "Reset", NULL, NULL, NULL, stub_change)'),
         ])
         variables = {v['index']: v
                      for v in self.od_variables(self.write_od(entries, extra=self.HANDLER_STUBS))}
@@ -400,7 +398,7 @@ class IoddCLI(unittest.TestCase):
             variable = variables[index]
             self.assertEqual((variable['datatype'], variable['bitLength'], variable['accessRights']),
                              (datatype, bits, rights), hex(index))
-            self.assertEqual(variable.get('defaultValue'), default, hex(index))
+            self.assertIsNone(variable.get('defaultValue'), hex(index))
             self.assertEqual(variable.get('lowerValue'), low, hex(index))
             self.assertEqual(variable.get('upperValue'), high, hex(index))
 
@@ -438,17 +436,17 @@ class IoddCLI(unittest.TestCase):
             'static const iolink_od_entry_t t[] = {\n'
             '    IOLINK_OD_STORAGE_SCALAR(APP_IDX_WORD, &g_header_word, IOLINK_OD_ACCESS_RW,\n'
             '                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
-            '                             0U, 0xFFFFU, 0U, APP_NAME_WORD, NULL, NULL),\n'
+            '                             0U, 0xFFFFU, APP_NAME_WORD, NULL, NULL),\n'
             '    IOLINK_OD_STORAGE_SCALAR(0x0201U, &g_state.counter, IOLINK_OD_ACCESS_READ,\n'
             '                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
-            '                             0U, 0xFFFFFFFFU, 0U, "Counter", NULL, NULL),\n'
+            '                             0U, 0xFFFFFFFFU, "Counter", NULL, NULL),\n'
             '    IOLINK_OD_HANDLER_SCALAR(0x0203U, IOLINK_OD_DT_U8, 0U, IOLINK_OD_WRITE_VOLATILE,\n'
-            '                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, "Read only",\n'
+            '                             IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, "Read only",\n'
             '                             stub_read, APP_NO_WRITE, NULL, NULL),\n'
             '#if defined(APP_EXTRA_PARAMETER)\n'
             '    IOLINK_OD_STORAGE_SCALAR(0x0202U, &g_extra, IOLINK_OD_ACCESS_RW,\n'
             '                             IOLINK_OD_WRITE_VOLATILE, IOLINK_OD_STORAGE_VOLATILE,\n'
-            '                             0U, 0xFFU, 0U, "Extra", NULL, NULL),\n'
+            '                             0U, 0xFFU, "Extra", NULL, NULL),\n'
             '#endif\n'
             '};\n')
         variables = {v['index']: v for v in self.od_variables(source, base,
@@ -628,8 +626,8 @@ int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t l
                 error = lib.shim_read(index, 0, data, 8, ctypes.byref(length))
                 self.assertEqual(error, 0)
                 self.assertEqual(length.value, table[index] // 8)
-                self.assertEqual(int.from_bytes(bytes(data[:length.value]), 'big'),
-                                 int(variable['defaultValue']))
+                # 默认值是应用侧事实，IODD 不再携带；这里只校验线长。
+                self.assertIsNone(variable['defaultValue'])
         lib.shim_sample(5432, 1)
         teach = (ctypes.c_uint8 * 1)(1)
         self.assertEqual(lib.shim_write(259, 0, teach, 1), 0)
@@ -639,7 +637,7 @@ int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t l
     def test_boolean_xml_uses_the_boolean_schema_shape(self):
         od = self.write_od(
             'IOLINK_OD_STORAGE_BOOL(0x0203U, &g_flag, IOLINK_OD_ACCESS_RW, '
-            'IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, '
+            'IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, '
             '"Enabled", NULL, NULL)')
         self.generate(od=[od])
         variable = ET.parse(self.xml).getroot().find('.//i:Variable[@index="515"]', NS)
@@ -655,7 +653,7 @@ int shim_write(unsigned index, unsigned sub, const unsigned char* data, size_t l
     def test_boolean_variable_validates_against_official_schema(self):
         od = self.write_od(
             'IOLINK_OD_STORAGE_BOOL(0x0203U, &g_flag, IOLINK_OD_ACCESS_RW, '
-            'IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, 0U, '
+            'IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_VOLATILE, 0U, 1U, '
             '"Enabled", NULL, NULL)')
         self.generate(od=[od])
         self.run_cli('validate', self.xml, '--schema', os.environ['IODD_SCHEMA'])

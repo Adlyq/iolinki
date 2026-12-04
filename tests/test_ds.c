@@ -532,16 +532,26 @@ static const iolink_od_entry_t k_factory_continue_entries[] = {
      .u.storage = {.value = &g_factory_fail_value, .str_len = NULL},
      .range_min = 5U,
      .range_max = 10U,
-     .scalar_default = 1U,
      .name = "FailingDefault"},
     IOLINK_OD_STORAGE_SCALAR(FACTORY_OK_IDX, &g_factory_ok_value, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, 7U, "ResetOk",
-                             NULL, NULL),
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, "ResetOk", NULL,
+                             NULL),
 };
+
+/* 应用默认值入口：复位由它整块写回，库不再逐项读表项里的初始值。 */
+static iolink_result_t factory_continue_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) self;
+    (void) notify;
+    g_factory_fail_value = 200U; /* 越界：表项 range_max = 10 */
+    g_factory_ok_value = 7U;
+    return iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
+}
 
 static const iolink_od_app_t k_factory_continue_app = {
     .entries = k_factory_continue_entries,
     .count = sizeof(k_factory_continue_entries) / sizeof(k_factory_continue_entries[0]),
+    .defaults = factory_continue_defaults,
 };
 
 /* 默认值合法的 DS 标量：复位必然成功，用来观察"复位后校验和是否刷新"。 */
@@ -563,22 +573,32 @@ static const uint8_t k_factory_long_default[FACTORY_LONG_DEFAULT_LEN] = {
 
 static iolink_od_entry_t g_factory_plain_entries[] = {
     IOLINK_OD_STORAGE_SCALAR(FACTORY_PLAIN_IDX, &g_factory_plain_value, IOLINK_OD_ACCESS_RW,
-                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, 7U,
-                             "PlainReset", NULL, NULL),
+                             IOLINK_OD_WRITE_STORE, IOLINK_OD_STORAGE_DS, 0U, 100U, "PlainReset",
+                             NULL, NULL),
     IOLINK_OD_STORAGE_BYTES(FACTORY_LONG_IDX, g_factory_long_value, sizeof(g_factory_long_value),
                             &g_factory_long_len, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_STORE,
                             IOLINK_OD_STORAGE_DS, FACTORY_LONG_DEFAULT_LEN, "LongResetBytes", NULL,
                             NULL),
 };
 
+static iolink_result_t factory_plain_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) self;
+    (void) notify;
+    g_factory_plain_value = 7U;
+    (void) memcpy(g_factory_long_value, k_factory_long_default, FACTORY_LONG_DEFAULT_LEN);
+    g_factory_long_len = FACTORY_LONG_DEFAULT_LEN;
+    return iolink_result_ok(0U);
+}
+
 static const iolink_od_app_t k_factory_plain_app = {
     .entries = g_factory_plain_entries,
     .count = sizeof(g_factory_plain_entries) / sizeof(g_factory_plain_entries[0]),
+    .defaults = factory_plain_defaults,
 };
 
-/* HANDLER 表项不归库的工厂复位管理：保持写前值，复位返回 0，由应用的
- * on_reset(IOLINK_RESET_FACTORY/BACK_TO_BOX) 恢复。 */
-static void test_ds_factory_reset_skips_handler_entries(void** state)
+/* 没有默认值回调时复位显式失败：库不再逐项猜默认值，也不静默跳过。 */
+static void test_ds_factory_reset_without_defaults_fails(void** state)
 {
     (void) state;
     iolink_ds_ctx_t ds;
@@ -589,13 +609,13 @@ static void test_ds_factory_reset_skips_handler_entries(void** state)
     g_vendor_param_len = sizeof(value);
     (void) memcpy(g_vendor_param, value, sizeof(value));
 
-    assert_int_equal(iolink_ds_factory_reset(&ds), 0);
+    assert_int_equal(iolink_ds_factory_reset(&ds), -1);
     assert_int_equal(g_vendor_param_len, sizeof(value));
     assert_memory_equal(g_vendor_param, value, sizeof(value));
 }
 
-/* 部分表项失败后继续：失败项保持原值，返回第一个错误；其后的表项仍复位。 */
-static void test_ds_factory_reset_continues_after_failure(void** state)
+/* 回调的失败码原样上抛；库不回滚回调已经写下的值（整块回调由应用负责）。 */
+static void test_ds_factory_reset_reports_defaults_failure(void** state)
 {
     (void) state;
     iolink_ds_ctx_t ds;
@@ -606,7 +626,7 @@ static void test_ds_factory_reset_continues_after_failure(void** state)
     g_factory_ok_value = 42U;
 
     assert_int_equal(iolink_ds_factory_reset(&ds), IOLINK_ISDU_ERROR_PAR_VAL_OUT_OF_RNG);
-    assert_int_equal(g_factory_fail_value, 3U);
+    assert_int_equal(g_factory_fail_value, 200U);
     assert_int_equal(g_factory_ok_value, 7U);
 }
 
@@ -617,6 +637,15 @@ static void test_ds_factory_reset_continues_after_failure(void** state)
  * 在调用复位前会自行 abort，但直接调用 `iolink_ds_factory_reset()` 的路径
  * （设备层延迟复位）没有那一步。
  */
+/* 复位入口：恢复成测试参数的初始值。 */
+static iolink_result_t reset_params_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) self;
+    (void) notify;
+    test_params_factory_reset(test_env_params(&g_test_env));
+    return iolink_result_ok(0U);
+}
+
 static void test_ds_factory_reset_discards_active_upload(void** state)
 {
     (void) state;
@@ -625,7 +654,9 @@ static void test_ds_factory_reset_discards_active_upload(void** state)
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
     assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
-    iolink_ds_bind_sources(&ds, test_params_od(test_env_params(&g_test_env)));
+    iolink_od_app_t app = *test_params_od(test_env_params(&g_test_env));
+    app.defaults = reset_params_defaults;
+    iolink_ds_bind_sources(&ds, &app);
 
     /* 只摆状态：`ds_upload_flag` 归调用方按命令语义处理，复位本身不动它。 */
     ds.state = IOLINK_DS_STATE_UPLOADING;
@@ -652,9 +683,8 @@ static void test_ds_factory_reset_rebuilds_size_and_checksum(void** state)
 
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
-    /* 字节串的默认内容只能运行期补：`IOLINK_OD_STORAGE_BYTES` 把 block_default
-     * 固定为 NULL，而复位正是按它写回默认值。 */
-    g_factory_plain_entries[1].block_default = k_factory_long_default;
+    /* 默认值由 `factory_plain_defaults` 整块写入（含那条 48 字节字节串）：
+     * 表项不再携带初始值，复位路径只调用应用回调。 */
 
     assert_int_equal(iolink_ds_init(&ds, &s_no_instance_cell), 0);
     merged = test_od_with_tags(&k_factory_plain_app, test_params_od(test_env_params(&g_test_env)),
@@ -929,11 +959,22 @@ static iolink_od_entry_t g_too_many_entries[TOO_MANY_COUNT];
  * 项目规则要求这种情形显式失败。用例先把 `current_checksum` 设成哨兵值，
  * 断言失败后它没被改写。
  */
+static iolink_result_t too_many_defaults(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    (void) self;
+    (void) notify;
+    for (size_t i = 0U; i < TOO_MANY_COUNT; i++) {
+        g_too_many_values[i] = 0U;
+    }
+    return iolink_result_ok(0U);
+}
+
 static void test_ds_factory_reset_fails_when_image_overflows(void** state)
 {
     (void) state;
     iolink_ds_ctx_t ds;
-    iolink_od_app_t app = {.entries = g_too_many_entries, .count = TOO_MANY_COUNT};
+    iolink_od_app_t app = {
+        .entries = g_too_many_entries, .count = TOO_MANY_COUNT, .defaults = too_many_defaults};
 
     test_env_init(&g_test_env, NULL);
     test_env_reset_params(&g_test_env);
@@ -950,7 +991,6 @@ static void test_ds_factory_reset_fails_when_image_overflows(void** state)
                                 .u.storage = {.value = &g_too_many_values[i], .str_len = NULL},
                                 .range_min = 0U,
                                 .range_max = 200U,
-                                .scalar_default = 7U,
                                 .name = "TooMany"};
     }
 
@@ -1547,7 +1587,7 @@ static void test_ds_apply_precheck_rejects_before_write(void** state)
     static uint16_t value;
     static const iolink_od_entry_t entries[] = {
         IOLINK_OD_STORAGE_SCALAR(0x01B0U, &value, IOLINK_OD_ACCESS_RW, IOLINK_OD_WRITE_VOLATILE,
-                                 IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, 0U, "Checked", reject_validate,
+                                 IOLINK_OD_STORAGE_DS, 0U, 0xFFFFU, "Checked", reject_validate,
                                  NULL),
     };
     static const iolink_od_app_t app = {
@@ -1766,8 +1806,8 @@ int main(void)
         cmocka_unit_test(test_ds_bound_params_restore_device_context_only),
         cmocka_unit_test(test_ds_apply_rejects_truncated),
         cmocka_unit_test(test_ds_vendor_param_set_round_trip),
-        cmocka_unit_test(test_ds_factory_reset_skips_handler_entries),
-        cmocka_unit_test(test_ds_factory_reset_continues_after_failure),
+        cmocka_unit_test(test_ds_factory_reset_without_defaults_fails),
+        cmocka_unit_test(test_ds_factory_reset_reports_defaults_failure),
         cmocka_unit_test(test_ds_factory_reset_rebuilds_size_and_checksum),
         cmocka_unit_test(test_ds_factory_reset_discards_active_upload),
         cmocka_unit_test(test_ds_factory_reset_fails_when_image_overflows),

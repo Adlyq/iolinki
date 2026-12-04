@@ -34,19 +34,19 @@
         <StdVariableRef id="V_ProductName" />
         <StdVariableRef id="V_ApplicationSpecificTag" />
         <StdVariableRef id="V_ProductID" defaultValue="switching-sensor" />
-        <Variable id="V_OD_0100" index="256" accessRights="rw" defaultValue="5000">
+        <Variable id="V_OD_0100" index="256" accessRights="rw">
           <Datatype xsi:type="UIntegerT" bitLength="16">
             <ValueRange lowerValue="0" upperValue="65535" />
           </Datatype>
           <Name textId="T_V_OD_0100" />
         </Variable>
-        <Variable id="V_OD_0101" index="257" accessRights="rw" defaultValue="200">
+        <Variable id="V_OD_0101" index="257" accessRights="rw">
           <Datatype xsi:type="UIntegerT" bitLength="16">
             <ValueRange lowerValue="0" upperValue="65535" />
           </Datatype>
           <Name textId="T_V_OD_0101" />
         </Variable>
-        <Variable id="V_OD_0102" index="258" accessRights="rw" defaultValue="0">
+        <Variable id="V_OD_0102" index="258" accessRights="rw">
           <Datatype xsi:type="UIntegerT" bitLength="8">
             <ValueRange lowerValue="0" upperValue="1" />
           </Datatype>
@@ -150,7 +150,7 @@
       <Text id="T_Menu_Parameter" value="Parameter" />
     </PrimaryLanguage>
   </ExternalTextCollection>
-  <Stamp crc="4088105751">
+  <Stamp crc="3386070599">
     <Checker name="iolinki-iodd-cli" version="V1.0" />
   </Stamp>
 </IODevice>

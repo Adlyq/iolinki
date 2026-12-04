@@ -135,14 +135,6 @@ static int od_validate_entry(const iolink_od_entry_t* entry)
                 return OD_VALIDATE_ERR_RANGE;
             }
         }
-        /* TRIGGER 的默认值不参与值存储，只要求能被 uint32_t 字段表示；
-         * 对它施加值域约束会误拒 Teach 一类 low = high = 1 而默认 0 的描述。 */
-        if (!trigger && (entry->scalar_default < entry->range_min)) {
-            return OD_VALIDATE_ERR_DEFAULT_RANGE;
-        }
-        if (!trigger && (entry->scalar_default > entry->range_max)) {
-            return OD_VALIDATE_ERR_DEFAULT_RANGE;
-        }
     }
     if (entry->backend == (uint8_t) IOLINK_OD_BACKEND_STORAGE) {
         if (entry->u.storage.value == NULL) {
