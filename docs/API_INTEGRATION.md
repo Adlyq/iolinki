@@ -1498,6 +1498,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_ds_at_app()` | 取第 i 个应用 DS 表项；越界返回 NULL。 |
 | `include/iolinki/od.h` | `iolink_od_is_ds()` | index/subindex 是否属于 DS 参数集（标准表优先，其次应用表）。 |
 | `include/iolinki/od.h` | `iolink_od_reset_app()` | 把应用表能自己复位的表项写回默认值，再调用应用钩子。 |
+| `include/iolinki/od.h` | `iolink_od_apply_defaults()` | 应用默认值的唯一入口。 |
 | `include/iolinki/phy_generic.h` | `iolink_phy_generic_get()` | 获取通用 PHY API（模板）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_init()` | 初始化：只为类型化操作准备状态，不写任何 vtable。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_initialize()` | 类型化驱动操作。板级适配器的 PHY 回调按需调用其中之一：- initialize / set_mode / set_cq_line / detect_wakeup 与 vtable 钩子一一对应；- 传输钩子（rx/tx/int_active/...）由适配器自己实现，驱动不参与。 |

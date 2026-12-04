@@ -2111,6 +2111,107 @@ static iolink_od_entry_t k_subindex_entries[] = {
                              "SubindexTwo", NULL, NULL),
 };
 
+/* -------------------------------------------------------------------------
+ * 默认值入口：唯一回调、参数透传与错误透传
+ * ------------------------------------------------------------------------- */
+
+typedef struct
+{
+    unsigned calls;                          /**< 回调被调用次数 */
+    unsigned reset_calls;                    /**< 旧 `reset` 钩子被调用次数 */
+    iolink_result_t result;                  /**< 回调返回值 */
+    iolink_app_t* IOLINK_NULLABLE last_self; /**< 回调收到的实例指针 */
+    bool last_notify;                        /**< 回调收到的 notify */
+} od_defaults_probe_t;
+
+static od_defaults_probe_t g_defaults_probe;
+
+static iolink_result_t defaults_hook(iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    g_defaults_probe.calls++;
+    g_defaults_probe.last_self = self;
+    g_defaults_probe.last_notify = notify;
+    return g_defaults_probe.result;
+}
+
+static iolink_result_t defaults_reset_hook(iolink_app_t* IOLINK_NULLABLE self,
+                                           const iolink_od_app_t* app)
+{
+    (void) self;
+    (void) app;
+    g_defaults_probe.reset_calls++;
+    return iolink_result_ok(0U);
+}
+
+/* 参数错误必须显式失败，且不得退化为调用旧 `reset` 钩子。 */
+static void test_od_apply_defaults_rejects_missing_hook(void** state)
+{
+    (void) state;
+    const iolink_od_app_t no_defaults = {
+        .entries = k_change_entry, .count = 1U, .reset = defaults_reset_hook};
+
+    (void) memset(&g_defaults_probe, 0, sizeof(g_defaults_probe));
+    g_defaults_probe.result = iolink_result_ok(0U);
+    g_od_change_calls = 0;
+
+    assert_int_equal(iolink_od_apply_defaults(NULL, NULL, true).code, IOLINK_RESULT_INVALID);
+    assert_int_equal(iolink_od_apply_defaults(&no_defaults, NULL, true).code,
+                     IOLINK_RESULT_INVALID);
+    assert_int_equal(g_defaults_probe.calls, 0U);
+    assert_int_equal(g_defaults_probe.reset_calls, 0U);
+    /* 表项上的 on_change 同样不得触发。 */
+    assert_int_equal(g_od_change_calls, 0);
+}
+
+/* notify 与 self 原样到达回调；成功时返回 0。 */
+static void test_od_apply_defaults_passes_arguments(void** state)
+{
+    (void) state;
+    static int sentinel;
+    iolink_od_app_t app = {.entries = k_change_entry, .count = 1U, .reset = defaults_reset_hook};
+    app.defaults = defaults_hook;
+
+    (void) memset(&g_defaults_probe, 0, sizeof(g_defaults_probe));
+    g_defaults_probe.result = iolink_result_ok(0U);
+    g_od_change_calls = 0;
+
+    /* 复位事件：notify = true，声明允许的 NULL 实例原样透传。 */
+    iolink_result_t result = iolink_od_apply_defaults(&app, NULL, true);
+    assert_int_equal(result.code, 0);
+    assert_int_equal(g_defaults_probe.calls, 1U);
+    assert_true(g_defaults_probe.last_notify);
+    assert_null(g_defaults_probe.last_self);
+
+    /* 初始化：notify = false，非 NULL 实例原样透传。 */
+    result = iolink_od_apply_defaults(&app, (iolink_app_t*) &sentinel, false);
+    assert_int_equal(result.code, 0);
+    assert_int_equal(g_defaults_probe.calls, 2U);
+    assert_false(g_defaults_probe.last_notify);
+    assert_ptr_equal(g_defaults_probe.last_self, (iolink_app_t*) &sentinel);
+
+    /* 整块入口不碰表项：不调用旧 reset，也不触发 on_change。 */
+    assert_int_equal(g_defaults_probe.reset_calls, 0U);
+    assert_int_equal(g_od_change_calls, 0);
+}
+
+/* 回调的失败码原样透传（负值内部错误与正值 ISDU ErrorCode）。 */
+static void test_od_apply_defaults_propagates_errors(void** state)
+{
+    (void) state;
+    iolink_od_app_t app = {.entries = NULL, .count = 0U};
+    app.defaults = defaults_hook;
+
+    (void) memset(&g_defaults_probe, 0, sizeof(g_defaults_probe));
+
+    g_defaults_probe.result = iolink_result_error(IOLINK_RESULT_INVALID);
+    assert_int_equal(iolink_od_apply_defaults(&app, NULL, false).code, IOLINK_RESULT_INVALID);
+
+    g_defaults_probe.result = iolink_result_error((int16_t) IOLINK_ISDU_ERROR_PARAM_SET_INVALID);
+    assert_int_equal(iolink_od_apply_defaults(&app, NULL, true).code,
+                     IOLINK_ISDU_ERROR_PARAM_SET_INVALID);
+    assert_int_equal(g_defaults_probe.calls, 2U);
+}
+
 static void test_od_non_zero_subindex_entries(void** state)
 {
     (void) state;
@@ -2243,6 +2344,12 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_od_reset_reports_hook_failure, reset_setup,
                                         od_teardown),
         cmocka_unit_test_setup_teardown(test_od_reset_null_table_succeeds, reset_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_apply_defaults_rejects_missing_hook, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_apply_defaults_passes_arguments, od_setup,
+                                        od_teardown),
+        cmocka_unit_test_setup_teardown(test_od_apply_defaults_propagates_errors, od_setup,
                                         od_teardown),
         cmocka_unit_test_setup_teardown(test_od_non_zero_subindex_entries, od_setup, od_teardown),
     };

@@ -782,3 +782,14 @@ iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
     }
     return first_error;
 }
+
+/* A 包阶段 `reset` 仍是既有路径（逐项复位 + 钩子），本函数只是新增的整块
+ * 入口；后续包会让 `iolink_od_reset_app()` 转调本函数。 */
+iolink_result_t iolink_od_apply_defaults(const iolink_od_app_t* IOLINK_NULLABLE app,
+                                         iolink_app_t* IOLINK_NULLABLE self, bool notify)
+{
+    if ((app == NULL) || (app->defaults == NULL)) {
+        return iolink_result_error(IOLINK_RESULT_INVALID);
+    }
+    return app->defaults(self, notify);
+}

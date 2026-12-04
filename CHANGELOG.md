@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (OD defaults entry point)
+- `iolink_od_app_t::defaults` (`iolink_od_defaults_fn`) and
+  `iolink_od_apply_defaults(app, self, notify)` give an application one entry
+  point that writes its whole default value set in a single call:
+  `notify == false` is initialisation (the callback must have no side effects)
+  and `notify == true` is a reset event the application should persist. The
+  library passes `self` and `notify` through unchanged and returns the
+  callback's result; a missing table or callback is
+  `IOLINK_RESULT_INVALID` rather than a silent skip.
+- This package adds the entry point only. `iolink_od_app_t::reset`,
+  `scalar_default` / `block_default` and `iolink_od_default()` stay and no
+  existing behaviour changes; the public-API break (removing them) lands in a
+  later package.
+
 ### Changed (timing terminology follows the specification)
 - `IOLINK_T_REN_US` and the per-frame T_REN window are documented as Table 10's
   T_REN — the wake receive-enable delay, at most 500 us and independent of the

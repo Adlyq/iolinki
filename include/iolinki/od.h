@@ -212,6 +212,24 @@ typedef iolink_result_t (*iolink_od_reset_fn)(iolink_app_t* IOLINK_NULLABLE self
                                               const iolink_od_app_t* app);
 
 /**
+ * @brief 应用默认值整块写入。
+ *
+ * 库只负责在正确时机调用；内容与长度由应用决定（通常是 `od_data_t` 整块赋值
+ * 加定长对象的发布长度）。`notify == true` 表示这次默认值属于**复位事件**，
+ * 应用应当持久化（例如置脏 NV）；`notify == false` 表示**初始化**，回调必须
+ * 无副作用。
+ *
+ * 与 @ref iolink_od_reset_fn 的关系：`reset` 是逐项复位库能处理的表项之后再
+ * 调用一次的旧钩子，`defaults` 是整块写入的新入口。当前阶段两者并存，库不会
+ * 因为存在 `defaults` 而跳过 `reset`（见 `iolink_od_apply_defaults()`）。
+ *
+ * @param self   应用实例指针（声明允许为 NULL 的实现原样接收）。
+ * @param notify 见上。
+ * @return 成功 `IOLINK_RESULT_OK`；失败码原样透传给调用方。
+ */
+typedef iolink_result_t (*iolink_od_defaults_fn)(iolink_app_t* IOLINK_NULLABLE self, bool notify);
+
+/**
  * @brief 应用表项的值后端。
  *
  * 每个应用表项恰好选择一种：
@@ -830,8 +848,21 @@ struct iolink_od_app
      * @brief 把应用表项恢复到出厂默认值（可选，见 @c iolink_od_reset_fn ）。
      *
      * NULL 表示应用没有需要额外复位的表项（库只做 DS 集合的复位）。
+     *
+     * 这是逐项复位的旧钩子；@ref defaults 是整块写入的新入口，两者当前并存。
+     * 本包不改变 `reset` 的调用时机与错误语义。
      */
     iolink_od_reset_fn IOLINK_NULLABLE reset;
+
+    /**
+     * @brief 整块写入应用默认值（可选，见 @c iolink_od_defaults_fn ）。
+     *
+     * 由 @ref iolink_od_apply_defaults 调用；库不解释内容，也不逐项复位。
+     * NULL 表示应用没有提供默认值入口，此时
+     * @ref iolink_od_apply_defaults 返回 `IOLINK_RESULT_INVALID`（配置自相
+     * 矛盾，不静默跳过）。
+     */
+    iolink_od_defaults_fn IOLINK_NULLABLE defaults;
 };
 
 /**
@@ -1054,6 +1085,23 @@ bool iolink_od_is_ds(const iolink_od_app_t* IOLINK_NULLABLE app, uint16_t index,
  */
 iolink_result_t iolink_od_reset_app(const iolink_od_app_t* IOLINK_NULLABLE app,
                                     iolink_app_t* IOLINK_NULLABLE self);
+
+/**
+ * @brief 应用默认值的唯一入口。
+ *
+ * 只调用 `app->defaults(self, notify)`；库不解释内容、不逐项复位、不跳过任何
+ * 表项，也不做部分回滚。`notify == true` 时等同于一次复位事件。
+ *
+ * 只允许在主上下文调用（与 @ref iolink_od_reset_app 相同的并发前提）。
+ *
+ * @param app    应用对象字典；NULL 或 `app->defaults == NULL` 返回
+ *               `IOLINK_RESULT_INVALID`（表项自相矛盾，不静默跳过）。
+ * @param self   应用实例指针，原样传给回调。
+ * @param notify 透传给回调。
+ * @return 回调的返回值原样透传；参数错误返回 `IOLINK_RESULT_INVALID`。
+ */
+iolink_result_t iolink_od_apply_defaults(const iolink_od_app_t* IOLINK_NULLABLE app,
+                                         iolink_app_t* IOLINK_NULLABLE self, bool notify);
 
 /** @} */ /* end of iolinki_od */
 
