@@ -7,19 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added (OD defaults entry point)
+### Breaking (OD defaults are a callback, not table metadata)
 - `iolink_od_app_t::defaults` (`iolink_od_defaults_fn`) and
-  `iolink_od_apply_defaults(app, self, notify)` give an application one entry
-  point that writes its whole default value set in a single call:
-  `notify == false` is initialisation (the callback must have no side effects)
-  and `notify == true` is a reset event the application should persist. The
-  library passes `self` and `notify` through unchanged and returns the
+  `iolink_od_apply_defaults(app, self, notify)` are the only default-value
+  entry point: `notify == false` is initialisation (the callback must have no
+  side effects) and `notify == true` is a reset event the application should
+  persist. The library passes `self`/`notify` through and returns the
   callback's result; a missing table or callback is
   `IOLINK_RESULT_INVALID` rather than a silent skip.
-- This package adds the entry point only. `iolink_od_app_t::reset`,
-  `scalar_default` / `block_default` and `iolink_od_default()` stay and no
-  existing behaviour changes; the public-API break (removing them) lands in a
-  later package.
+- `iolink_od_entry_t` loses `scalar_default` and `block_default`; the
+  `IOLINK_OD_STORAGE_SCALAR` / `_BOOL` / `IOLINK_OD_HANDLER_SCALAR`
+  constructors lose their `def_` argument (`block_len` stays: it is the
+  protocol length limit). `iolink_od_default()` is removed.
+- `iolink_od_app_t::reset` is removed in favour of `defaults` (a per-entry
+  hook cannot express a whole default set, and defaults are no longer table
+  metadata). `iolink_od_reset_app()` is the reset wrapper:
+  `app == NULL` succeeds, `app->defaults == NULL` is
+  `IOLINK_RESULT_INVALID`, and SystemCommand 0x82/0x83 and the device-level
+  deferred reset call `apply_defaults(notify = true)` exactly once.
+- `iolink_ds_factory_reset()` applies the same callback instead of writing
+  each entry from its table default, then rebuilds `Data_Storage_Size` and
+  `Parameter_Checksum`. "Restore factory settings" is therefore "application
+  defaults, then upload"; restoring a master backup stays a separate path
+  (`iolink_ds_apply_image()`).
+- `OD_VALIDATE_ERR_DEFAULT_RANGE` is removed with the self-check that
+  produced it; range/`block_len`/capacity checks stay. IODD export no longer
+  emits `defaultValue` (it was table metadata).
+- The version stays 6.0.0: the release is not cut yet, so this break ships
+  inside it.
 
 ### Changed (timing terminology follows the specification)
 - `IOLINK_T_REN_US` and the per-frame T_REN window are documented as Table 10's

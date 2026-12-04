@@ -484,6 +484,8 @@ typedef enum
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_BYTES_BOUND_OK(policy_, block_len_)) +             \
      IOLINK_OD_DETAIL_ASSERT(IOLINK_OD_DETAIL_FITS_U8(block_len_)))
 
+/** @} */ /* end of iolinki_od_detail */
+
 /**
  * @brief 一个对象字典表项。
  *

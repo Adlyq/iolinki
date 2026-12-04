@@ -199,15 +199,18 @@ NVM。`iolink_ds_serialize()` 把内容流式写入调用方缓冲（整包读�
 
 ### 4.3 复位与 back-to-box
 
-`Restore factory settings`（0x82）和 `Back-to-box`（0x83）把 DS 集合中由库管理
-默认值的表项恢复为表项默认值（标量为 `scalar_default`，字节串为
-`block_default`）。只处理 `handler == IOLINK_OD_HANDLER_NONE` 且
-`backend == IOLINK_OD_BACKEND_STORAGE` 的表项；`IOLINK_OD_BACKEND_HANDLER`
-表项（计算型对象）保持当前值，由应用在
-`IOLINK_RESET_FACTORY` / `IOLINK_RESET_BACK_TO_BOX` 的 `on_reset` 通知中恢复。
-复位走统一写路径，应用通过各表项的 `on_change` 收到“已复位、请落盘”通知；
-库本身不写 NVM。
+`Restore factory settings`（0x82）和 `Back-to-box`（0x83）把运行期参数集恢复成
+**应用默认值**：库调用一次 `iolink_od_app_t::defaults`（经
+`iolink_od_apply_defaults(app, self, true)`），内容与长度完全由应用决定——表项只
+描述绑定与元数据，不再保存初始值，也没有"跳过 DS / TRIGGER / 只读 / HANDLER"的
+逐项规则。DS 集合的成员同样由应用默认值覆盖；"主站备份恢复"是另一条路径
+（`iolink_ds_apply_image()`）。
 
+库不逐项写值，因此复位不会触发 `validate` 或 `on_change`；应用在
+`notify == true` 时自行持久化并记录"复位已发生"。回调的返回值原样上抛：非 0 时
+SystemCommand 回 `0x36`（`FUNCTION_TEMP_UNAVAIL`），`app->defaults == NULL` 是
+配置自相矛盾（`IOLINK_RESULT_INVALID`）。恢复成功后库在 ISDU 应答生成后分别以
+`IOLINK_RESET_FACTORY` / `IOLINK_RESET_BACK_TO_BOX` 调用一次
 复位按表项顺序逐项进行：某个表项的编码或写入失败时记录第一个错误并继续
 处理其余表项，因此失败前已生效的表项保持复位值，失败后的表项仍会尽力复位。
 全部处理完后返回第一个错误码；非 0 时 SystemCommand 回 `0x36`

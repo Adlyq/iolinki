@@ -156,9 +156,9 @@ stays the initialization self-check's job.
 Scalar bounds are checked against the declared codec as well: `low <= high` and
 `high` within the U8/U16/U32/Boolean maximum.
 
-The exported `defaultValue` is the entry's `scalar_default`: it must lie inside the
-declared range unless the entry is TRIGGER (whose default value is not stored).
-Byte strings have no default content and therefore no `defaultValue`.
+Default values belong to the application (`iolink_od_app_t::defaults`), not to
+the table entry, so the IODD export carries no `defaultValue`: the extraction has
+no field to read it from and the generator never emits one.
 
 Entry names come from the `name` field, not from scanning the entry's source text:
 the compiler folds the field's characters, so a literal, `"xName" + 1`, a `const`

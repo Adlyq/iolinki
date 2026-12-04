@@ -742,6 +742,7 @@ TX FRAME 构建在 `IOLINK_PHY_FEATURE_TX_BUSY=1` 下没有 `tx_busy()`。
 typedef struct {
     const iolink_od_entry_t* entries;
     size_t count;
+    iolink_od_defaults_fn defaults;   /* 应用默认值整块写入（唯一来源） */
 } iolink_od_app_t;
 
 typedef struct {
@@ -752,7 +753,7 @@ typedef struct {
 ```
 
 参数只在对象字典里描述一次（索引/子索引、datatype codec、访问权限、写语义、
-storage 标志、默认值与可选钩子），ISDU 分发、Data Storage 成员判定和 IODD 导出都从
+storage 标志与可选钩子；初始值不属于表项），ISDU 分发、Data Storage 成员判定和 IODD 导出都从
 这张表派生。标准对象（`0x0000-0x003F` 中除三个标签外的对象，以及厂商错误统计
 `0x0040`）由内建 const 表提供；应用通过 `config.od` 绑定自己的 const 表。
 
@@ -849,68 +850,43 @@ index/subindex，以及应用表占用规范索引（标签除外）。命中返
 
 完整示例见 `examples/switching_sensor/switching_sensor_od.c`。
 
-**出厂复位（0x82 / 0x83）**的结果分三段，各自由知道默认值的那一层完成：
-
-| 表项 | 谁复位 | 用什么默认值 |
-| --- | --- | --- |
-| `STORAGE` + `IOLINK_OD_STORAGE_DS` | `iolink_ds_factory_reset()`（`data_storage.c`） | 标量 `scalar_default`，字节串 `block_default` |
-| `STORAGE` + `IOLINK_OD_STORAGE_VOLATILE` | `iolink_od_reset_app()`（`od.c`） | 标量 `scalar_default`；字节串只把长度置 0 |
-| `HANDLER` 后端 | `iolink_od_app_t::reset`（应用） | 只存在于应用实现里 |
-| 内建处理器表项（`< 0x0040`） | ISDU 命令路径的复位步骤 | 见下：应用表无权占用这些索引，钩子碰不到 |
-
-前两段都走统一写路径，因此每条被复位表项的 `on_change` 会触发一次（应用靠它落盘）。
-但要注意两处的默认值处理并不相同：
-
-- DS 集合（第一行）是主站可备份/恢复的参数集，字节串的默认内容由 `block_default` 给出，
-  长度就是 `block_len`；复位前会先中止在途块传输（上传与下载都算），结束后重建
-  `Data_Storage_Size` 与 `Parameter_Checksum`。
-- `VOLATILE` 表项（第二行）的字节串只把长度置 0；这条路径不使用 `block_default`。
-  非 NULL 的 `block_default` 仍须提供至少 `block_len` 个可读字节，供使用默认内容的
-  其他路径读取。需要在此段恢复默认字节的应用在 `reset` 钩子里写。
-
-两段在 `validate` 上**并不相同**，写应用钩子时必须分清：
-
-- DS 集合走普通写路径（与主站写共用同一值访问核心），因此**会执行**应用自己的 `validate` 与
-  `on_change`。把"默认值不合法"的判据只写在 `validate` 里，会让 0x82/0x83 意外
-  回 `0x36`。
-- `VOLATILE` 段走 `od_storage_write()`，**跳过** `validate`（默认值是构造期常量，
-  不是主站送来的待审输入），只触发 `on_change`。
-
-两段都仍然经过 datatype codec 的长度与范围检查，因此默认值越界的表项会让复位失败；
-`IOLINK_FEATURE_VALIDATE` 开启时这种表在初始化自检阶段就会被
-`OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝。
+**出厂复位（0x82 / 0x83）**只有一个默认值来源：`iolink_od_app_t::defaults` 回调。
+库不逐项解释表项，也不跳过任何表项——`iolink_od_reset_app()` 与
+`iolink_ds_factory_reset()` 都调用 `iolink_od_apply_defaults(app, self, true)`，
+由应用把整个运行期参数集写成默认值（通常是 `od_data_t` 整块赋值，再加定长对象的
+发布长度）。
 
 ```c
-static iolink_result_t app_od_reset(iolink_app_t* self, const iolink_od_app_t* app)
+static iolink_result_t app_od_defaults(iolink_app_t* self, bool notify)
 {
-    /* 只剩 HANDLER 后端：库不知道它们的默认值。
-     * VOLATILE 标量/字节串已由 iolink_od_reset_app() 处理；内建处理器表项由
-     * ISDU 命令路径的复位步骤处理，应用表无权占用那些索引，钩子碰不到。 */
-    ...
+    (void) self;
+    s_od = k_od_defaults;            /* 整块赋值：默认值只有一份事实 */
+    s_analog_cfg_len = APP_OD_ANALOG_CFG_SIZE;
+    if (notify) {
+        app_nv_on_od_changed();      /* 复位事件：应用负责持久化 */
+    }
     return iolink_result_ok(0U);
 }
 
 static const iolink_od_app_t g_app_od = {
-    .entries = g_entries, .count = ..., .reset = app_od_reset,
+    .entries = g_entries, .count = ..., .defaults = app_od_defaults,
 };
 ```
 
-`reset` 钩子是**唯一能报告"库不知道默认值的那部分"失败**的位置：返回非零使 0x82/0x83
-回否定应答 `0x36`（FUNCTION_TEMP_UNAVAIL；具体错误码只进设备侧日志，主站看到的恒为
-`0x36`），并且后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与 `on_reset` 通知都不执行。库侧
-某条表项失败同样使命令失败。`on_reset` 则是提交后的通知，不能否决也不能报错。
-`reset` 为 NULL 表示应用没有需要额外复位的表项。
+`notify == true` 表示这是一次复位事件（0x82/0x83、设备层延迟复位、DS 出厂复位），
+应用应当落盘；`notify == false` 表示初始化，回调必须无副作用（`iolink_device_init()`
+不会调用它；应用可在启动时自行调用 `iolink_od_apply_defaults(app, self, false)`）。
 
-跳过两类表项：`IOLINK_OD_WRITE_TRIGGER`（该语义是"值不保存、动作由 `on_change`
-实现"，复位时写默认值会让工厂复位凭空执行一次动作）与不可写（`IOLINK_OD_ACCESS_RO`）
-表项。`iolink_od_reset_app()` 这一趟**跳过**应用自己的 `validate` 钩子（与上面 DS 段的
-口径不同），但 datatype codec 的长度与范围检查仍然生效，因此默认值越界的表项会让复位
-失败——`IOLINK_FEATURE_VALIDATE` 开启时这种表在初始化自检阶段就会被
-`OD_VALIDATE_ERR_DEFAULT_RANGE` 拒绝。
-
-调用方（ISDU 命令分发与设备层复位接口）只负责按顺序编排：先
-`iolink_ds_factory_reset()`，再 `iolink_od_reset_app()`。`IOLINK_FEATURE_DATA_STORAGE=0`
-时省掉第一步，OD 一侧没有任何条件编译。
+- 回调返回非零使 0x82/0x83 回否定应答 `0x36`（FUNCTION_TEMP_UNAVAIL；具体错误码只进
+  设备侧日志，主站看到的恒为 `0x36`），后续的 `DS_UPLOAD_FLAG` 清除、诊断复位与
+  `on_reset` 通知都不执行。
+- `app == NULL` 表示没有可复位的参量，复位成功；`app->defaults == NULL` 是配置自相
+  矛盾，返回 `IOLINK_RESULT_INVALID`（不静默跳过）。
+- DS 集合的成员同样由应用默认值覆盖——复位语义本就如此；"主站备份恢复"
+  （`iolink_ds_apply_image()`）是另一条路径，与出厂复位无关。
+- 库不逐项写值，因此既不会触发 `validate` 也不会触发 `on_change`；持久化由应用在
+  `notify == true` 时完成。恢复默认值之后，DS 引擎按新参数集重建
+  `Data_Storage_Size` 与 `Parameter_Checksum`。
 
 ### 4.7 应用侧复位
 
@@ -926,7 +902,7 @@ MasterCycle——这与 Back-to-box 同一套节拍，因为请求可能来自 `
 
 因为计数只在服务过的 MasterCycle 上推进，**链路没有主站时动作会一直待执行**。
 "上电就该回到默认值"属于初始化逻辑，必须在 `iolink_device_init()` 前后直接写参数
-（或用 `iolink_ds_factory_reset()`），不要走本接口。
+（或直接调用 `iolink_od_apply_defaults(app, self, false)`），不要走本接口。
 
 动作范围见 `iolink_app_reset_action_t`：只复位值 / 复位并请求上传 / 复位并清标志与
 诊断（后两者需要 Data Storage 引擎，`IOLINK_FEATURE_DATA_STORAGE=0` 时登记返回 `-1`
@@ -1487,7 +1463,6 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_check_value()` | 校验一个待写入值：线长、OctetString 长度上限、标量范围与表项 validate 钩子。 |
 | `include/iolinki/od.h` | `iolink_od_decode()` | 把标量线上字节解码为原生值。 |
 | `include/iolinki/od.h` | `iolink_od_encode()` | 把标量原生值编码为线上字节（大端）。 |
-| `include/iolinki/od.h` | `iolink_od_default()` | 读取表项默认值的线上字节。 |
 | `include/iolinki/od.h` | `iolink_od_count()` | 合并命名空间（标准表 + 应用表）中实际生效的入口数。 |
 | `include/iolinki/od.h` | `iolink_od_at()` | 合并命名空间中第 i 个实际生效的入口。 |
 | `include/iolinki/od.h` | `iolink_od_find()` | 按索引查表项：先标准表，再应用表，命中的表项复制到 out。 |
@@ -1497,7 +1472,7 @@ ISR 调用会直接破坏正在运行的泵。
 | `include/iolinki/od.h` | `iolink_od_ds_count_app()` | 应用表中 storage 为 DS 的表项数量；app 为 NULL 时返回 0。 |
 | `include/iolinki/od.h` | `iolink_od_ds_at_app()` | 取第 i 个应用 DS 表项；越界返回 NULL。 |
 | `include/iolinki/od.h` | `iolink_od_is_ds()` | index/subindex 是否属于 DS 参数集（标准表优先，其次应用表）。 |
-| `include/iolinki/od.h` | `iolink_od_reset_app()` | 把应用表能自己复位的表项写回默认值，再调用应用钩子。 |
+| `include/iolinki/od.h` | `iolink_od_reset_app()` | 把运行期参数集恢复成应用默认值（复位入口）。 |
 | `include/iolinki/od.h` | `iolink_od_apply_defaults()` | 应用默认值的唯一入口。 |
 | `include/iolinki/phy_generic.h` | `iolink_phy_generic_get()` | 获取通用 PHY API（模板）。 |
 | `include/iolinki/phy_l6362a.h` | `iolink_phy_l6362a_init()` | 初始化：只为类型化操作准备状态，不写任何 vtable。 |
